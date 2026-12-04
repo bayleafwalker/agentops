@@ -452,6 +452,30 @@ class VuoroSharedDerivationTests(unittest.TestCase):
         self.env["running"]["image_digests"] = k([OTHER])
         self.assertEqual(self.recovery()["value"]["class"], "image-revert")
 
+    def test_newer_runtime_migration_invalidates_declared_recovery_basis(self):
+        self.env["desired"]["image_digest"] = k(OTHER)
+        self.env["running"]["image_digests"] = k([OTHER])
+        jobs = self.env["running"]["jobs"]["value"]
+        for state in (
+            {"complete": True, "started": True},
+            {"active": 1, "started": True},
+            {"failed": True, "started": True},
+            {"complete": False, "started": False},
+        ):
+            with self.subTest(state=state):
+                jobs["vuoro-work-migrate-v27"] = state
+                result = self.recovery()
+                self.assertEqual(result["status"], "unknown")
+                self.assertIn("vuoro-work-migrate-v27", result["reason"])
+                self.assertIn("vuoro-work-migrate-v25", result["reason"])
+                # Deployment conformance and rollback assurance are independent.
+                self.assertEqual(self.gate()["value"]["gate"], "none")
+
+    def test_older_runtime_migration_does_not_invalidate_declared_basis(self):
+        jobs = self.env["running"]["jobs"]["value"]
+        jobs["vuoro-work-migrate-v18"] = {"complete": True}
+        self.assertEqual(self.recovery()["value"]["class"], "forward-fix-or-restore")
+
     def test_unknown_forward_only_is_unknown_not_assumed(self):
         self.env["document"]["schema_forward_only"] = estate.unknown("no marker", "document", "t", T)
         result = self.recovery()

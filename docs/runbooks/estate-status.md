@@ -96,6 +96,7 @@ How it derives its answers:
   - running or Failed: `unknown`;
   - TTL-deleted: counts as committed only if the handshake proves it;
   - committed with a forward-only schema: `forward-fix-or-restore`, unless a newer compatible image is serving.
+  - a higher-version `vuoro-work-migrate-vN` Job observed in the namespace than the declared Job makes recovery class `unknown`, regardless of its status. An operational migration outside Flux may have advanced the schema; the declared Job cannot establish rollback compatibility. This does not change the deployment-conformance gate.
 - **Forward-only marker.** Forward-only comes from a structured marker in the cutover runbook: front matter `rollback: forward-only|reversible`, or a `Rollback (forward only)` heading.
 - **vuoro-cloud.**
   - The Flux semver constraint is read from the remote Flux actually watches (`github`), not the canonical remote.
