@@ -481,6 +481,67 @@ class VuoroSharedDerivationTests(unittest.TestCase):
         result = self.recovery()
         self.assertEqual((result["status"], result["reason"]), ("unknown", "no marker"))
 
+    def test_explicit_schema_pin_joins_exact_observed_operational_job(self):
+        d, r = self.env["desired"], self.env["running"]
+        d["work_schema_pin_source"] = k("deployment-annotation")
+        d["work_schema_pin"] = k(35)
+        # The historical declarative migration remains intact; it is not
+        # treated as the current operational migration or rollback basis.
+        self.assertEqual(d["migration_job"]["value"], "vuoro-work-migrate-v25")
+        jobs = r["jobs"]["value"]
+        name = "vuoro-work-migrate-v35-fixture-attempt"
+        jobs[name] = {"complete": True, "started": True,
+                      "images": {"owner": "example.invalid/service@" + d["image_digest"]["value"]}}
+        self.assertEqual(self.gate()["value"]["gate"], "none")
+        result = self.recovery()
+        self.assertEqual(result["value"]["class"], "forward-fix-or-restore")
+        self.assertIn(name, result["value"]["basis"])
+        self.assertEqual(self.env["usable"]["work_schema_version"]["status"], "unknown")
+
+    def test_explicit_schema_pin_is_not_migration_evidence_by_itself(self):
+        d, r = self.env["desired"], self.env["running"]
+        d["work_schema_pin_source"] = k("deployment-annotation")
+        d["work_schema_pin"] = k(35)
+        self.assertEqual(self.gate()["status"], "unknown")
+        self.assertEqual(self.recovery()["status"], "unknown")
+        self.assertIn("exactly one", self.gate()["reason"])
+        jobs = r["jobs"]["value"]
+        name = "vuoro-work-migrate-v35-fixture-attempt"
+        jobs[name] = {"complete": True, "started": True, "images": {"owner": "example.invalid/service@" + OTHER}}
+        self.assertIn("image does not bind", self.gate()["reason"])
+        jobs[name]["images"] = {"owner": "example.invalid/service@" + d["image_digest"]["value"]}
+        jobs["vuoro-work-migrate-v35-another"] = dict(jobs[name])
+        self.assertEqual(self.gate()["status"], "unknown")
+        del jobs["vuoro-work-migrate-v35-another"]
+        jobs["vuoro-work-migrate-v36-newer"] = {"complete": True}
+        self.assertIn("newer migration", self.gate()["reason"])
+        self.assertIn("explicit Work schema 35", self.recovery()["reason"])
+
+    def test_legacy_recovery_recognizes_operational_attempt_suffix(self):
+        self.env["running"]["jobs"]["value"]["vuoro-work-migrate-v35-fixture"] = {"complete": True}
+        recovery = self.recovery()
+        self.assertEqual(recovery["status"], "unknown")
+        self.assertIn("vuoro-work-migrate-v35-fixture", recovery["reason"])
+
+    def test_declared_workloads_retains_only_explicit_work_schema_annotation(self):
+        y = """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture
+  annotations:
+    appservice.kotona.app/work-schema: "35"
+    irrelevant: fixture
+spec:
+  template:
+    spec:
+      containers:
+      - name: service
+        image: example.invalid/service
+"""
+        deploy = estate.declared_workloads({"deployment.yaml": y})["deployments"]["fixture"]
+        self.assertEqual(deploy["work_schema_annotation"], "35")
+        self.assertNotIn("annotations", deploy)
+
     def test_holds(self):
         cases = [
             ("suspended_kustomizations", k(["vuoro-shared"]), "holds"),

@@ -773,6 +773,10 @@ def _declared_workload_docs(docs: Iterable[tuple[str, dict[str, Any]]]) -> dict[
             out["deployments"][name] = {
                 "namespace": meta.get("namespace"), "replicas": spec.get("replicas", 1),
                 "images": {c["name"]: c.get("image") for c in containers}, "path": path}
+            annotations = meta.get("annotations") or {}
+            if "appservice.kotona.app/work-schema" in annotations:
+                # Retain only this explicitly modeled non-secret declaration.
+                out["deployments"][name]["work_schema_annotation"] = annotations["appservice.kotona.app/work-schema"]
         elif kind == "CronJob":
             out["cronjobs"][name] = {"suspend": bool(spec.get("suspend", False)), "path": path}
         elif kind == "Job":
@@ -1170,8 +1174,9 @@ def parse_rollback_marker(text: str) -> tuple[bool | None, int | None, str | Non
     return None, None, None
 
 
-def _forward_only_runbook(probe: Probe, repo: Path, ref: str, schema: int) -> dict[str, Any]:
-    path = f"docs/runbooks/sprintctl-work-schema-v{schema}-cutover.md"
+def _forward_only_runbook(probe: Probe, repo: Path, ref: str, schema: int, *, operational: bool = False) -> dict[str, Any]:
+    path = (f"docs/runbooks/vuoro-work{schema}-cutover.md" if operational
+            else f"docs/runbooks/sprintctl-work-schema-v{schema}-cutover.md")
     shown = git(probe, "vuoro-shared.runbook", repo, "show", f"{ref}:{path}")
     where = f"git:{repo.name}@{_short(ref)}:{path}"
     if not shown.get("ok"):
@@ -1263,6 +1268,15 @@ def collect_vuoro_shared(probe: Probe, *, fetch: bool) -> dict[str, Any]:
                 evidence + (" (CURRENT_SCHEMA_VERSION assertion)" if asserted else " (job name)"), at)
         else:
             desired["work_schema_pin"] = unknown("no vuoro-work-migrate-vN Job declared", "artifact", ev, at)
+        if deploy and "work_schema_annotation" in deploy:
+            annotation = deploy["work_schema_annotation"]
+            evidence = f"git:{repo.name}@{_short(ref)}:{deploy['path']} (work-schema annotation)"
+            desired["work_schema_pin_source"] = known("deployment-annotation", "artifact", evidence, at)
+            if isinstance(annotation, str) and re.fullmatch(r"[1-9][0-9]{0,5}", annotation):
+                desired["work_schema_pin"] = known(int(annotation), "artifact", evidence, at)
+            else:
+                desired["work_schema_pin"] = unknown("malformed explicit Work schema annotation", "artifact", evidence, at)
+            git_facts.append("work_schema_pin_source")
         git_facts += ["image", "image_digest", "replicas", "kustomizations", "migration_job",
                       "migration_job_image_digest", "work_schema_pin"]
     else:
@@ -1307,7 +1321,8 @@ def collect_vuoro_shared(probe: Probe, *, fetch: bool) -> dict[str, Any]:
     document = {}
     if is_known(desired.get("work_schema_pin")):
         document["schema_forward_only"] = _forward_only_runbook(probe, repo, ref,
-                                                                desired["work_schema_pin"]["value"])
+                                                                desired["work_schema_pin"]["value"],
+                                                                operational=_explicit_work_pin(desired))
         restamp(document, ["schema_forward_only"], content_at)
     else:
         document["schema_forward_only"] = _carry(desired.get("work_schema_pin"), "document")
@@ -1461,6 +1476,47 @@ def _need(*facts: dict[str, Any] | None) -> str | None:
 SHARED_HOLDS = ("suspended_kustomizations", "suspended_cronjobs", "scaled_below_declared")
 
 
+_SHARED_MIGRATION_NAME = re.compile(r"vuoro-work-migrate-v([1-9][0-9]*)(?:-[a-z0-9][a-z0-9-]*)?")
+
+
+def _explicit_work_pin(desired: dict[str, Any]) -> bool:
+    mark = desired.get("work_schema_pin_source")
+    return is_known(mark) and mark["value"] == "deployment-annotation"
+
+
+def _current_shared_migration(env: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+    """Return job, image digest and unknown reason; no numeric database claim.
+
+    Operational jobs can have unique attempt suffixes and are not replayed
+    by Flux. An explicit desired schema pin supersedes historical Git job
+    names but does not itself prove that a migration ran.
+    """
+    d, r = env["desired"], env["running"]
+    if not _explicit_work_pin(d):
+        if (why := _need(d.get("migration_job"))):
+            return None, None, why
+        digest = d.get("migration_job_image_digest")
+        return d["migration_job"]["value"], digest["value"] if is_known(digest) else None, None
+    if (why := _need(d.get("work_schema_pin"), d.get("image_digest"), r.get("jobs"))):
+        return None, None, why
+    target = d["work_schema_pin"]["value"]
+    newer = sorted(name for name in r["jobs"]["value"]
+                   if (match := _SHARED_MIGRATION_NAME.fullmatch(name)) and int(match.group(1)) > target)
+    if newer:
+        return None, None, f"observed newer migration Job(s) {', '.join(newer)} than explicit desired Work schema {target}"
+    candidates = [(name, value) for name, value in r["jobs"]["value"].items()
+                  if (match := _SHARED_MIGRATION_NAME.fullmatch(name))
+                  and int(match.group(1)) == target]
+    if len(candidates) != 1:
+        return None, None, f"explicit desired Work schema {target} requires exactly one observed current migration Job; found {len(candidates)}"
+    name, state = candidates[0]
+    images = state.get("images", {})
+    digests = [digest_of(image) for image in images.values()]
+    if len(digests) != 1 or digests[0] != d["image_digest"]["value"]:
+        return None, None, "observed current migration Job image does not bind the desired rollout image"
+    return name, digests[0], None
+
+
 def migration_state(env: dict[str, Any]) -> tuple[str | None, str]:
     """State of the declared schema migration: ``committed``, ``pending`` (not started, so the
     change can still be cancelled), ``running``, ``failed``, or ``None`` when unknown.
@@ -1470,15 +1526,17 @@ def migration_state(env: dict[str, Any]) -> tuple[str | None, str]:
     handshake reports work compatibility ``compatible``.
     """
     d, r, u = env["desired"], env["running"], env["usable"]
-    if (why := _need(d.get("migration_job"), r.get("jobs"))):
+    if (why := _need(r.get("jobs"))):
         return None, why
-    job = d["migration_job"]["value"]
+    job, migration_digest, why = _current_shared_migration(env)
+    if why:
+        return None, why
     state = r["jobs"]["value"].get(job)
     if state is None:
-        if not _need(u.get("handshake"), r.get("image_digests"), d.get("migration_job_image_digest")):
+        if migration_digest and not _need(u.get("handshake"), r.get("image_digests")):
             work = (u["handshake"]["value"].get("domains") or {}).get("work", {})
             if (work.get("state") == "compatible"
-                    and r["image_digests"]["value"] == [d["migration_job_image_digest"]["value"]]):
+                    and r["image_digests"]["value"] == [migration_digest]):
                 return "committed", (f"Job {job} is absent from the cluster, but its image serves and the "
                                      "live handshake reports work compatibility 'compatible'")
         return None, (f"migration Job {job} is not in the cluster (TTL-deleted or never created) and the "
@@ -1539,7 +1597,7 @@ def derive_vuoro_shared_gate(env: dict[str, Any]) -> dict[str, Any]:
                   ("schema-migration", migration), ("image-rollout", rollout),
                   ("served-compatibility", served)],
                  ["desired.manifest_ref_is_remote_main", *(f"held.{n}" for n in SHARED_HOLDS),
-                  "running.kustomizations", "desired.deploying_repo_main_sha", "desired.migration_job",
+                  "running.kustomizations", "desired.deploying_repo_main_sha", "desired.migration_job", "desired.work_schema_pin",
                   "running.jobs", "desired.image_digest", "running.image_digests", "usable.handshake",
                   "usable.catalog"])
     return {"next_blocking_gate": gate, "recovery_class": derive_vuoro_shared_recovery(env)}
@@ -1551,7 +1609,7 @@ def derive_vuoro_shared_recovery(env: dict[str, Any]) -> dict[str, Any]:
     is that schema forward-only, and which image is serving relative to the desired one and
     the one that introduced the schema."""
     d, r, doc = env["desired"], env["running"], env["document"]
-    inputs = ["desired.manifest_ref_is_remote_main", "desired.migration_job", "running.jobs",
+    inputs = ["desired.manifest_ref_is_remote_main", "desired.migration_job", "desired.work_schema_pin", "running.jobs",
               "usable.handshake", "document.schema_forward_only", "desired.migration_job_image_digest",
               "desired.image_digest", "running.image_digests"]
     evidence = "derived from " + ", ".join(inputs)
@@ -1564,17 +1622,20 @@ def derive_vuoro_shared_recovery(env: dict[str, Any]) -> dict[str, Any]:
     # Do not infer rollback compatibility from the older Job in that case.
     if not _need(d.get("migration_job"), r.get("jobs")):
         declared_job = d["migration_job"]["value"]
-        declared_version = re.fullmatch(r"vuoro-work-migrate-v(\d+)", declared_job)
-        if declared_version:
+        declared_version = _SHARED_MIGRATION_NAME.fullmatch(declared_job)
+        version = (d["work_schema_pin"]["value"] if _explicit_work_pin(d) and is_known(d.get("work_schema_pin"))
+                   else int(declared_version.group(1)) if declared_version else None)
+        if version is not None:
             newer_jobs = sorted(
                 name for name in r["jobs"]["value"]
-                if (match := re.fullmatch(r"vuoro-work-migrate-v(\d+)", name))
-                and int(match.group(1)) > int(declared_version.group(1))
+                if (match := _SHARED_MIGRATION_NAME.fullmatch(name))
+                and int(match.group(1)) > version
             )
             if newer_jobs:
+                reference = f"explicit Work schema {version}" if _explicit_work_pin(d) else declared_job
                 return unknown(
                     f"observed newer migration Job(s) {', '.join(newer_jobs)} than declared "
-                    f"{declared_job}; the declared migration cannot establish the current "
+                    f"{reference}; the declared migration cannot establish the current "
                     "schema or rollback compatibility",
                     "derived", evidence)
     state, detail = migration_state(env)
@@ -1583,11 +1644,12 @@ def derive_vuoro_shared_recovery(env: dict[str, Any]) -> dict[str, Any]:
     if state == "pending":
         return known({"class": "cancel", "basis": f"{detail}: revert the Git change and resume the "
                       "previous Kustomizations before it runs"}, "derived", evidence, None)
-    if (why := _need(doc.get("schema_forward_only"), d.get("migration_job_image_digest"),
-                     d.get("image_digest"), r.get("image_digests"))):
+    if (why := _need(doc.get("schema_forward_only"), d.get("image_digest"), r.get("image_digests"))):
         return unknown(why, "derived", evidence)
     running, desired_digest = r["image_digests"]["value"], d["image_digest"]["value"]
-    migration_digest = d["migration_job_image_digest"]["value"]
+    _, migration_digest, why = _current_shared_migration(env)
+    if why or not migration_digest:
+        return unknown(why or "migration image digest is not observed", "derived", evidence)
     if doc["schema_forward_only"]["value"]:
         if running == [migration_digest]:
             return known({"class": "forward-fix-or-restore",
