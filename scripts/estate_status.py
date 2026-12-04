@@ -1559,6 +1559,24 @@ def derive_vuoro_shared_recovery(env: dict[str, Any]) -> dict[str, Any]:
     fresh, why_stale = current_check(d.get("manifest_ref_is_remote_main"), "local origin/main")
     if fresh is None:
         return unknown(why_stale, "derived", evidence)
+    # A retained, completed GitOps Job is not necessarily the latest migration:
+    # operational cutovers can leave newer Jobs in the namespace outside Flux.
+    # Do not infer rollback compatibility from the older Job in that case.
+    if not _need(d.get("migration_job"), r.get("jobs")):
+        declared_job = d["migration_job"]["value"]
+        declared_version = re.fullmatch(r"vuoro-work-migrate-v(\d+)", declared_job)
+        if declared_version:
+            newer_jobs = sorted(
+                name for name in r["jobs"]["value"]
+                if (match := re.fullmatch(r"vuoro-work-migrate-v(\d+)", name))
+                and int(match.group(1)) > int(declared_version.group(1))
+            )
+            if newer_jobs:
+                return unknown(
+                    f"observed newer migration Job(s) {', '.join(newer_jobs)} than declared "
+                    f"{declared_job}; the declared migration cannot establish the current "
+                    "schema or rollback compatibility",
+                    "derived", evidence)
     state, detail = migration_state(env)
     if state is None or state in ("running", "failed"):
         return unknown(f"{detail}; no recovery class can be chosen until it is resolved", "derived", evidence)
