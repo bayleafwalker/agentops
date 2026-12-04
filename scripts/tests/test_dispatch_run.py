@@ -25,6 +25,7 @@ def setup(tmp_path, help_text="usage: fake exec --model MODEL -s workspace-write
                       f"  printf '%s\\n' '{help_text}'\n  exit 0\nfi\n"
                       "printf '%s\\n' \"$*\" > \"$ARGV_FILE\"\n"
                       "if [ -n \"${FAKE_SLEEP:-}\" ]; then sleep \"$FAKE_SLEEP\"; fi\n"
+                      "if [ -n \"${FAKE_COMMIT:-}\" ]; then git -C \"$FAKE_COMMIT\" -c user.name=t -c user.email=t@e commit --allow-empty -qm work; fi\n"
                       "shift 2\nwhile [ $# -gt 0 ]; do\n"
                       "  if [ \"$1\" = --output-last-message ]; then printf '%s' \"$FAKE_FINAL\" > \"$2\"; shift 2; continue; fi\n"
                       "  if [ \"$1\" = -- ]; then shift; break; fi\n  shift\ndone\n"
@@ -58,6 +59,17 @@ def test_done_writes_record(tmp_path):
     assert record["model"] == "gpt-6-luna"
     assert record["branch"] == "worker-branch"
     assert record["exit_code"] == 0
+
+
+def test_final_record_reports_the_head_the_worker_left(tmp_path):
+    tree, fakebin = setup(tmp_path)
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, text=True, capture_output=True).stdout.strip()
+    result, record = invoke(tmp_path, tree, fakebin, env_extra={"FAKE_COMMIT": str(tree)})
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, text=True, capture_output=True).stdout.strip()
+    assert result.returncode == 0 and head != base
+    assert record["base_sha"] == base
+    assert record["head_sha"] == head
+    assert record["dirty"] is False
 
 
 def test_escalation_marker_never_means_done(tmp_path):

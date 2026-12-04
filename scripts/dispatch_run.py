@@ -54,7 +54,8 @@ Examples:
 
 Status file: --status-file receives an agentops-dispatch-run/v1 JSON record, written as
 `running` at launch and replaced atomically with the final record. Fields: schema,
-outcome (running|done|failed|escalated), exit_code, branch, head_sha, dirty,
+outcome (running|done|failed|escalated), exit_code, branch, base_sha (HEAD at launch), head_sha and dirty
+(at the end; at launch while running),
 final_message_tail, escalation_reason, started_at, ended_at, model, worker.
 Exit status: the worker's own code (0 done or escalated), 2 usage or unusable worker CLI.
 --dry-run checks that the worktree is a git worktree, the worker CLI is on PATH and supports the
@@ -188,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     started = now()
     record = {"schema": "agentops-dispatch-run/v1", "outcome": "running", "exit_code": None,
-              "branch": git(worktree, "branch", "--show-current"), "head_sha": git(worktree, "rev-parse", "HEAD"),
+              "branch": git(worktree, "branch", "--show-current"), "base_sha": git(worktree, "rev-parse", "HEAD"),
+              "head_sha": git(worktree, "rev-parse", "HEAD"),
               "dirty": bool(git(worktree, "status", "--porcelain")), "final_message_tail": "",
               "escalation_reason": None, "started_at": started, "ended_at": None, "model": args.model, "worker": args.worker}
     # Block termination signals while installing the handler. Restore the mask
@@ -228,6 +230,12 @@ def main(argv: list[str] | None = None) -> int:
         nonlocal finalized, terminal_write_failed
         if finalized:
             return False
+        # The worker commits during the run: report where it left the worktree, not where it started.
+        try:
+            record.update(branch=git(worktree, "branch", "--show-current"), head_sha=git(worktree, "rev-parse", "HEAD"),
+                          dirty=bool(git(worktree, "status", "--porcelain")))
+        except Exception:
+            pass
         record.update(outcome=outcome, exit_code=code, final_message_tail=safe_tail(final),
                       escalation_reason=safe_tail(reason, 1000) if outcome == "escalated" and reason else None,
                       ended_at=now())
