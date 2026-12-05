@@ -201,7 +201,7 @@ The tool returns the `estate-status/v1` report:
 - as `structuredContent`;
 - as JSON text in `content[0].text`.
 
-It runs the same `build_report`/`Probe` code and the same emit guard as the CLI, so the read-only guarantees and redaction are identical. It never records fixtures.
+Each live tool call starts the current report CLI as a fresh child process with fixed, validated arguments and the CLI emit guard. This prevents a long-lived MCP session from silently executing stale report logic after the checkout advances while advertising the newer Git SHA. Child diagnostics are not returned to clients; failed CLI execution is a tool error. The server never records fixtures. Replay uses the same in-process deterministic probe path for tests.
 
 Error handling:
 - Invalid arguments come back as a tool error (`isError: true`), not as a protocol error.

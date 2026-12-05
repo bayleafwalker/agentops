@@ -2,7 +2,7 @@
 """Read-only stdio MCP server for the estate status report: `agentops estate mcp`.
 
 It exposes one tool, ``estate_status``, which returns the same ``estate-status/v1`` JSON as
-`agentops estate status --json`. It calls the same ``build_report`` and ``Probe`` path, so
+`agentops estate status --json`. Every live request starts the current report CLI, so
 the read-only guarantees and the redaction are the CLI's own: kubectl ``get``/``version``
 only, HTTP GET only, and output redacted before anything is returned. The server never
 records fixtures and never takes ``--record``.
@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -111,11 +112,27 @@ def parse_arguments(arguments: Any) -> tuple[list[str], bool]:
     return envs, fetch
 
 
+def live_report(envs: list[str], fetch: bool) -> dict[str, Any]:
+    """Run the current report source, not a module cached when MCP started."""
+    argv = [sys.executable, str(Path(__file__).resolve().parent / "estate_status.py"), "--json"]
+    for env in envs:
+        argv.extend(["--env", env])
+    if fetch:
+        argv.append("--fetch")
+    # No client-provided command text, no inherited RPC stdin or child stderr.
+    completed = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=120, check=True)
+    report = json.loads(completed.stdout)
+    if not isinstance(report, dict):
+        raise ValueError("report is not an object")
+    return report
+
+
 class Server:
-    """JSON-RPC dispatcher. ``probe_factory`` builds a fresh Probe per call; it never records."""
+    """JSON-RPC dispatcher; injected probes are for deterministic replay/tests."""
 
     def __init__(self, probe_factory: Callable[[], Any] | None = None) -> None:
-        self.probe_factory = probe_factory or (lambda: estate.Probe())
+        self.probe_factory = probe_factory
 
     def handle(self, message: Any) -> dict[str, Any] | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "method" not in message:
@@ -152,6 +169,17 @@ class Server:
             envs, fetch = parse_arguments(arguments)
         except ToolArgumentError as error:
             return {"content": [{"type": "text", "text": f"invalid arguments: {error}"}], "isError": True}
+        if self.probe_factory is None:
+            try:
+                # The child CLI applies its own current emit guard. On error,
+                # never forward raw stdout/stderr or exception arguments.
+                report = live_report(envs, fetch)
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                return {"content": [{"type": "text", "text":
+                                     f"estate status failed: {type(error).__name__}"}],
+                        "isError": True}
+            return {"content": [{"type": "text", "text": json.dumps(report, indent=1)}],
+                    "structuredContent": report, "isError": False}
         probe = self.probe_factory()
         if getattr(probe, "record", None):
             raise RuntimeError("the MCP server never records fixtures")
