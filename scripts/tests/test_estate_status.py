@@ -498,6 +498,21 @@ class VuoroSharedDerivationTests(unittest.TestCase):
         self.assertIn(name, result["value"]["basis"])
         self.assertEqual(self.env["usable"]["work_schema_version"]["status"], "unknown")
 
+    def test_same_schema_runtime_binds_retained_migration_image_separately(self):
+        d, r = self.env["desired"], self.env["running"]
+        d["work_schema_pin_source"] = k("deployment-annotation")
+        d["work_schema_pin"] = k(35)
+        d["work_migration_image_pin"] = k(OTHER)
+        name = "vuoro-work-migrate-v35-fixture-attempt"
+        r["jobs"]["value"][name] = {"complete": True, "started": True,
+                                      "images": {"owner": "example.invalid/service@" + OTHER}}
+        self.assertEqual(self.gate()["value"]["gate"], "none")
+        self.assertEqual(self.recovery()["value"]["class"], "image-revert")
+        d["work_migration_image_pin"] = estate.unknown("malformed migration image pin", "artifact", "t", T)
+        self.assertEqual(self.gate()["status"], "unknown")
+        d["work_migration_image_pin"] = k(d["image_digest"]["value"])
+        self.assertEqual(self.gate()["status"], "unknown")
+
     def test_explicit_schema_pin_is_not_migration_evidence_by_itself(self):
         d, r = self.env["desired"], self.env["running"]
         d["work_schema_pin_source"] = k("deployment-annotation")
@@ -530,6 +545,7 @@ metadata:
   name: fixture
   annotations:
     appservice.kotona.app/work-schema: "35"
+    appservice.kotona.app/work-migration-image-digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     irrelevant: fixture
 spec:
   template:
@@ -540,6 +556,7 @@ spec:
 """
         deploy = estate.declared_workloads({"deployment.yaml": y})["deployments"]["fixture"]
         self.assertEqual(deploy["work_schema_annotation"], "35")
+        self.assertEqual(deploy["work_migration_image_annotation"], "sha256:" + "a" * 64)
         self.assertNotIn("annotations", deploy)
 
     def test_holds(self):
