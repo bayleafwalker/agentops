@@ -141,7 +141,7 @@ HOSTS = {
         "ssh": "devbox-agent",
         "installed_profile": "~/.config/vuoro/profiles/devbox-agent-vuoro-shared.json",
         "repo_id": "agentops",
-        "inbox_policy": "~/.config/agentops/host-adapter/policy.json",
+        "inbox_policy": "/etc/agentops/host-adapter/policy.json",
         "agentops_checkout": "/projects/dev/agentops",
     },
     "infra": {

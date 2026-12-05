@@ -1121,6 +1121,14 @@ class HostDerivationTests(unittest.TestCase):
                     self.assertEqual(gate["status"], "unknown")
                 self.assertTrue(hold["evidence"].startswith("observed on host:"))
 
+    def test_devbox_probe_uses_system_owned_policy_not_retired_user_copy(self):
+        expected = "/etc/agentops/host-adapter/policy.json"
+        self.assertEqual(estate.HOSTS["devbox"]["inbox_policy"], expected)
+        env = by_id(replay_edited(["devbox"], {}))["devbox"]
+        self.assertIn(expected, env["held"]["inbox_launches_disabled"]["evidence"])
+        self.assertNotIn("~/.config/agentops/host-adapter/policy.json",
+                         env["held"]["inbox_launches_disabled"]["evidence"])
+
     def test_remote_policy_probe_emits_only_boolean_or_null(self):
         code = estate._DEVBOX_SCRIPT.split("<<'PY_POLICY'\n", 1)[1].split("\nPY_POLICY", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
