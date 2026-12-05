@@ -125,7 +125,8 @@ Agent hosts declare their holds in their environment record as `holds`: an array
 The host gate then stops at `holds`. A record without the field reports `held.declared_host_holds` as `unknown`, because holds are not modelled for it. The report reads the record from agentops `origin/main`, so a hold takes effect in the report once it is merged.
 
 The devbox additionally reports `held.inbox_launches_disabled`, observed from the
-user inbox adapter policy at `~/.config/agentops/host-adapter/policy.json`. The SSH
+root-owned system inbox adapter policy at `/etc/agentops/host-adapter/policy.json`.
+The retired user-owned policy is not a fallback observation. The SSH
 probe emits only its `launches_enabled` boolean, never the policy body. `false`
 means this launch capability is held; `true` means this specific hold is absent.
 A missing, unreadable or nonboolean field makes the fact and otherwise passing
