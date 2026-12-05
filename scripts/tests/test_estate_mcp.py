@@ -8,10 +8,12 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -100,6 +102,61 @@ class StdioRoundTripTests(unittest.TestCase):
         self.assertEqual(self.by_id[4]["result"], {})
         self.assertEqual(self.by_id[5]["error"]["code"], -32601)
         self.assertEqual(self.by_id[None]["error"]["code"], -32700)
+
+
+class LiveCodeFreshnessTests(unittest.TestCase):
+    def test_child_failure_does_not_return_raw_diagnostics(self):
+        failure = subprocess.CalledProcessError(
+            1, ["fixed-command"], output="private stdout", stderr="private stderr")
+        with patch.object(mcp.subprocess, "run", side_effect=failure) as runner:
+            result = mcp.Server().handle(call(1, {"env": "devbox", "fetch": True}))["result"]
+        self.assertTrue(result["isError"])
+        self.assertNotIn("private", result["content"][0]["text"])
+        argv = runner.call_args.args[0]
+        self.assertEqual(argv[2:], ["--json", "--env", "devbox", "--fetch"])
+        self.assertEqual(runner.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_long_lived_server_executes_current_report_code_for_each_call(self):
+        # A disposable pair of scripts, no estate probes. The parent starts
+        # with revision one; the report source changes while it stays alive.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server_path = root / "estate_mcp.py"
+            shutil.copyfile(SCRIPTS / "estate_mcp.py", server_path)
+            cli_path = root / "estate_status.py"
+
+            def write_report_code(marker):
+                cli_path.write_text(
+                    "import json\n"
+                    "ENVIRONMENTS = ('devbox',)\n"
+                    "class Probe:\n    replay = False\n    record = None\n"
+                    f"def build_report(*a, **kw): return {{'marker': {marker!r}}}\n"
+                    "def guard_report(report): return report\n"
+                    "if __name__ == '__main__': print(json.dumps(build_report()))\n"
+                )
+
+            write_report_code("revision-one")
+            process = subprocess.Popen([sys.executable, str(server_path)],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+            try:
+                def request(msg_id):
+                    process.stdin.write(json.dumps(call(msg_id, {"env": "devbox"})) + "\n")
+                    process.stdin.flush()
+                    return json.loads(process.stdout.readline())["result"]
+
+                first = request(1)
+                self.assertFalse(first["isError"])
+                self.assertEqual(first["structuredContent"]["marker"], "revision-one")
+                write_report_code("revision-two-current")
+                second = request(2)
+                self.assertFalse(second["isError"])
+                self.assertEqual(second["structuredContent"]["marker"], "revision-two-current")
+            finally:
+                process.stdin.close()
+                process.wait(timeout=10)
+                process.stdout.close()
+                process.stderr.close()
 
 
 class ServerTests(unittest.TestCase):
