@@ -777,6 +777,8 @@ def _declared_workload_docs(docs: Iterable[tuple[str, dict[str, Any]]]) -> dict[
             if "appservice.kotona.app/work-schema" in annotations:
                 # Retain only this explicitly modeled non-secret declaration.
                 out["deployments"][name]["work_schema_annotation"] = annotations["appservice.kotona.app/work-schema"]
+            if "appservice.kotona.app/work-migration-image-digest" in annotations:
+                out["deployments"][name]["work_migration_image_annotation"] = annotations["appservice.kotona.app/work-migration-image-digest"]
         elif kind == "CronJob":
             out["cronjobs"][name] = {"suspend": bool(spec.get("suspend", False)), "path": path}
         elif kind == "Job":
@@ -1277,6 +1279,14 @@ def collect_vuoro_shared(probe: Probe, *, fetch: bool) -> dict[str, Any]:
             else:
                 desired["work_schema_pin"] = unknown("malformed explicit Work schema annotation", "artifact", evidence, at)
             git_facts.append("work_schema_pin_source")
+        if deploy and "work_migration_image_annotation" in deploy:
+            annotation = deploy["work_migration_image_annotation"]
+            evidence = f"git:{repo.name}@{_short(ref)}:{deploy['path']} (work-migration-image-digest annotation)"
+            desired["work_migration_image_pin"] = (
+                known(annotation, "artifact", evidence, at)
+                if isinstance(annotation, str) and DIGEST.fullmatch(annotation)
+                else unknown("malformed explicit Work migration image digest", "artifact", evidence, at))
+            git_facts.append("work_migration_image_pin")
         git_facts += ["image", "image_digest", "replicas", "kustomizations", "migration_job",
                       "migration_job_image_digest", "work_schema_pin"]
     else:
@@ -1512,8 +1522,16 @@ def _current_shared_migration(env: dict[str, Any]) -> tuple[str | None, str | No
     name, state = candidates[0]
     images = state.get("images", {})
     digests = [digest_of(image) for image in images.values()]
-    if len(digests) != 1 or digests[0] != d["image_digest"]["value"]:
-        return None, None, "observed current migration Job image does not bind the desired rollout image"
+    # With no separate pin, the migration image must still bind the
+    # desired rollout image. A reviewed image-only rollout can explicitly
+    # retain a different, already qualified migration image.
+    expected = d["image_digest"]["value"]
+    if "work_migration_image_pin" in d:
+        if (why := _need(d["work_migration_image_pin"])):
+            return None, None, why
+        expected = d["work_migration_image_pin"]["value"]
+    if len(digests) != 1 or digests[0] != expected:
+        return None, None, "observed current migration Job image does not bind the desired migration image"
     return name, digests[0], None
 
 
@@ -1598,7 +1616,7 @@ def derive_vuoro_shared_gate(env: dict[str, Any]) -> dict[str, Any]:
                   ("served-compatibility", served)],
                  ["desired.manifest_ref_is_remote_main", *(f"held.{n}" for n in SHARED_HOLDS),
                   "running.kustomizations", "desired.deploying_repo_main_sha", "desired.migration_job", "desired.work_schema_pin",
-                  "running.jobs", "desired.image_digest", "running.image_digests", "usable.handshake",
+                  "running.jobs", "desired.work_migration_image_pin", "desired.image_digest", "running.image_digests", "usable.handshake",
                   "usable.catalog"])
     return {"next_blocking_gate": gate, "recovery_class": derive_vuoro_shared_recovery(env)}
 
@@ -1610,7 +1628,7 @@ def derive_vuoro_shared_recovery(env: dict[str, Any]) -> dict[str, Any]:
     the one that introduced the schema."""
     d, r, doc = env["desired"], env["running"], env["document"]
     inputs = ["desired.manifest_ref_is_remote_main", "desired.migration_job", "desired.work_schema_pin", "running.jobs",
-              "usable.handshake", "document.schema_forward_only", "desired.migration_job_image_digest",
+              "usable.handshake", "document.schema_forward_only", "desired.migration_job_image_digest", "desired.work_migration_image_pin",
               "desired.image_digest", "running.image_digests"]
     evidence = "derived from " + ", ".join(inputs)
     # Desired state read from a stale (or uncomparable) local ref cannot ground a recovery.

@@ -188,6 +188,17 @@ Both fields are additive to the existing operator `GET /api/control/v1/operator/
 
 Until both fields ship, vuoro-cloud's gate and recovery class stay `unknown`. That is correct, not a defect.
 
+## Same-schema Shared image updates
+
+When the deployment declares an explicit Work schema, the report normally
+requires the one observed current migration Job to bind the desired runtime
+image. For a reviewed image-only rollout after that migration, declare
+`appservice.kotona.app/work-migration-image-digest` separately on the Deployment,
+binding the retained completed migration image by exact SHA-256. The runtime
+image remains separately pinned. The report still refuses missing, duplicate,
+newer, failed, or mismatched migration evidence; the annotation alone is not
+proof that the migration ran or that an arbitrary image is compatible.
+
 ## MCP server
 
 `agentops estate mcp` is a stdio MCP server that exposes one tool, `estate_status`:
