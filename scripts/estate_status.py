@@ -22,7 +22,8 @@ an error. ``source`` is one of ``artifact`` (a file in Git or a recorded receipt
 The report is strictly read-only: cluster probes use only kubectl reads, and the
 Cloud desired workloads use a local kubectl kustomize build, isolated from the
 cluster. HTTP uses GET and the host probes run diagnostics. No secret is decrypted:
-vuoro-cloud's tenant-runtime pin is read only from a digest-only rollout/status field, else unknown.
+vuoro-cloud's configured default pin is read from a digest-only rollout/status field;
+the actual controller-consumed pin remains unknown without a distinct owner observation.
 ``--fetch`` updates remote-tracking refs in the local clones (no working-tree change)
 so desired state is read at the deploying ref rather than at a stale local one.
 
@@ -1957,12 +1958,9 @@ def collect_vuoro_cloud(probe: Probe, *, fetch: bool,
     held["tenant_hold_review"] = _tenant_hold_review(
         _rollout_field(fleet, "maintenance_workspaces", lambda v: v, absent_maintenance),
         document["held_workspace_allowlist"])
-    running["tenant_runtime_pin"] = _rollout_field(
-        fleet, "runtime_image",
-        _runtime_digest,
-        "the tenant-runtime pin (VUORO_CLOUD_RUNTIME_IMAGE) exists only inside the SOPS-encrypted "
-        "vuoro-controller-runtime Secret and rollout/status has no digest-only `runtime_image` field "
-        "yet (requested from the vuoro-cloud lane); this report never decrypts secrets")
+    configured_pin, actual_pin = _tenant_runtime_pin_facts(fleet)
+    running["tenant_runtime_pin_configured"] = configured_pin
+    running["tenant_runtime_pin"] = actual_pin
     env = {"id": "vuoro-cloud", "kind": "cluster", "desired": desired, "running": running,
            "usable": usable, "held": held, "document": document, "receipts": {}}
     env["gate"] = derive_vuoro_cloud_gate(env)
@@ -2253,11 +2251,53 @@ def _self_use_result(status, expires, reason, first_failure, void, record_sha256
     return out
 
 
-def _runtime_digest(value: Any) -> str:
-    digest = value["digest"]
+CONFIGURED_RUNTIME_PIN_SOURCE = "compatibility-manifest:packages.vuoro-service"
+LEGACY_RUNTIME_PIN_SOURCE = "VUORO_CLOUD_RUNTIME_IMAGE"
+
+
+def _runtime_pin_configuration(value: Any) -> dict[str, str]:
+    """Validate only the two known reader-configuration wire contracts.
+
+    Neither response is a controller heartbeat or an applied runtime image.
+    A new owner observation type must be reviewed explicitly, not inferred
+    from a caller-supplied source string or extra fields.
+    """
+    if not isinstance(value, dict) or set(value) != {"digest", "source"}:
+        raise ValueError("runtime_image must contain exactly digest and source")
+    digest, pin_source = value["digest"], value["source"]
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
-        raise ValueError(f"not a sha256 digest: {digest!r}")
-    return digest
+        raise ValueError("runtime_image digest is not a complete sha256 digest")
+    if pin_source not in (CONFIGURED_RUNTIME_PIN_SOURCE, LEGACY_RUNTIME_PIN_SOURCE):
+        raise ValueError("runtime_image has an unreviewed source")
+    return {"digest": digest, "source": pin_source}
+
+
+def _tenant_runtime_pin_facts(fleet: dict[str, Any]) -> tuple[dict, dict]:
+    # Preserve only what the authenticated reader actually says. Earlier
+    # releases emitted their own environment value; the new reader emits
+    # its mounted default manifest pin. Neither speaks for the controller
+    # process's consumed snapshot, even when all declared digests agree.
+    if not is_known(fleet):
+        configured = _carry(fleet, "live-api")
+    elif not isinstance(fleet["value"], dict) or fleet["value"].get("schema_version") != "vuoro-rollout-status/v1":
+        configured = unknown("rollout/status runtime_image schema is malformed or unreviewed",
+                             "live-api", fleet["evidence"], fleet["observed_at"])
+    elif fleet["value"].get("runtime_image") is None:
+        configured = unknown("rollout/status has no runtime_image observation; legacy SOPS values are not decrypted",
+                             "live-api", fleet["evidence"], fleet["observed_at"])
+    else:
+        configured = _rollout_field(fleet, "runtime_image", _runtime_pin_configuration,
+                                    "rollout/status has no runtime_image observation")
+
+    if is_known(configured):
+        label = configured["value"]["source"]
+        scope = ("reader's mounted default compatibility manifest" if label == CONFIGURED_RUNTIME_PIN_SOURCE
+                 else "legacy serving process's own environment")
+        reason = f"runtime_image describes the {scope}, not the controller's consumed pin; no controller-load observation"
+    else:
+        reason = "actual controller-consumed pin has no owner observation; " + configured["reason"]
+    actual = unknown(reason, "live-api", configured["evidence"], configured["observed_at"])
+    return configured, actual
 
 
 def _maintenance_labels(value: Any) -> list[str]:
@@ -2505,9 +2545,24 @@ def derive_vuoro_cloud_gate(env: dict[str, Any]) -> dict[str, Any]:
         return d["compatibility_mirror_agrees"]["value"], "compatibility mirror disagrees with config/compatibility.json"
 
     def pin():
-        if (why := _need(r.get("tenant_runtime_pin"), d.get("compatibility"))):
+        if (why := _need(d.get("compatibility"))):
             return None, why
         want = digest_of(d["compatibility"]["value"].get("packages", {}).get("vuoro-service"))
+        if want is None:
+            return None, "declared vuoro-service has no digest pin"
+        configured = r.get("tenant_runtime_pin_configured")
+        if is_known(configured):
+            try:
+                value = _runtime_pin_configuration(configured["value"])
+            except ValueError:
+                return None, "configured default runtime pin fact is malformed"
+            # Only the new common manifest source is authoritative for the
+            # configured default. Its mismatch is a concrete configuration
+            # drift; its match cannot establish the actually consumed pin.
+            if value["source"] == CONFIGURED_RUNTIME_PIN_SOURCE and value["digest"] != want:
+                return False, f"configured default tenant runtime pin {value['digest']} != declared {want} (not an applied-image observation)"
+        if (why := _need(r.get("tenant_runtime_pin"))):
+            return None, why
         have = r["tenant_runtime_pin"]["value"]
         return have == want, f"tenant runtime pin {have} != declared vuoro-service {want}"
 
@@ -2522,7 +2577,8 @@ def derive_vuoro_cloud_gate(env: dict[str, Any]) -> dict[str, Any]:
                  ["desired.flux_source_ref_is_remote_main", "desired.predicted_release_tag_tree_current", "desired.compatibility",
                   "running.served_compatibility", "desired.compatibility_mirror_agrees",
                   *(f"held.{n}" for n in CLOUD_HOLDS), "held.tenant_hold_review", "running.kustomizations",
-                  "desired.deployments", "running.pod_images", "usable.fleet_rollout", "running.tenant_runtime_pin"],
+                  "desired.deployments", "running.pod_images", "usable.fleet_rollout",
+                  "running.tenant_runtime_pin_configured", "running.tenant_runtime_pin"],
                  notes=tenant_hold_notes(h), notes_at="holds")
     return {"next_blocking_gate": gate, "recovery_class": derive_vuoro_cloud_recovery(env)}
 

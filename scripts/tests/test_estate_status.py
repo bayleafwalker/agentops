@@ -342,8 +342,11 @@ class ReplayedLiveRunTests(unittest.TestCase):
         self.assertIn("vuoro-cloud@v0.1.0-poc.76:src/vuoro_cloud/release.py", d["release_report_card"]["evidence"])
         pin = self.envs["vuoro-cloud"]["running"]["tenant_runtime_pin"]
         self.assertEqual(pin["status"], "unknown")
-        self.assertIn("SOPS", pin["reason"])
+        self.assertIn("controller-consumed", pin["reason"])
         self.assertIn("runtime_image", pin["reason"])
+        configured = self.envs["vuoro-cloud"]["running"]["tenant_runtime_pin_configured"]
+        self.assertEqual(configured["status"], "unknown")
+        self.assertIn("SOPS", configured["reason"])
 
     def test_no_secret_decryption_probe_was_recorded(self):
         names = {p.name for p in FIXTURES.iterdir()}
@@ -844,31 +847,118 @@ class VuoroCloudDerivationTests(unittest.TestCase):
         env["running"]["tenant_runtime_pin"] = k("sha256:" + "3" * 64)
         self.assertEqual(gate_of(estate.derive_vuoro_cloud_gate, env)["value"]["gate"], "tenant-runtime-pin")
 
-    def test_requested_rollout_fields_make_both_facts_observable(self):
-        want = None
-
-        def edit(fixture):
-            body = json.loads(fixture["body"])
-            body["maintenance_workspaces"] = [{"id": "ws1", "state": "MAINTENANCE", "maintenance_mode": True,
-                                                    "since": "2026-10-13T00:00:00Z"}]
-            body["runtime_image"] = {"digest": want, "source": "VUORO_CLOUD_RUNTIME_IMAGE"}
-            fixture["body"] = json.dumps(body)
-
+    def test_runtime_image_reports_only_reader_configuration_on_each_known_source(self):
         base = env_copy("vuoro-cloud")
         want = estate.digest_of(base["desired"]["compatibility"]["value"]["packages"]["vuoro-service"])
-        env = by_id(replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit}))["vuoro-cloud"]
-        self.assertEqual(env["held"]["tenants_in_maintenance"]["value"],
-                         ["ws1 (state=MAINTENANCE, maintenance_mode=True, since=2026-10-13T00:00:00Z)"])
-        self.assertEqual(env["running"]["tenant_runtime_pin"]["value"], want)
+        for label, scope in (
+            (estate.LEGACY_RUNTIME_PIN_SOURCE, "legacy serving process"),
+            (estate.CONFIGURED_RUNTIME_PIN_SOURCE, "mounted default compatibility manifest"),
+        ):
+            with self.subTest(source=label):
+                def edit(fixture):
+                    body = json.loads(fixture["body"])
+                    body["maintenance_workspaces"] = [{"id": "ws1", "state": "MAINTENANCE", "maintenance_mode": True,
+                                                        "since": "2026-10-13T00:00:00Z"}]
+                    body["runtime_image"] = {"digest": want, "source": label}
+                    fixture["body"] = json.dumps(body)
 
-    def test_malformed_runtime_image_is_unknown(self):
+                report = replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit})
+                self.assertEqual(schema_check.validate(report, SCHEMA), [])
+                env = by_id(report)["vuoro-cloud"]
+                self.assertEqual(env["held"]["tenants_in_maintenance"]["value"],
+                                 ["ws1 (state=MAINTENANCE, maintenance_mode=True, since=2026-10-13T00:00:00Z)"])
+                configured = env["running"]["tenant_runtime_pin_configured"]
+                actual = env["running"]["tenant_runtime_pin"]
+                self.assertEqual(configured["value"], {"digest": want, "source": label})
+                self.assertEqual(configured["source"], "live-api")
+                self.assertFalse(estate.is_known(actual))
+                self.assertIn(scope, actual["reason"])
+                self.assertIn("no controller-load observation", actual["reason"])
+                self.assertIsNone(actual["value"])
+                self.assertIn("tenant_runtime_pin_configured", estate.render_markdown(report))
+
+    def test_malformed_and_unreviewed_runtime_image_is_unknown(self):
+        good = {"digest": "sha256:" + "a" * 64, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE}
+        for value in ({"digest": "latest"}, {"digest": good["digest"]},
+                      good | {"digest": "latest"}, good | {"source": "controller-loaded"},
+                      good | {"instance_id": "fabricated-controller"}, [], None):
+            with self.subTest(value=value):
+                def edit(fixture):
+                    body = json.loads(fixture["body"])
+                    body["runtime_image"] = value
+                    fixture["body"] = json.dumps(body)
+
+                report = replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit})
+                self.assertEqual(schema_check.validate(report, SCHEMA), [])
+                running = by_id(report)["vuoro-cloud"]["running"]
+                for fact in ("tenant_runtime_pin_configured", "tenant_runtime_pin"):
+                    self.assertFalse(estate.is_known(running[fact]))
+                    self.assertIn("malformed" if value is not None else "no runtime_image observation",
+                                  running[fact]["reason"])
+
+    def test_unreviewed_rollout_schema_cannot_establish_configured_pin(self):
         def edit(fixture):
             body = json.loads(fixture["body"])
-            body["runtime_image"] = {"digest": "latest"}
+            body["schema_version"] = "vuoro-rollout-status/v99"
+            body["runtime_image"] = {"digest": "sha256:" + "a" * 64,
+                                     "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE}
             fixture["body"] = json.dumps(body)
+        report = replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit})
+        self.assertEqual(schema_check.validate(report, SCHEMA), [])
+        running = by_id(report)["vuoro-cloud"]["running"]
+        self.assertFalse(estate.is_known(running["tenant_runtime_pin_configured"]))
+        self.assertIn("schema is malformed or unreviewed", running["tenant_runtime_pin"]["reason"])
 
-        env = by_id(replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit}))["vuoro-cloud"]
-        self.assertIn("malformed", env["running"]["tenant_runtime_pin"]["reason"])
+    def test_legacy_reader_mismatch_is_not_an_actual_running_pin_mismatch(self):
+        env = cloud_full_env()
+        env["running"]["tenant_runtime_pin"] = u("no controller-load observation")
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": "sha256:" + "3" * 64, "source": estate.LEGACY_RUNTIME_PIN_SOURCE,
+        })
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["status"], "unknown")
+        self.assertIn("no controller-load observation", gate["reason"])
+
+    def test_malformed_known_configured_fact_refuses_gate_without_crash(self):
+        env = cloud_full_env()
+        env["running"]["tenant_runtime_pin_configured"] = k({"digest": "latest"})
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["status"], "unknown")
+        self.assertIn("configured default runtime pin fact is malformed", gate["reason"])
+
+    def test_matching_configured_pin_cannot_pass_actual_pin_gate(self):
+        env = cloud_full_env()
+        want = env["running"]["tenant_runtime_pin"]["value"]
+        env["running"]["tenant_runtime_pin"] = u("no controller-load observation")
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": want, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE,
+        })
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["status"], "unknown")
+        self.assertIn("tenant-runtime-pin", gate["reason"])
+        self.assertIn("no controller-load observation", gate["reason"])
+
+    def test_configured_default_mismatch_is_known_drift_not_applied_image(self):
+        env = cloud_full_env()
+        env["running"]["tenant_runtime_pin"] = u("no controller-load observation")
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": "sha256:" + "3" * 64, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE,
+        })
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["value"]["gate"], "tenant-runtime-pin")
+        self.assertIn("configured default", gate["value"]["detail"])
+        self.assertIn("not an applied-image observation", gate["value"]["detail"])
+
+    def test_configured_match_does_not_override_independent_actual_mismatch(self):
+        env = cloud_full_env()
+        want = env["running"]["tenant_runtime_pin"]["value"]
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": want, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE,
+        })
+        env["running"]["tenant_runtime_pin"] = k("sha256:" + "3" * 64)
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["value"]["gate"], "tenant-runtime-pin")
+        self.assertIn("tenant runtime pin", gate["value"]["detail"])
 
     def test_tag_match_is_anchored(self):
         sha = "a" * 40
