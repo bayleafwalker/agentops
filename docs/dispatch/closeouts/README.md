@@ -13,6 +13,13 @@ attempt. Every measurement has a `basis` of `measured`, `estimate` or
 `review.same_tier_as_worker` honestly: a review on the worker's own tier does
 not support a comparative-quality claim.
 
+`artifact_sets` lists every `_artifacts` set the outcome created
+(`agentops artifacts report` shows them by owner) with its closeout disposition:
+`retired` (`agentops artifacts retire`), `promoted` (evidence copied into git, a
+release input moved to its durable home) or `redated` with the reason in `note`.
+Example entry: `{"path": "_artifacts/<repo>/<set>", "disposition": "retired", "note":
+"deleted; regenerate with make frames"}`.
+
 This is a record, not infrastructure: no producer, hook or service reads it.
 `scripts/tests/test_outcome_closeout_records.py` validates every file here
 against the schema.

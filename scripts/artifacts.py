@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""Artifact sets under _artifacts: declare, report, re-date, retire and resolve them.
+
+Every bulk output an outcome writes goes in one artifact set,
+`_artifacts/<repo>/<set>/`, with an `artifact-set.json` manifest naming its owner,
+class, creation time and review-by date (schemas/artifact-set.v1.schema.json).
+
+Classes:
+  scratch        regenerable; deleted after the outcome closes. Created as a nested
+                 Btrfs subvolume (outside /projects snapshots) holding a CACHEDIR.TAG
+                 (outside restic backups run with --exclude-caches).
+  evidence       cited; kept until its citations move into git or expire.
+  release-input  a file whose hash a release or import verifies.
+
+Worktrees are not artifacts: rigs that need a checkout are registered worktrees
+under <repo>.worktrees/, retired with `git worktree remove`. The report flags any
+registered worktree under _artifacts, and retire refuses a set holding one.
+
+Commands:
+  new      create a set with its manifest (prints the path)
+  report   read-only: every set and unmanaged directory, with size, exposure,
+           worktrees and git citations; --check exits 1 when attention is due
+  redate   move a set's review-by date, recording the reason
+  retire   delete scratch, archive evidence; dry run unless --apply; appends
+           the old path's answer to <root>/PATH-MAP.jsonl
+  resolve  answer for a cited _artifacts path: live set, or where it went
+
+Examples:
+  agentops artifacts new listening-room o20-frames --class scratch \\
+      --outcome O20 --regenerate "make frames OUT=\\$DIR"
+  agentops artifacts report
+  agentops artifacts report --json --output /tmp/artifacts-report.json
+  agentops artifacts redate _artifacts/listening-room/o20-frames \\
+      --review-by 2026-12-31 --reason "O20 review moved"
+  agentops artifacts retire _artifacts/listening-room/o20-frames --apply
+  agentops artifacts resolve _artifacts/listening-room/o20-frames/f0001.png
+
+The root is $AGENTOPS_ARTIFACTS_DIR or /projects/dev/_artifacts; --root overrides.
+Exit status: 0 success, 1 refused / attention / not found, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+SCHEMA = "agentops-artifact-set/v1"
+REPORT_SCHEMA = "agentops-artifacts-report/v1"
+MAP_SCHEMA = "agentops-artifact-path-map/v1"
+MANIFEST = "artifact-set.json"
+PATH_MAP = "PATH-MAP.jsonl"
+CACHEDIR_TAG = "CACHEDIR.TAG"
+TAG_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
+DEFAULT_ROOT = "/projects/dev/_artifacts"
+CLASSES = ("scratch", "evidence", "release-input")
+REVIEW_DAYS = {"scratch": 14, "evidence": 90, "release-input": 180}
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+CITATION_ERE = r"_artifacts/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)?"  # POSIX ERE, for git grep
+GIB = 1 << 30
+MIB = 1 << 20
+COMMANDS = ("new", "report", "redate", "retire", "resolve")
+
+
+class Refused(Exception):
+    """A request the tool declines; exit 1 with the message."""
+
+
+# ---------------------------------------------------------------- helpers
+
+def utcnow() -> datetime:
+    fixed = os.environ.get("AGENTOPS_ARTIFACTS_NOW")  # tests pin the clock
+    if fixed:
+        return datetime.fromisoformat(fixed.replace("Z", "+00:00"))
+    return datetime.now(timezone.utc)
+
+
+def iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def default_root() -> Path:
+    return Path(os.environ.get("AGENTOPS_ARTIFACTS_DIR") or DEFAULT_ROOT)
+
+
+def rel(root: Path, path: Path) -> str:
+    """`_artifacts/<repo>/<set>` form used in manifests, citations and the path map."""
+    return f"{root.name}/{path.relative_to(root).as_posix()}" if path != root else root.name
+
+
+def resolve_set_path(root: Path, text: str) -> Path:
+    """Accept an absolute path, a path relative to cwd, or the `_artifacts/...` form."""
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        prefix = root.name + "/"
+        candidate = root / text[len(prefix):] if text.startswith(prefix) else Path.cwd() / text
+    candidate = Path(os.path.normpath(candidate))
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        raise Refused(f"{text} is not under {root}") from None
+    return candidate
+
+
+def atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_schema() -> dict:
+    return json.loads((Path(__file__).resolve().parent.parent / "schemas" / "artifact-set.v1.schema.json")
+                      .read_text(encoding="utf-8"))
+
+
+def validate_manifest(doc: object) -> list[str]:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import schema_check  # local, dependency-free JSON Schema subset checker
+    return schema_check.validate(doc, load_schema())
+
+
+def read_manifest(path: Path) -> tuple[dict | None, list[str]]:
+    try:
+        doc = json.loads((path / MANIFEST).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, ["no manifest"]
+    except (OSError, ValueError) as exc:
+        return None, [f"unreadable manifest: {exc}"]
+    problems = validate_manifest(doc)
+    if not problems:
+        try:
+            date.fromisoformat(doc["review_by"])
+            datetime.fromisoformat(doc["created_at"].replace("Z", "+00:00"))
+        except ValueError as exc:
+            problems = [f"bad date: {exc}"]
+    return doc, problems
+
+
+# ------------------------------------------------------------- filesystem
+
+def mount_of(path: Path) -> tuple[str, str]:
+    """(mount point, filesystem type) of the mount holding `path`."""
+    real = os.path.realpath(path)
+    best = ("/", "unknown")
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return best
+    for line in lines:
+        left, _, right = line.partition(" - ")
+        point = left.split()[4].replace("\\040", " ")
+        if (real == point or real.startswith(point.rstrip("/") + "/")) and len(point) >= len(best[0]):
+            best = (point, right.split()[0])
+    return best
+
+
+def is_btrfs(path: Path) -> bool:
+    return mount_of(path)[1] == "btrfs"
+
+
+def snapshot_exposed(path: Path) -> bool | None:
+    """True when a snapshot of the enclosing mounted subvolume would capture `path`.
+
+    A nested Btrfs subvolume has its own st_dev; a snapshot of the parent holds an
+    empty placeholder in its place. None when the filesystem is not Btrfs.
+    """
+    point, fstype = mount_of(path)
+    if fstype != "btrfs":
+        return None
+    return os.stat(path).st_dev == os.stat(point).st_dev
+
+
+def backup_exposed(path: Path) -> bool:
+    """False when a valid CACHEDIR.TAG makes restic --exclude-caches skip the directory."""
+    try:
+        with open(path / CACHEDIR_TAG, "rb") as handle:
+            return not handle.read(len(TAG_SIGNATURE)).decode("ascii", "replace") == TAG_SIGNATURE
+    except OSError:
+        return True
+
+
+def write_cachedir_tag(path: Path) -> None:
+    (path / CACHEDIR_TAG).write_text(
+        f"{TAG_SIGNATURE}\n# agentops scratch artifact set: regenerable, excluded from backups.\n"
+        "# See artifact-set.json for how to regenerate it.\n", encoding="utf-8")
+
+
+def create_scratch_dir(path: Path) -> str:
+    """A nested subvolume on Btrfs (no sudo needed); a plain directory elsewhere."""
+    if is_btrfs(path.parent):
+        btrfs = shutil.which("btrfs")
+        if not btrfs:
+            raise Refused("btrfs-progs not on PATH: cannot create the scratch subvolume")
+        proc = subprocess.run([btrfs, "subvolume", "create", str(path)], capture_output=True, text=True)
+        if proc.returncode:
+            raise Refused(f"btrfs subvolume create failed: {proc.stderr.strip()}")
+        return "subvolume"
+    path.mkdir()
+    return "directory"
+
+
+def sizes(root: Path) -> dict[Path, int]:
+    """Apparent-allocation sizes of every entry at depth 1 and 2, one du pass."""
+    proc = subprocess.run(["du", "-a", "--max-depth=2", "--block-size=1", str(root)],
+                          capture_output=True, text=True)
+    out: dict[Path, int] = {}
+    for line in proc.stdout.splitlines():
+        size, _, name = line.partition("\t")
+        if size.isdigit():
+            out[Path(name)] = int(size)
+    return out
+
+
+def exclusive_size(path: Path) -> int | None:
+    """Bytes only this path holds (not shared with snapshots or reflinks), per btrfs."""
+    btrfs = shutil.which("btrfs")
+    if not btrfs or not is_btrfs(path):
+        return None
+    try:
+        proc = subprocess.run([btrfs, "filesystem", "du", "-s", "--raw", str(path)],
+                              capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return None
+    rows = proc.stdout.strip().splitlines()
+    if proc.returncode or len(rows) < 2:
+        return None
+    fields = rows[-1].split()
+    return int(fields[1]) if len(fields) > 2 and fields[1].isdigit() else None
+
+
+# -------------------------------------------------------------- git views
+
+def repos(dev_root: Path) -> list[Path]:
+    """Git repositories directly under the dev root (worktrees and their parents excluded)."""
+    try:
+        return sorted(p for p in dev_root.iterdir() if (p / ".git").is_dir())
+    except OSError:
+        return []
+
+
+def git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    return proc.stdout if proc.returncode in (0, 1) else ""
+
+
+def registered_worktrees(dev_root: Path, root: Path) -> list[dict]:
+    found = []
+    for repo in repos(dev_root):
+        for block in git(repo, "worktree", "list", "--porcelain").split("\n\n"):
+            line = next((ln for ln in block.splitlines() if ln.startswith("worktree ")), None)
+            if not line:
+                continue
+            path = Path(line[len("worktree "):])
+            if path.is_relative_to(root) and path.exists():
+                found.append({"path": str(path), "repo": repo.name})
+    return found
+
+
+def citations(dev_root: Path) -> list[dict]:
+    """Every `_artifacts/<a>[/<b>]` mention in tracked files of the dev root's repos."""
+    found = []
+    for repo in repos(dev_root):
+        out = git(repo, "grep", "-I", "-o", "-E", CITATION_ERE)
+        for line in out.splitlines():
+            file, _, match = line.partition(":")
+            if match:
+                found.append({"repo": repo.name, "file": file, "target": match})
+    return found
+
+
+def cites(target: str, cited: str) -> bool:
+    """`cited` (`_artifacts/a[/b]`) names `target` (`_artifacts/a/b`) or something inside it."""
+    return cited == target or cited.startswith(target + "/")
+
+
+def summarize_citations(rows: list[dict]) -> list[dict]:
+    counts: dict[tuple[str, str], int] = {}
+    for row in rows:
+        key = (row["repo"], row["file"])
+        counts[key] = counts.get(key, 0) + 1
+    return [{"repo": r, "file": f, "count": n} for (r, f), n in sorted(counts.items())]
+
+
+# ------------------------------------------------------------- path map
+
+def read_path_map(root: Path) -> dict[str, dict]:
+    entries: dict[str, dict] = {}
+    try:
+        lines = (root / PATH_MAP).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return entries
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("old_path"), str):
+            entries[entry["old_path"]] = entry  # the latest line for a path wins
+    return entries
+
+
+def append_path_map(root: Path, entry: dict) -> None:
+    with open(root / PATH_MAP, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+# ----------------------------------------------------------------- report
+
+def classify(root: Path, dev_root: Path) -> tuple[list[Path], list[tuple[Path, str]]]:
+    """(managed set dirs, [(unmanaged entry, reason)]) at depth 1 and 2."""
+    repo_names = {p.name for p in repos(dev_root)}
+    sets, unmanaged = [], []
+    for top in sorted(root.iterdir()) if root.is_dir() else []:
+        if top.name in (PATH_MAP,) or top.name.startswith(f".{PATH_MAP}"):
+            continue
+        if top.is_dir() and not top.is_symlink() and (top / MANIFEST).exists():
+            sets.append(top)
+            continue
+        children = sorted(top.iterdir()) if top.is_dir() and not top.is_symlink() else []
+        if top.name in repo_names or any((c / MANIFEST).exists() for c in children if c.is_dir()):
+            for child in children:
+                if child.is_dir() and not child.is_symlink() and (child / MANIFEST).exists():
+                    sets.append(child)
+                else:
+                    unmanaged.append((child, "no manifest"))
+        else:
+            unmanaged.append((top, "outside the <repo>/<set> layout"))
+    return sets, unmanaged
+
+
+def review_status(review_by: str, today: date) -> str:
+    due = date.fromisoformat(review_by)
+    return "overdue" if today > due else "due-soon" if (due - today).days <= 3 else "ok"
+
+
+def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: bool,
+                 with_citations: bool) -> dict:
+    now = utcnow()
+    dev_root = root.parent
+    sets, unmanaged = classify(root, dev_root)
+    size_of = sizes(root) if root.is_dir() else {}
+    worktrees = registered_worktrees(dev_root, root)
+    cited = citations(dev_root) if with_citations else []
+    retired = read_path_map(root)
+
+    def inside(path: Path) -> tuple[list[str], list[dict]]:
+        key = rel(root, path)
+        wts = [w["path"] for w in worktrees if Path(w["path"]).is_relative_to(path)]
+        return wts, summarize_citations([c for c in cited if cites(key, c["target"])])
+
+    attention: list[dict] = []
+    set_rows = []
+    for path in sets:
+        doc, problems = read_manifest(path)
+        if problems:
+            unmanaged.append((path, "invalid manifest: " + "; ".join(problems[:3])))
+            continue
+        wts, refs = inside(path)
+        row = {
+            "path": rel(root, path), "class": doc["class"], "owner": doc["owner"],
+            "created_at": doc["created_at"], "review_by": doc["review_by"],
+            "review_status": review_status(doc["review_by"], now.date()),
+            "age_days": (now - datetime.fromisoformat(doc["created_at"].replace("Z", "+00:00"))).days,
+            "size_bytes": size_of.get(path),
+            "exclusive_bytes": exclusive_size(path) if exclusive else None,
+            "snapshot_exposed": snapshot_exposed(path), "backup_exposed": backup_exposed(path),
+            "regenerate": doc.get("regenerate"), "not_regenerable": doc.get("not_regenerable"),
+            "worktrees": wts, "citations": refs,
+        }
+        set_rows.append(row)
+        if row["review_status"] == "overdue":
+            attention.append({"code": "review-overdue", "path": row["path"],
+                              "detail": f"review-by {row['review_by']} has passed"})
+        if doc["class"] == "scratch" and (row["snapshot_exposed"] or row["backup_exposed"]):
+            what = [w for w, bad in (("snapshots", row["snapshot_exposed"]),
+                                     ("backups", row["backup_exposed"])) if bad]
+            attention.append({"code": "scratch-exposed", "path": row["path"],
+                              "detail": "scratch captured by " + " and ".join(what)})
+
+    unmanaged_rows, unmanaged_total = [], 0
+    for path, reason in sorted(unmanaged):
+        size = size_of.get(path) or 0
+        unmanaged_total += size
+        wts, refs = inside(path) if path.is_dir() else ([], [])
+        if size < list_min and not wts:
+            continue
+        unmanaged_rows.append({
+            "path": rel(root, path), "reason": reason, "size_bytes": size,
+            "exclusive_bytes": exclusive_size(path) if exclusive else None,
+            "snapshot_exposed": snapshot_exposed(path), "backup_exposed": backup_exposed(path)
+            if path.is_dir() else True, "worktrees": wts, "citations": refs,
+        })
+    if unmanaged_total >= attention_bytes:
+        attention.append({"code": "unmanaged-bulk", "path": root.name,
+                          "detail": f"{human(unmanaged_total)} without a manifest "
+                                    f"(threshold {human(attention_bytes)})"})
+    for wt in worktrees:
+        attention.append({"code": "worktree-under-artifacts", "path": rel(root, Path(wt["path"])),
+                          "detail": f"registered worktree of {wt['repo']}; move it with "
+                                    "`git worktree move` or remove it with `git worktree remove`"})
+
+    dangling = sorted(t for t in {c["target"] for c in cited} if not (dev_root / t).exists()
+                      and not any(cites(old, t) for old in retired))
+    return {
+        "schema": REPORT_SCHEMA, "root": str(root), "generated_at": iso(now),
+        "status": "attention" if attention else "healthy",
+        "thresholds": {"unmanaged_list_bytes": list_min, "unmanaged_attention_bytes": attention_bytes,
+                       "review_due_soon_days": 3},
+        "attention": attention, "sets": set_rows, "unmanaged": unmanaged_rows,
+        "unmanaged_total_bytes": unmanaged_total, "worktrees_under_root": worktrees,
+        "retired_paths": len(retired), "dangling_citations": dangling if with_citations else None,
+    }
+
+
+def human(n: int | None) -> str:
+    if n is None:
+        return "?"
+    for unit, size in (("TiB", 1 << 40), ("GiB", GIB), ("MiB", MIB), ("KiB", 1 << 10)):
+        if n >= size:
+            return f"{n / size:.1f} {unit}"
+    return f"{n} B"
+
+
+def exposure(row: dict) -> str:
+    snap = {True: "snap", False: "", None: "snap?"}[row["snapshot_exposed"]]
+    return ",".join(x for x in (snap, "backup" if row["backup_exposed"] else "") if x) or "none"
+
+
+def render_report(doc: dict, limit: int) -> str:
+    lines = [f"artifacts: {doc['status']} ({len(doc['sets'])} sets, {len(doc['unmanaged'])} unmanaged "
+             f"entries listed, {human(doc['unmanaged_total_bytes'])} unmanaged in total) under {doc['root']}"]
+    for item in doc["attention"]:
+        lines.append(f"  attention {item['code']}: {item['path']} - {item['detail']}")
+    if doc["sets"]:
+        lines.append("sets (size / exclusive, class, owner, age, review-by, exposed, worktrees, citations):")
+        for row in sorted(doc["sets"], key=lambda r: -(r["size_bytes"] or 0)):
+            owner = row["owner"]["outcome"]
+            lines.append(f"  {row['path']}  {human(row['size_bytes'])} / {human(row['exclusive_bytes'])}  "
+                         f"{row['class']}  {owner}  {row['age_days']}d  {row['review_by']} "
+                         f"{row['review_status']}  exposed={exposure(row)}  wt={len(row['worktrees'])}  "
+                         f"cited={sum(c['count'] for c in row['citations'])}")
+    if doc["unmanaged"]:
+        rows = sorted(doc["unmanaged"], key=lambda r: -r["size_bytes"])
+        lines.append(f"unmanaged over {human(doc['thresholds']['unmanaged_list_bytes'])} "
+                     "(size / exclusive, exposed, worktrees, citations):")
+        for row in rows[:limit]:
+            lines.append(f"  {row['path']}  {human(row['size_bytes'])} / {human(row['exclusive_bytes'])}  "
+                         f"exposed={exposure(row)}  wt={len(row['worktrees'])}  "
+                         f"cited={sum(c['count'] for c in row['citations'])}")
+        if len(rows) > limit:
+            lines.append(f"  ... {len(rows) - limit} more (--limit 0 or --json lists all)")
+    if doc["dangling_citations"]:
+        lines.append(f"citations to missing paths with no path-map answer: {len(doc['dangling_citations'])} "
+                     "(--json lists them)")
+    lines.append("next: agentops artifacts retire <set> (dry run) | agentops artifacts new --help")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------- commands
+
+def cmd_new(args: argparse.Namespace) -> int:
+    root = args.root
+    for label, value in (("repo", args.repo), ("set", args.name)):
+        if not NAME.match(value):
+            raise Refused(f"{label} name {value!r} must match {NAME.pattern}")
+    if args.cls == "scratch" and not (args.regenerate or args.not_regenerable):
+        raise Refused("a scratch set needs --regenerate CMD or --not-regenerable REASON")
+    if args.regenerate and args.not_regenerable:
+        raise Refused("give --regenerate or --not-regenerable, not both")
+    review_by = args.review_by or (utcnow().date() + timedelta(days=args.days or REVIEW_DAYS[args.cls])).isoformat()
+    date.fromisoformat(review_by)
+    path = root / args.repo / args.name
+    manifest = {
+        "schema": SCHEMA, "path": rel(root, path), "class": args.cls,
+        "owner": {"repo": args.repo, "outcome": args.outcome, "session": args.session},
+        "created_at": iso(utcnow()), "review_by": review_by, "purpose": args.purpose,
+        "regenerate": args.regenerate, "not_regenerable": args.not_regenerable, "revisions": [],
+    }
+    if problems := validate_manifest(manifest):
+        raise Refused("manifest would be invalid: " + "; ".join(problems))
+    kind = "existing directory"
+    if args.adopt:
+        if not path.is_dir() or (path / MANIFEST).exists():
+            raise Refused(f"--adopt needs an existing directory without a manifest: {path}")
+    else:
+        if path.exists():
+            raise Refused(f"{path} exists; choose another set name (or --adopt a legacy directory)")
+        if not root.is_dir():
+            raise Refused(f"artifacts root {root} does not exist")
+        (root / args.repo).mkdir(exist_ok=True)
+        kind = create_scratch_dir(path) if args.cls == "scratch" else (path.mkdir() or "directory")
+    if args.cls == "scratch":
+        write_cachedir_tag(path)
+    atomic_write(path / MANIFEST, json.dumps(manifest, indent=2) + "\n")
+    if args.json:
+        print(json.dumps({**manifest, "created_as": kind, "abs_path": str(path)}, indent=2))
+    else:
+        print(path)
+        if args.cls == "scratch" and snapshot_exposed(path):
+            print("warning: this scratch set is inside the parent's snapshots (not a subvolume)",
+                  file=sys.stderr)
+        print(f"next: write outputs there; at closeout `agentops artifacts retire {rel(root, path)}`",
+              file=sys.stderr)
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    doc = build_report(args.root, list_min=int(args.unmanaged_list_mib * MIB),
+                       attention_bytes=int(args.unmanaged_attention_gib * GIB),
+                       exclusive=not args.no_exclusive, with_citations=not args.no_citations)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(args.output, json.dumps(doc, indent=2) + "\n")
+    print(json.dumps(doc, indent=2) if args.json else render_report(doc, args.limit or 10 ** 9))
+    return 1 if args.check and doc["status"] != "healthy" else 0
+
+
+def managed(root: Path, text: str) -> tuple[Path, dict]:
+    path = resolve_set_path(root, text)
+    if not path.is_dir():
+        raise Refused(f"{rel(root, path)} is not a directory")
+    doc, problems = read_manifest(path)
+    if problems:
+        raise Refused(f"{rel(root, path)} is unmanaged ({'; '.join(problems[:3])}); "
+                      "declare it first with `agentops artifacts new <repo> <set> --adopt ...`")
+    return path, doc
+
+
+def cmd_redate(args: argparse.Namespace) -> int:
+    path, doc = managed(args.root, args.path)
+    date.fromisoformat(args.review_by)
+    doc.setdefault("revisions", []).append(
+        {"at": iso(utcnow()), "review_by_was": doc["review_by"], "review_by": args.review_by,
+         "reason": args.reason})
+    doc["review_by"] = args.review_by
+    if problems := validate_manifest(doc):
+        raise Refused("manifest would be invalid: " + "; ".join(problems))
+    atomic_write(path / MANIFEST, json.dumps(doc, indent=2) + "\n")
+    print(f"{doc['path']}: review-by {args.review_by} ({args.reason})")
+    return 0
+
+
+def file_hashes(path: Path) -> dict[str, str]:
+    out = {}
+    for file in sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink()):
+        if file.name in (MANIFEST, CACHEDIR_TAG) and file.parent == path:
+            continue
+        digest = hashlib.sha256()
+        with open(file, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        out[file.relative_to(path).as_posix()] = digest.hexdigest()
+    return out
+
+
+def hash_references(dev_root: Path, hashes: list[str]) -> list[dict]:
+    if not hashes:
+        return []
+    found = []
+    pattern = [arg for h in hashes for arg in ("-e", h)]
+    for repo in repos(dev_root):
+        for file in git(repo, "grep", "-I", "-l", "-F", *pattern).splitlines():
+            found.append({"repo": repo.name, "file": file})
+    return found
+
+
+def remove_tree(path: Path) -> None:
+    """Delete a set as its owner: a nested subvolume goes once it is empty (Linux >= 4.18)."""
+    for dirpath, _dirs, _files in os.walk(path):
+        if not os.access(dirpath, os.W_OK | os.X_OK | os.R_OK):
+            os.chmod(dirpath, 0o700)  # read-only package payloads; the owner may always chmod
+    shutil.rmtree(path)
+
+
+def cmd_retire(args: argparse.Namespace) -> int:
+    root = args.root
+    path, doc = managed(root, args.path)
+    key = rel(root, path)
+    dev_root = root.parent
+    wts = [w for w in registered_worktrees(dev_root, root) if Path(w["path"]).is_relative_to(path)]
+    if wts:
+        raise Refused(f"{key} holds registered worktree(s) {', '.join(w['path'] for w in wts)}; "
+                      "retire them with `git worktree remove` first, never mv or rm")
+    refs = summarize_citations([c for c in citations(dev_root) if cites(key, c["target"])])
+    cls = doc["class"]
+    entry = {"schema": MAP_SCHEMA, "old_path": key, "class": cls, "owner": doc["owner"],
+             "retired_at": iso(utcnow()), "reason": args.reason, "citations": refs}
+    if cls == "release-input":
+        hashes = file_hashes(path)
+        held = hash_references(dev_root, sorted(set(hashes.values())))
+        entry["hashes"] = hashes
+        if held and not args.replacement:
+            raise Refused(f"{key} is a release input whose hashes are still referenced in "
+                          f"{', '.join(r['repo'] + ':' + r['file'] for r in held[:5])}; "
+                          "name the replacement with --replacement PATH")
+        if args.replacement:
+            entry["replacement"] = args.replacement
+    if args.archive_to:
+        target = Path(args.archive_to).resolve() / Path(key).name
+        if target.exists():
+            raise Refused(f"archive target {target} exists")
+        entry.update(action="archived", new_location=str(target))
+    elif cls == "scratch" or (args.delete and not (cls == "evidence" and refs)):
+        how = doc.get("regenerate") or f"cannot be regenerated: {doc.get('not_regenerable') or 'not stated'}"
+        entry.update(action="deleted", new_location=None,
+                     answer=f"deleted; regenerate with: {how}" if doc.get("regenerate") else f"deleted; {how}")
+    elif cls == "evidence" and refs and args.delete:
+        raise Refused(f"{key} is evidence cited by {len(refs)} file(s); archive it with --archive-to DIR "
+                      "or move the citations into git first")
+    else:
+        raise Refused(f"{key} is {cls}: name --archive-to DIR (a durable home, e.g. inside a git "
+                      "repository) or --delete when nothing cites it")
+    if entry.get("action") == "archived":
+        entry["answer"] = f"archived to {entry['new_location']}"
+    if entry.get("replacement"):
+        entry["answer"] += f"; replaced by {entry['replacement']}"
+    if not args.apply:
+        print(json.dumps({"dry_run": True, "path_map_entry": entry}, indent=2) if args.json else
+              f"dry run: {key} ({cls}) would be {entry['action']}: {entry['answer']}\n"
+              f"  citations: {sum(r['count'] for r in refs)} in {len(refs)} file(s); "
+              f"the path map {root / PATH_MAP} gets the answer\n"
+              f"next: rerun with --apply")
+        return 0
+    append_path_map(root, entry)
+    try:
+        if entry["action"] == "archived":
+            target = Path(entry["new_location"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.rename(path, target)
+            except OSError:
+                shutil.copytree(path, target, symlinks=True)
+                remove_tree(path)
+            (target / CACHEDIR_TAG).unlink(missing_ok=True)
+        else:
+            remove_tree(path)
+    except OSError as exc:
+        append_path_map(root, {**entry, "action": "failed", "answer": f"retire failed: {exc}",
+                               "retired_at": iso(utcnow())})
+        raise Refused(f"retire of {key} failed: {exc}") from exc
+    print(json.dumps(entry, indent=2) if args.json else f"{key}: {entry['answer']}")
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    root = args.root
+    text = args.path
+    marker = root.name + "/"
+    key = (os.path.normpath(text[text.index(marker):]) if marker in text
+           else rel(root, resolve_set_path(root, text)))
+    retired = read_path_map(root)
+    hit = next((retired[old] for old in sorted(retired, key=len, reverse=True)
+                if key == old or key.startswith(old + "/")), None)
+    path = root.parent / key
+    live = None
+    for candidate in [path, *path.parents]:
+        if candidate == root.parent or not candidate.is_relative_to(root):
+            break
+        if (candidate / MANIFEST).exists():
+            doc, problems = read_manifest(candidate)
+            live = {"set": rel(root, candidate), "class": (doc or {}).get("class"),
+                    "owner": (doc or {}).get("owner"), "valid": not problems}
+            break
+    if path.exists():
+        answer = {"path": key, "state": "live", "set": live}
+    elif hit:
+        answer = {"path": key, "state": hit.get("action"), "answer": hit.get("answer"),
+                  "new_location": hit.get("new_location"), "retired": hit}
+        if hit.get("new_location") and key != hit["old_path"]:
+            answer["new_path"] = hit["new_location"] + key[len(hit["old_path"]):]
+    else:
+        answer = {"path": key, "state": "unknown"}
+    if args.json:
+        print(json.dumps(answer, indent=2))
+    elif answer["state"] == "live":
+        print(f"{key}: live" + (f" in {live['set']} ({live['class']}, {live['owner']['outcome']})"
+                                if live and live["valid"] else " (unmanaged)"))
+    elif answer["state"] == "unknown":
+        print(f"{key}: missing, and the path map has no answer")
+    else:
+        print(f"{key}: {answer['answer']}" + (f" -> {answer['new_path']}" if answer.get("new_path") else ""))
+    return 1 if answer["state"] == "unknown" else 0
+
+
+# ------------------------------------------------------------------- CLI
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str):  # usage errors exit 2 with a did-you-mean
+        match = re.search(r"invalid choice: '([^']+)'", message)
+        if match:
+            close = difflib.get_close_matches(match.group(1), COMMANDS, n=1)
+            if close:
+                message += f"; did you mean '{close[0]}'?"
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {message}\n")
+
+
+def version() -> str:
+    root = Path(__file__).resolve().parent.parent
+    proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                          capture_output=True, text=True)
+    return f"agentops artifacts {SCHEMA} ({proc.stdout.strip() or 'unknown commit'})"
+
+
+def build_parser() -> Parser:
+    fmt = argparse.RawDescriptionHelpFormatter
+    p = Parser(prog="agentops artifacts", description=__doc__, formatter_class=fmt)
+    p.add_argument("--version", action="store_true", help="print the version and exit")
+    p.add_argument("--root", type=Path, default=None,
+                   help=f"the _artifacts directory (default $AGENTOPS_ARTIFACTS_DIR or {DEFAULT_ROOT})")
+    sub = p.add_subparsers(dest="command", parser_class=Parser)
+    common = argparse.ArgumentParser(add_help=False)  # --root also after the command word
+    common.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="the _artifacts directory")
+
+    new = sub.add_parser("new", parents=[common], help="create an artifact set with its manifest", formatter_class=fmt,
+                         description="Create _artifacts/<repo>/<set>/ with artifact-set.json.\n\nExamples:\n"
+                         "  agentops artifacts new listening-room o20-frames --class scratch --outcome O20 \\\n"
+                         "      --regenerate 'make frames OUT=$DIR'\n"
+                         "  agentops artifacts new agentops review-2026-12 --class evidence --outcome PR-560")
+    new.add_argument("repo", help="owning repository name")
+    new.add_argument("name", help="set name: the outcome or topic")
+    new.add_argument("--class", dest="cls", choices=CLASSES, required=True)
+    new.add_argument("--outcome", required=True, help="owning outcome, work item or topic id")
+    new.add_argument("--session", default=os.environ.get("CLAUDE_SESSION_ID"),
+                     help="owning session id (default $CLAUDE_SESSION_ID)")
+    new.add_argument("--review-by", help="YYYY-MM-DD (default: today + 14/90/180 days by class)")
+    new.add_argument("--days", type=int, help="review-by as days from today")
+    new.add_argument("--regenerate", help="scratch: the command that regenerates the set")
+    new.add_argument("--not-regenerable", metavar="REASON", help="scratch: why it cannot be regenerated")
+    new.add_argument("--purpose", help="one line on what the set holds")
+    new.add_argument("--adopt", action="store_true",
+                     help="write a manifest into an existing directory (no subvolume conversion)")
+    new.add_argument("--json", action="store_true")
+    new.set_defaults(func=cmd_new)
+
+    rep = sub.add_parser("report", parents=[common], help="read-only report of sets and unmanaged bulk", formatter_class=fmt,
+                         description="List every set and unmanaged entry with size, exposure, worktrees and\n"
+                         "citations. --check exits 1 when attention is due (the daily check).\n\nExamples:\n"
+                         "  agentops artifacts report\n"
+                         "  agentops artifacts report --check --no-exclusive --output report.json")
+    rep.add_argument("--json", action="store_true", help=f"emit {REPORT_SCHEMA}")
+    rep.add_argument("--output", type=Path, help="also write the JSON report to this file")
+    rep.add_argument("--check", action="store_true", help="exit 1 when the status is attention")
+    rep.add_argument("--unmanaged-list-mib", type=float, default=100.0,
+                     help="list unmanaged entries at least this large (default 100)")
+    rep.add_argument("--unmanaged-attention-gib", type=float, default=10.0,
+                     help="attention when unmanaged bytes total at least this (default 10)")
+    rep.add_argument("--no-exclusive", action="store_true", help="skip btrfs exclusive sizes")
+    rep.add_argument("--no-citations", action="store_true", help="skip the git citation scan")
+    rep.add_argument("--limit", type=int, default=25, help="unmanaged rows shown in text (0: all)")
+    rep.set_defaults(func=cmd_report)
+
+    red = sub.add_parser("redate", parents=[common], help="move a set's review-by date with a reason", formatter_class=fmt,
+                         description="Examples:\n  agentops artifacts redate _artifacts/r/s --review-by "
+                         "2027-01-15 --reason 'release slipped'")
+    red.add_argument("path")
+    red.add_argument("--review-by", required=True)
+    red.add_argument("--reason", required=True)
+    red.set_defaults(func=cmd_redate)
+
+    ret = sub.add_parser("retire", parents=[common], help="delete scratch or archive evidence (dry run by default)",
+                         formatter_class=fmt, description=
+                         "Scratch is deleted; evidence and release inputs are archived with --archive-to\n"
+                         "or deleted with --delete when nothing cites them. Refuses a set holding a\n"
+                         "registered worktree, and a release input whose hashes git still references\n"
+                         "unless --replacement names its successor. --apply appends the answer for the\n"
+                         "old path to <root>/PATH-MAP.jsonl before acting.\n\nExamples:\n"
+                         "  agentops artifacts retire _artifacts/r/frames\n"
+                         "  agentops artifacts retire _artifacts/r/review --archive-to /projects/archive --apply")
+    ret.add_argument("path")
+    ret.add_argument("--apply", action="store_true", help="act; without it only the plan is printed")
+    ret.add_argument("--archive-to", metavar="DIR", help="durable directory to move the set into")
+    ret.add_argument("--delete", action="store_true", help="delete evidence or a release input")
+    ret.add_argument("--replacement", metavar="PATH", help="release input: what now carries the hash")
+    ret.add_argument("--reason", default="outcome closed", help="recorded in the path map")
+    ret.add_argument("--json", action="store_true")
+    ret.set_defaults(func=cmd_retire)
+
+    res = sub.add_parser("resolve", parents=[common], help="answer for a cited _artifacts path", formatter_class=fmt,
+                         description="Examples:\n  agentops artifacts resolve _artifacts/r/frames/f1.png")
+    res.add_argument("path")
+    res.add_argument("--json", action="store_true")
+    res.set_defaults(func=cmd_resolve)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.version:
+        print(version())
+        return 0
+    if not args.command:
+        parser.print_help()
+        return 0
+    args.root = Path(os.path.abspath(args.root or default_root()))
+    try:
+        return args.func(args)
+    except Refused as exc:
+        print(f"agentops artifacts: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:  # bad dates and similar input
+        print(f"agentops artifacts: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
