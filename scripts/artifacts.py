@@ -26,14 +26,14 @@ Commands:
   resolve  answer for a cited _artifacts path: live set, or where it went
 
 Examples:
-  agentops artifacts new listening-room o20-frames --class scratch \\
-      --outcome O20 --regenerate "make frames OUT=\\$DIR"
+  agentops artifacts new myrepo w12-frames --class scratch \\
+      --outcome W-12 --regenerate "make frames OUT=\\$DIR"
   agentops artifacts report
   agentops artifacts report --json --output /tmp/artifacts-report.json
-  agentops artifacts redate _artifacts/listening-room/o20-frames \\
-      --review-by 2026-12-31 --reason "O20 review moved"
-  agentops artifacts retire _artifacts/listening-room/o20-frames --apply
-  agentops artifacts resolve _artifacts/listening-room/o20-frames/f0001.png
+  agentops artifacts redate _artifacts/myrepo/w12-frames \\
+      --review-by 2026-12-31 --reason "W-12 review moved"
+  agentops artifacts retire _artifacts/myrepo/w12-frames --apply
+  agentops artifacts resolve _artifacts/myrepo/w12-frames/f0001.png
 
 The root is $AGENTOPS_ARTIFACTS_DIR or /projects/dev/_artifacts; --root overrides.
 Exit status: 0 success, 1 refused / attention / not found, 2 usage error.
@@ -724,7 +724,7 @@ def build_parser() -> Parser:
 
     new = sub.add_parser("new", parents=[common], help="create an artifact set with its manifest", formatter_class=fmt,
                          description="Create _artifacts/<repo>/<set>/ with artifact-set.json.\n\nExamples:\n"
-                         "  agentops artifacts new listening-room o20-frames --class scratch --outcome O20 \\\n"
+                         "  agentops artifacts new myrepo w12-frames --class scratch --outcome W-12 \\\n"
                          "      --regenerate 'make frames OUT=$DIR'\n"
                          "  agentops artifacts new agentops review-2026-12 --class evidence --outcome PR-560")
     new.add_argument("repo", help="owning repository name")
