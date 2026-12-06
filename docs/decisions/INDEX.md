@@ -94,7 +94,7 @@ their usage (TS-12 as amended 2026-11-07).
 | sprintctl-orchestrator | Orchestration design notes above sprintctl | archived 2026-07-14 | its own README banner | sprintctl-orchestrator repo |
 | actionq | Federation state, evidence, acceptance, reconciliation | transitional; the queue stays writable until the W5 privilege fence | realignment 2026-08-20; disposition register | actionq repo |
 | auditctl | Repo-local audit ledger | active; conditional S4 import | target state TS-6 | auditctl repo |
-| knowledge-base | Markdown education and research corpus | held/dormant; successor store undecided | [silent-drop check](../plans/silent-drop-check.md) | operator-designated coordinator (default-assigned 2026-11-07) |
+| knowledge-base | Markdown education and research corpus | held/dormant; separate Git corpus retained (2026-12-06) | [EE-07 corpus disposition](../plans/silent-drop-check.md#ee-07-corpus-disposition-2026-12-06) | knowledge-base corpus maintainer (operator) |
 | sprintctl-bootstrap-template | Reference docs and Makefile repo | held/dormant (its README points to agentops guidance) | its own README | sprintctl-bootstrap-template repo |
 | hostproto family (hostproto, -semantics, -dap-core, -dap-debugpy, -dap-delve, -mcp-playwright, -a2a-worker) | Host-interaction semantics and reference adapters | held/dormant (frozen) | adapter READMEs | hostproto repos |
 | acceptance-lab | Local acceptance-rule prototype | held/dormant | no disposition recorded | acceptance-lab repo |
