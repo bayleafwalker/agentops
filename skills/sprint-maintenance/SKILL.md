@@ -32,7 +32,11 @@ Keep sprintctl execution state trustworthy by diagnosing health, stale reservati
    sprintctl reservation list --all --json
    ```
    A reservation flagged `stale` has merely been inactive; nothing expires and nothing is transferred automatically. Confirm with the holder before reassigning or releasing, and never do so on a label alone.
-3. Inspect takeup state. Review potential stale runtime sessions and the effect of a `takeup sweep` before invoking it, because the sweep releases takeups:
+3. Inspect takeup state read-only. Confirm whether an apparently stale
+   runtime session is inactive with its native holder or the operator; an old
+   provider's missing session, age, or an absent heartbeat is not proof of
+   release authority. The ActionQ-backed `takeup sweep` is retired. Do not
+   invoke it, including on older installed clients:
    ```bash
    sprintctl takeup list --sprint-id <sprint-id> --json
    ```
@@ -42,7 +46,11 @@ Keep sprintctl execution state trustworthy by diagnosing health, stale reservati
    - Compare stale active items and blocked dependencies with the `maintain check` report rather than trusting an old render.
 5. Produce a reviewable findings list: diagnosis, affected sprint/item/reservation, evidence, proposed action, and whether it mutates state.
 6. Only after review and authorization, apply the smallest necessary mutation:
-   - `sprintctl takeup sweep --sprint-id <sprint-id> --json` for confirmed stale takeups.
+   - For a confirmed stale local takeup, explicitly release the reviewed actor
+     and instance using `sprintctl takeup release --sprint-id <sprint-id>
+     --actor <actor> --instance-id <instance-id> --reason <reviewed-reason>`.
+     Verify the selected active takeup first; do not omit the instance when
+     multiple takeups may exist. This is not a served maintenance path.
    - `sprintctl maintain sweep --sprint-id <sprint-id> --json` for approved stale-item cleanup.
    - Add `--auto-close` only with explicit operator approval because it can close an overdue sprint.
 7. At a real sprint boundary, use `sprintctl maintain carryover --from-sprint <source-id> --to-sprint <target-id> --json`, then verify the result and refresh the repository's shared sprint artifact if appropriate.
@@ -57,7 +65,8 @@ Keep sprintctl execution state trustworthy by diagnosing health, stale reservati
 
 ## Do not
 
-- Do not run `maintain sweep`, `takeup sweep`, or `maintain carryover` before the read-only review.
+- Never run the retired ActionQ-backed `takeup sweep`. Do not run `maintain
+  sweep` or `maintain carryover` before the read-only review.
 - Do not present `maintain check` as a served preflight or install/database
   guidance. Its direct-store path is recovery-only.
 - Do not use `--auto-close` as a convenience flag; it changes sprint lifecycle state.
