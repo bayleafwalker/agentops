@@ -12,7 +12,9 @@ subjects: [evidence-home, knowledge-resolution]
 
 Status: **proposed preparation**, 2026-10-03, for served `agentops#2485`.
 This note does not approve a migration, stop a live authority, start a soak,
-change hooks or grant database privileges. The full item remains pending.
+change hooks or grant database privileges. The full item remains pending. The historical-source mapping proposal below
+was extended on 2026-12-06 after source qualification exposed incompatible
+envelopes and index-only positions.
 
 ## Authority and scope
 
@@ -97,8 +99,10 @@ Add append-only historical-source bindings to that same owner:
   and original stream identity, absolute source path, whole-file frozen snapshot
   digest, byte offset/line position and reviewing operator identity. Missing
   commit/blob fields remain absent; no committed provenance is fabricated.
-  Both variants also carry raw-line SHA256, import-manifest identity, destination
-  evidence id/chain entry reference and verified mapping revision.
+  Both authored-line variants also carry raw-line SHA256, import-manifest
+  identity, destination evidence id/chain entry reference and verified mapping
+  revision. The distinct index-only evidence variant described below carries
+  no raw-line fingerprint or invented authored-line binding.
 - `import_receipt`: manifest digest, importer identity/build, source/destination
   watermarks, counts/digest-diff result and reconciliation evidence reference.
 
@@ -171,6 +175,135 @@ Synthetic edge cases supplement this real-inventory gate, never replace it.
 
 Historical audit `record_class=decision` stays historical evidence;
 only the current Decision authority may bind a Release or write terminal status.
+
+## Historical-source mapping extension (2026-12-06)
+
+The merged Auditctl [S4 source preflight contract](https://github.com/bayleafwalker/auditctl/blob/47f58d21bfb3fb312b795dc5c226190af3cecc97/docs/contracts/s4-source-preflight.md)
+distinguishes strict source qualification, incompatible-source diagnosis and
+index-only qualification. The frozen committed inventory includes 524 older
+envelopes refused by the current validator for an empty runtime-session
+string. Investigation of missing authored lines identified 48 positions in
+frozen standalone SQLite indexes: 21 reconstructed events pass the current
+validator and 27 are refused. These observations describe the inspected
+sources only, not a destination receipt, a complete stream or a permission
+to import. The individual source inventories, row bindings and review
+artifacts contain private data and remain with the source review; this
+public proposal records aggregate counts only.
+
+The destination owner should implement a closed, versioned union of
+historical evidence representations. These are proposed source kinds, not
+new producer stream classes or changes to the current append protocol:
+
+| Historical source kind | Required representation and binding | Admission boundary |
+| --- | --- | --- |
+| Authored line, current-valid | Exact original line bytes and parsed authored fields; committed-shard or reviewed uncommitted-tail binding above; source digest-domain qualification. | Strict source qualification still required; current validation alone is insufficient. |
+| Authored line, historically incompatible | Same exact line and provenance; original validator outcome, specific reviewed incompatibility, pinned source/validation revision and source digest-domain status. Preserve an empty runtime-session string exactly and leave its attribution unresolved. | Dedicated manifest-bounded historical representation, after source and destination owner review; never submit a repaired current envelope or bypass current observation admission. Unknown refusal reasons are not blanket-admitted. |
+| Index-only evidence | Exact selected stored SQLite row in the frozen index's typed-value representation; index source identity and schema version, standalone snapshot SHA-256 and size, source repository/capture attribution as actually known, selected origin tuple and stored event id, `auditctl-index-row/v1` digest, preflight report binding, validator outcome/reason and review provenance. | Dedicated historical **index observation**, not an authored observation/decision or an admitted producer sequence; even a current-valid reconstruction is not a recovered authored line. |
+
+For index-only evidence, retain the exact frozen snapshot in an authorized
+immutable source location and bind the review and destination export to it.
+The typed-value representation must preserve every stored column name,
+SQLite storage type and value, including null versus empty text, integer
+versus text and blob bytes; recompute the row digest using the pinned
+Auditctl algorithm, not a JSON serialization of a reconstructed event.
+Stored authored digest fields, if present, retain their exact values with
+provenance as index values. Mark unavailable or unverifiable authored
+digest domains explicitly; a derived digest never becomes original.
+Represent `raw_line_available=false` and `raw_line_sha256=null`; do not
+construct a source path, Git blob, line offset, authored JSON bytes, missing
+session id or stream class from inference. Keep source review, importer
+and historical producer identities separate.
+
+Keep index-only evidence separate from authored source records and from
+live producer cursor advancement. It may describe a missing position but
+does not fill its authored-byte gap. Import identity must bind the explicit
+source kind, approved manifest, stable source identity and representation
+digest. Preserve all snapshot/line bindings for independently verified
+copies, checking their event and origin-position identities before
+deduplication. Detect conflicting contents or identity reuse across kinds;
+an index row and authored line are not exact byte duplicates. If genuine
+authored bytes are recovered later, admit them only after strict source
+qualification (or specific historical review) and separately link the
+index observation to the verified authored binding. Never overwrite the
+index observation, silently collapse the two digest domains or use their
+shared identity as proof of agreement.
+
+Source-owner review must independently verify frozen Git blob/commit and
+tail provenance, snapshot origin and selection, all file hashes and typed
+row digests, the identity/position inventory and the exact incompatibility
+classes approved for historical mapping. The Sprintctl destination owner
+must approve the versioned representation and authority/retention
+constraints before implementing its import. Only the bounded legacy
+import path may write these historical representations. Neither variant
+confers run attribution, Decision or Release settlement, a grant receipt,
+a live producer sequence, an independent effect observation or permission
+to execute. Preserve the original strict validator and admission rules for
+normal records, including the nonempty runtime-session rule and contiguous
+stream gate.
+
+### Rehearsal and reconciliation acceptance for the extension
+
+In addition to the existing complete-real-manifest rehearsal and isolated
+absorb gate:
+
+1. Bind exact reviewed source, diagnostic and index selection manifests to
+   the importer build and mapping revision. Reproduce the aggregate
+   incompatibility/coverage counts from the frozen bytes and selection,
+   reconcile copies versus distinct source identities, and account for every
+   position in mutually distinguishable authored-current-valid,
+   authored-historical, index-only and missing/unresolved coverage classes.
+   Preserve every occurrence's provenance even when it is an exact copy.
+2. Rehearse the approved historical mapping on an isolated destination,
+   preserving each original authored line/digest where present and every
+   typed selected index value/digest. Export and independently compare
+   source-kind bindings, immutable representation, original digest-domain
+   values/status, deterministic keys and chain linkage. Require zero
+   unexpected differences, zero silently dropped records and no fabricated
+   bytes, fields or digests. Compare raw-line coverage and index-position
+   coverage separately.
+3. Exercise historical empty-session and closed-class cases, invalid or
+   unknown digest-domain cases, missing source positions, altered snapshot
+   bytes/row values/schema, changed selections, duplicate and conflicting
+   event identities/origin tuples, and later genuine authored-line recovery.
+   Retain existing preflight refusal for incompatible envelopes; reject
+   malformed or unreviewed historical inputs, source hash or identity
+   conflicts and altered manifests. Explicitly test that empty sessions
+   cannot become attributed sessions, index-only positions cannot become
+   authored-line coverage, and importing historical decisions cannot
+   alter effective work or authority. Test ordinary runtime role denial of
+   historical admission and exact replay after lost responses.
+4. Produce an independently reviewed receipt with separate counts of
+   source kinds, validator outcomes, exact copies, verified digest domains
+   and irrecoverable/unresolved authored positions. Verify destination
+   append-only constraints and chain against the recorded tail. Any
+   changed source, unknown admission outcome, mismatch, unreviewed
+   exception, authority change or unresolved conflict stops the affected
+   manifest. Preserve its evidence; do not weaken the validator, skip
+   troublesome inputs or repair original bytes in place.
+
+A successful historical preservation rehearsal is not the S4 cutover
+gate. In particular the 48 index-only positions remain missing authored
+bytes even if their typed-value export reconciles perfectly.
+
+On 2026-12-06 the operator explicitly approved treating these measured
+positions as non-authoritative historical gaps, retaining all recoverable
+material. A private owner decision records that nonterminal governing revision. It requires separate exact authored-line
+and typed index-row digest reconciliation, visible residual authored gaps,
+and prohibits fabrication of authored bytes or new authority. It is not
+acceptance of the implementation. All other source review, isolated
+absorb, import, hook transition and soak requirements remain in force.
+The operator separately approved the aggregate-only publication in this
+note; individual identities, source contents, file paths and private
+receipt digests remain private.
+
+The source-owner [Auditctl material-carrier change](https://github.com/bayleafwalker/auditctl/pull/37)
+and destination-owner [Sprintctl representation change](https://github.com/bayleafwalker/sprintctl/pull/240)
+are now merged. In private local execution the two frozen index selections
+reproduced and independently verified all 48 positions against their
+original typed-row digests. That establishes preservation of stored index
+material only; original authored bytes have not been recovered, no hosted
+admission or import has taken place, and the 90-day soak has not started.
+This decision does not authorize replay, migration or retention changes.
 
 ## Served derived evaluation
 
