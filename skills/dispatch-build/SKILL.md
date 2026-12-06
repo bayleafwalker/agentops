@@ -40,18 +40,13 @@ Implement approved, bounded work using the repo's dispatch packet, manifest, and
 8. Use focused references and checkpoints instead of rereading unchanged context
    without a new concern. Once the diff and focused gate are stable, emit the structured candidate
    handoff immediately; cheap cache writes alone are not a reason to stop.
-9. Put bulk outputs in an artifact set (`agentops artifacts new <repo> <set> --class
-   ... --outcome <id>`) and rigs that need a checkout in registered worktrees under
-   `<repo>.worktrees/`, never inside `_artifacts/`. Before handing off, retire each set
-   you created, or list it in the handoff for promotion or re-dating with a reason.
-10. Record exact verification commands and results for the handoff and for any dispatcher verification hook.
-11. Once the scope is stable, route code-bearing work to `dispatch-review` when the manifest or action packet requires review.
+9. Record exact verification commands and results for the handoff and for any dispatcher verification hook.
+10. Once the scope is stable, route code-bearing work to `dispatch-review` when the manifest or action packet requires review.
 
 ## Output Contract
 
 - Implemented scope with changed paths listed.
 - Verification commands and pass/fail results.
-- Artifact sets created, each retired or proposed for promotion or re-dating.
 - Residual risks, skipped checks, or required scope expansions called out.
 - Stable diff ready to land, or ready for review, handoff, or PR prep where one of those is actually called for.
 

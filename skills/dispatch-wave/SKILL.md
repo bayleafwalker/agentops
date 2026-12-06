@@ -42,10 +42,7 @@ repository-full gate where required.
    cannot pass.
 6. Give the worker only exact registered command IDs. A worker that cannot run
    its own focused falsifier is not eligible to declare a candidate.
-7. Tell each worker where outputs go: bulk in an artifact set from `agentops artifacts
-   new`, checkouts as registered worktrees under `<repo>.worktrees/`
-   (`templates/workspace/worker-brief.md`).
-8. Set context-churn limits. Count repeated reads and mutation-free reasoning as
+7. Set context-churn limits. Count repeated reads and mutation-free reasoning as
    stall signals, but do not optimize for cheap cache writes alone. Require a
    structured handoff as soon as the candidate and focused gate are ready.
 
@@ -61,9 +58,7 @@ repository-full gate where required.
    explicit idempotent Actionq transition. Approval enqueues the frozen
    integration or repository-full action. Never synthesize those actions from
    observer-side status guesses.
-5. Before closing the wave, retire, promote or re-date (with a reason) every artifact
-   set its workers created; `agentops artifacts report` lists them.
-6. Return the immutable plan reference, terminal resource reference, action
+5. Return the immutable plan reference, terminal resource reference, action
    references, candidate/review/integration refs, commands run, and residual
    blockers.
 
