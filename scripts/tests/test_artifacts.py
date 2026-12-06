@@ -27,7 +27,8 @@ NOW = "2026-12-06T12:00:00Z"
 
 
 def run(root: Path, *args: str, check: bool | None = None) -> subprocess.CompletedProcess:
-    env = {**os.environ, "AGENTOPS_ARTIFACTS_NOW": NOW, "NO_COLOR": "1"}
+    env = {**os.environ, "AGENTOPS_ARTIFACTS_NOW": NOW, "NO_COLOR": "1",
+           "AGENTOPS_ARTIFACTS_ALLOW_TMP_ARCHIVE": "1"}  # pytest's tmp_path is under /tmp
     env.pop("CLAUDE_SESSION_ID", None)
     proc = subprocess.run(["python3", str(SCRIPT), "--root", str(root), *args],
                           capture_output=True, text=True, env=env)
@@ -163,11 +164,12 @@ def test_retire_scratch_is_a_dry_run_until_apply_and_leaves_an_answer(dev: Path)
     assert doc["retired_paths"] == 1 and "_artifacts/demo/frames" not in doc["dangling_citations"]
 
 
-def test_retire_evidence_needs_archive_and_refuses_delete_while_cited(dev: Path, tmp_path: Path):
+def test_retire_evidence_is_archived_never_deleted(dev: Path, tmp_path: Path):
     run(dev, "new", "demo", "review", "--class", "evidence", "--outcome", "T1", check=True)
     (dev / "demo" / "review" / "r.txt").write_text("finding\n")
     assert run(dev, "retire", "_artifacts/demo/review", "--apply").returncode == 1
-    assert "cited" in run(dev, "retire", "_artifacts/demo/review", "--delete", "--apply").stderr
+    assert "never deleted" in run(dev, "retire", "_artifacts/demo/review", "--delete", "--apply").stderr
+    assert (dev / "demo" / "review" / "r.txt").exists()
     archive = tmp_path / "archive"
     run(dev, "retire", "_artifacts/demo/review", "--archive-to", str(archive), "--apply", check=True)
     assert (archive / "review" / "r.txt").read_text() == "finding\n"
@@ -271,9 +273,11 @@ def test_legacy_bulk_and_worktrees_before_the_cutoff_do_not_trip_check(dev: Path
     legacy = dev / "old-renders"
     legacy.mkdir()
     (legacy / "frame.bin").write_bytes(os.urandom(300_000))
+    (legacy / "shots").mkdir()
     git(dev.parent / "demo", "worktree", "add", "-q", str(dev / "old-rig"))
     cutoff = _past_second()
-    (legacy / "late.bin").write_bytes(b"x")  # writes into a legacy dir keep it legacy
+    # A write deep in a legacy directory moves mtimes but not birth times: still legacy.
+    (legacy / "shots" / "late.bin").write_bytes(b"x")
     args = ("--unmanaged-list-mib", "0.1", "--unmanaged-attention-gib", "0.0001", "--legacy-before", cutoff)
     doc = report(dev, *args)
     assert doc["status"] == "healthy", doc["attention"]
@@ -308,3 +312,110 @@ def test_new_worktree_under_artifacts_after_the_cutoff_trips_check(dev: Path):
     flagged = [a["path"] for a in doc["attention"] if a["code"] == "worktree-under-artifacts"]
     assert flagged == ["_artifacts/new-rig"]
     assert run(dev, "report", "--check", "--no-exclusive", "--legacy-before", cutoff).returncode == 1
+
+
+# ---- review fixes: symlinks, outside worktrees, worktree citations, legacy children, archive homes
+
+
+def test_retire_refuses_paths_through_symlinks_and_non_set_paths(dev: Path, tmp_path: Path):
+    outside = tmp_path / "outside" / "real"
+    (outside / "set1").mkdir(parents=True)
+    (outside / "set1" / "artifact-set.json").write_text(json.dumps({
+        "schema": artifacts.SCHEMA, "path": "_artifacts/linkrepo/set1", "class": "scratch",
+        "owner": {"repo": "linkrepo", "outcome": "T1"}, "created_at": NOW, "review_by": "2026-12-20",
+        "regenerate": "x"}))
+    (dev / "linkrepo").symlink_to(outside)
+    for args in (("_artifacts/linkrepo/set1", "--apply"), ("_artifacts", "--apply"),
+                 ("_artifacts/demo", "--apply"), ("_artifacts/demo/a/b", "--apply")):
+        assert run(dev, "retire", *args).returncode == 1, args
+    assert (outside / "set1" / "artifact-set.json").exists()
+    assert run(dev, "redate", "_artifacts/linkrepo/set1", "--review-by", "2027-01-01",
+               "--reason", "x").returncode == 1
+    # A set symlinked to elsewhere is refused too.
+    run(dev, "new", "demo", "real", "--class", "evidence", "--outcome", "T1", check=True)
+    (dev / "demo" / "alias").symlink_to(dev / "demo" / "real")
+    assert "symlink" in run(dev, "retire", "_artifacts/demo/alias", "--archive-to",
+                            str(tmp_path / "a"), "--apply").stderr
+
+
+def test_retire_refuses_a_moved_set(dev: Path):
+    run(dev, "new", "demo", "one", "--class", "scratch", "--outcome", "T1", "--regenerate", "x", check=True)
+    (dev / "demo" / "one").rename(dev / "demo" / "two")
+    proc = run(dev, "retire", "_artifacts/demo/two", "--apply")
+    assert proc.returncode == 1 and "manifest names" in proc.stderr and (dev / "demo" / "two").exists()
+
+
+def test_worktree_of_a_repo_outside_the_dev_root_is_found(dev: Path, tmp_path: Path):
+    elsewhere = tmp_path / "elsewhere" / "proj"
+    elsewhere.mkdir(parents=True)
+    git(elsewhere, "init", "-q")
+    (elsewhere / "f").write_text("x")
+    git(elsewhere, "add", ".")
+    git(elsewhere, "commit", "-qm", "init")
+    run(dev, "new", "demo", "rigs", "--class", "scratch", "--outcome", "T1", "--regenerate", "x", check=True)
+    git(elsewhere, "worktree", "add", "-q", str(dev / "demo" / "rigs" / "wt"))
+    doc = report(dev)
+    assert [(w["path"], w["repo"]) for w in doc["worktrees_under_root"]] == [
+        (str(dev / "demo" / "rigs" / "wt"), "proj")]
+    assert any(a["code"] == "worktree-under-artifacts" for a in doc["attention"])
+    proc = run(dev, "retire", "_artifacts/demo/rigs", "--apply")
+    assert proc.returncode == 1 and "git worktree remove" in proc.stderr
+    assert (dev / "demo" / "rigs" / "wt" / "f").exists()
+
+
+def test_citations_in_worktrees_on_unmerged_branches_count(dev: Path, tmp_path: Path):
+    repo = dev.parent / "demo"
+    wt = dev.parent / "demo.worktrees" / "feature"
+    git(repo, "worktree", "add", "-q", "-b", "feature", str(wt))
+    (wt / "review.md").write_text("see _artifacts/demo/pins and not_artifacts/demo/pins\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "cite")
+    run(dev, "new", "demo", "pins", "--class", "release-input", "--outcome", "T1", check=True)
+    (row,) = report(dev)["sets"]
+    assert row["citations"] == [{"repo": "demo.worktrees/feature", "file": "review.md", "count": 1}]
+    # The release input's hash quoted only on the unmerged branch still blocks deletion.
+    (dev / "demo" / "pins" / "m.bin").write_bytes(b"w")
+    digest = artifacts.file_hashes(dev / "demo" / "pins")["m.bin"]
+    (wt / "lock").write_text(digest)
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "pin")
+    proc = run(dev, "retire", "_artifacts/demo/pins", "--delete", "--apply")
+    assert proc.returncode == 1 and "demo.worktrees/feature:lock" in proc.stderr
+
+
+def test_new_bulk_inside_a_legacy_top_level_directory_trips_check(dev: Path):
+    legacy = dev / "old-study"
+    (legacy / "old-frames").mkdir(parents=True)
+    (legacy / "old-frames" / "a.bin").write_bytes(os.urandom(200_000))
+    cutoff = _past_second()
+    (legacy / "new-frames").mkdir()
+    (legacy / "new-frames" / "b.bin").write_bytes(os.urandom(300_000))
+    args = ("--unmanaged-list-mib", "0.1", "--unmanaged-attention-gib", "0.0002", "--legacy-before", cutoff)
+    doc = report(dev, *args)
+    rows = {r["path"]: r for r in doc["unmanaged"]}
+    assert rows["_artifacts/old-study/new-frames"]["legacy"] is False
+    assert rows["_artifacts/old-study"]["legacy"] is True
+    assert rows["_artifacts/old-study"]["size_bytes"] < 300_000
+    assert [a["code"] for a in doc["attention"]] == ["unmanaged-bulk"]
+    assert doc["legacy_total_bytes"] >= 200_000 and doc["unmanaged_total_bytes"] >= 300_000
+
+
+def test_archive_refuses_the_root_the_set_and_tmp(dev: Path, tmp_path: Path):
+    run(dev, "new", "demo", "review", "--class", "evidence", "--outcome", "T1", check=True)
+    for target in (dev / "keep", dev / "demo" / "review" / "sub"):
+        assert run(dev, "retire", "_artifacts/demo/review", "--archive-to", str(target)).returncode == 1
+    env = {**os.environ, "AGENTOPS_ARTIFACTS_NOW": NOW}
+    env.pop("AGENTOPS_ARTIFACTS_ALLOW_TMP_ARCHIVE", None)
+    proc = subprocess.run(["python3", str(SCRIPT), "--root", str(dev), "retire", "_artifacts/demo/review",
+                           "--archive-to", "/tmp/x"], capture_output=True, text=True, env=env)
+    assert proc.returncode == 1 and "durable home" in proc.stderr
+    assert (dev / "demo" / "review").exists()
+
+
+def test_citation_scan_needs_a_left_boundary(dev: Path):
+    repo = dev.parent / "demo"
+    (repo / "other.md").write_text("foo_artifacts/demo/ghost and (/projects/dev/_artifacts/demo/real)\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "more")
+    targets = {c["target"] for c in artifacts.citations(dev.parent, dev)}
+    assert "_artifacts/demo/real" in targets and "_artifacts/demo/ghost" not in targets

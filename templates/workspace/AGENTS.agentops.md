@@ -144,7 +144,7 @@ Artifact sets (`agentops artifacts --help`):
 - A rig that needs a checkout is a registered worktree under `<repo>.worktrees/`, never
   inside `_artifacts/`. Retire it with `git worktree remove`, never `mv` or `rm`.
 - At closeout, deal with every set the outcome created. Retire it with `agentops artifacts
-  retire <set>` (a dry run until `--apply`), promote it (copy evidence into git, move a
+  retire <set>` (a dry run until `--apply`; scratch is deleted, evidence only archived), promote it (copy evidence into git, move a
   release input to its durable home), or re-date it with `agentops artifacts redate <set>
   --review-by <date> --reason <why>`.
 - `agentops artifacts report` lists every set and unmanaged directory with its size, citations

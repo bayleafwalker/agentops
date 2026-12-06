@@ -65,7 +65,9 @@ DEFAULT_ROOT = "/projects/dev/_artifacts"
 CLASSES = ("scratch", "evidence", "release-input")
 REVIEW_DAYS = {"scratch": 14, "evidence": 90, "release-input": 180}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-CITATION_ERE = r"_artifacts/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)?"  # POSIX ERE, for git grep
+# POSIX ERE for git grep; the left boundary keeps `foo_artifacts/` out (the prefix is stripped).
+CITATION_ERE = r"(^|[^A-Za-z0-9_.-])_artifacts/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)?"
+TEMP_DIRS = ("/tmp", "/var/tmp")
 GIB = 1 << 30
 MIB = 1 << 20
 COMMANDS = ("new", "report", "redate", "retire", "resolve")
@@ -252,17 +254,52 @@ def git(repo: Path, *args: str) -> str:
     return proc.stdout if proc.returncode in (0, 1) else ""
 
 
-def registered_worktrees(dev_root: Path, root: Path) -> list[dict]:
-    found = []
+def listed_worktrees(repo: Path) -> list[Path]:
+    """Existing worktrees `git worktree list` names for a repository (main checkout first)."""
+    out = []
+    for block in git(repo, "worktree", "list", "--porcelain").split("\n\n"):
+        line = next((ln for ln in block.splitlines() if ln.startswith("worktree ")), None)
+        if line and Path(line[len("worktree "):]).is_dir():
+            out.append(Path(line[len("worktree "):]))
+    return out
+
+
+def worktrees_under(dev_root: Path, base: Path) -> list[dict]:
+    """Worktrees inside `base`: those the dev root's repositories register, plus any directory
+    holding a `.git` file (`gitdir: ...`), which also catches repositories living elsewhere."""
+    found: dict[str, dict] = {}
     for repo in repos(dev_root):
-        for block in git(repo, "worktree", "list", "--porcelain").split("\n\n"):
-            line = next((ln for ln in block.splitlines() if ln.startswith("worktree ")), None)
-            if not line:
+        for path in listed_worktrees(repo):
+            if path.is_relative_to(base):
+                found[os.path.realpath(path)] = {"path": str(path), "repo": repo.name,
+                                                 "admin": admin_dir(path)}
+    proc = subprocess.run(["find", str(base), "(", "-name", ".git", "-type", "d", "-prune", ")",
+                           "-o", "(", "-name", ".git", "-type", "f", "-print", ")"],
+                          capture_output=True, text=True)
+    for line in proc.stdout.splitlines():
+        path = Path(line).parent
+        if os.path.realpath(path) in found:
+            continue
+        admin = admin_dir(path)
+        parts = Path(admin).parts
+        repo = parts[-4] if len(parts) >= 4 and parts[-3:-1] == (".git", "worktrees") else "unknown"
+        found[os.path.realpath(path)] = {"path": str(path), "repo": repo, "admin": admin}
+    return sorted(found.values(), key=lambda w: w["path"])
+
+
+def checkouts(dev_root: Path, root: Path) -> list[tuple[str, Path]]:
+    """(label, path) of every main checkout and registered worktree of the dev root's
+    repositories outside the artifacts root, so citations on unmerged branches count."""
+    seen, out = set(), []
+    for repo in repos(dev_root):
+        for path in [repo, *listed_worktrees(repo)]:
+            real = os.path.realpath(path)
+            if real in seen or Path(real).is_relative_to(os.path.realpath(root)):
                 continue
-            path = Path(line[len("worktree "):])
-            if path.is_relative_to(root) and path.exists():
-                found.append({"path": str(path), "repo": repo.name, "admin": admin_dir(path)})
-    return found
+            seen.add(real)
+            out.append((str(path.relative_to(dev_root)) if path.is_relative_to(dev_root) else str(path),
+                        path))
+    return out
 
 
 def admin_dir(worktree: Path) -> str:
@@ -274,13 +311,22 @@ def admin_dir(worktree: Path) -> str:
     return text[len("gitdir: "):] if text.startswith("gitdir: ") else str(worktree)
 
 
+def children_created(directory: Path) -> dict[Path, tuple[float, str]]:
+    """Creation time (as `created`) of each entry directly in `directory`."""
+    try:
+        names = [str(directory / name) for name in os.listdir(directory)]
+    except OSError:
+        return {}
+    return {Path(k): v for k, v in created(names).items()}
+
+
 def created(paths: list[str]) -> dict[str, tuple[float, str]]:
     """path -> (creation time, basis). Birth time from statx (`stat -c %W`); mtime when the
     filesystem does not record birth. Birth time is the test because a legacy directory that
     gains files after the cutoff keeps its birth time, while its mtime moves."""
     out: dict[str, tuple[float, str]] = {}
-    for start in range(0, len(paths), 200):
-        chunk = paths[start:start + 200]
+    for start in range(0, len(paths), 1000):
+        chunk = paths[start:start + 1000]
         proc = subprocess.run(["stat", "-c", "%W %n", "--", *chunk], capture_output=True, text=True)
         for line in proc.stdout.splitlines():
             birth, _, name = line.partition(" ")
@@ -300,15 +346,16 @@ def parse_cutoff(text: str) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def citations(dev_root: Path) -> list[dict]:
-    """Every `_artifacts/<a>[/<b>]` mention in tracked files of the dev root's repos."""
+def citations(dev_root: Path, root: Path) -> list[dict]:
+    """Every `_artifacts/<a>[/<b>]` mention in tracked files of every checkout (main and
+    registered worktrees) of the dev root's repositories."""
     found = []
-    for repo in repos(dev_root):
-        out = git(repo, "grep", "-I", "-o", "-E", CITATION_ERE)
+    for label, path in checkouts(dev_root, root):
+        out = git(path, "grep", "-I", "-o", "-E", CITATION_ERE)
         for line in out.splitlines():
             file, _, match = line.partition(":")
-            if match:
-                found.append({"repo": repo.name, "file": file, "target": match})
+            if "_artifacts/" in match:
+                found.append({"repo": label, "file": file, "target": match[match.index("_artifacts/"):]})
     return found
 
 
@@ -385,8 +432,8 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
     dev_root = root.parent
     sets, unmanaged = classify(root, dev_root)
     size_of = sizes(root) if root.is_dir() else {}
-    worktrees = registered_worktrees(dev_root, root)
-    cited = citations(dev_root) if with_citations else []
+    worktrees = worktrees_under(dev_root, root)
+    cited = citations(dev_root, root) if with_citations else []
     retired = read_path_map(root)
 
     def inside(path: Path) -> tuple[list[str], list[dict]]:
@@ -429,9 +476,22 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
     def legacy(path: str) -> bool:
         return legacy_before is not None and born[path][0] < legacy_before.timestamp()
 
-    unmanaged_rows, unmanaged_total, legacy_total = [], 0, 0
+    # A legacy directory outside the layout is judged child by child, so new bulk put inside
+    # it after the cutoff still counts (repository directories are already judged that way).
+    entries: list[tuple[Path, str, int]] = []
     for path, reason in sorted(unmanaged):
         size = size_of.get(path) or 0
+        if (legacy_before and reason.startswith("outside") and path.is_dir() and not path.is_symlink()
+                and legacy(str(path))):
+            for child, when in children_created(path).items():
+                if when[0] >= legacy_before.timestamp():
+                    born[str(child)] = when
+                    entries.append((child, "new inside a legacy directory", size_of.get(child) or 0))
+                    size -= size_of.get(child) or 0
+        entries.append((path, reason, size))
+
+    unmanaged_rows, unmanaged_total, legacy_total = [], 0, 0
+    for path, reason, size in sorted(entries):
         old = legacy(str(path))
         if old:
             legacy_total += size
@@ -547,17 +607,15 @@ def cmd_new(args: argparse.Namespace) -> int:
     }
     if problems := validate_manifest(manifest):
         raise Refused("manifest would be invalid: " + "; ".join(problems))
-    kind = "existing directory"
-    if args.adopt:
-        if not path.is_dir() or (path / MANIFEST).exists():
-            raise Refused(f"--adopt needs an existing directory without a manifest: {path}")
-    else:
-        if path.exists():
-            raise Refused(f"{path} exists; choose another set name (or --adopt a legacy directory)")
-        if not root.is_dir():
-            raise Refused(f"artifacts root {root} does not exist")
-        (root / args.repo).mkdir(exist_ok=True)
-        kind = create_scratch_dir(path) if args.cls == "scratch" else (path.mkdir() or "directory")
+    if path.exists() or path.is_symlink():
+        raise Refused(f"{path} exists; choose another set name")
+    if not root.is_dir():
+        raise Refused(f"artifacts root {root} does not exist")
+    (root / args.repo).mkdir(exist_ok=True)
+    if (root / args.repo).is_symlink() or os.path.realpath(root / args.repo) != os.path.join(
+            os.path.realpath(root), args.repo):
+        raise Refused(f"{root / args.repo} is a symlink; sets live in real directories under the root")
+    kind = create_scratch_dir(path) if args.cls == "scratch" else (path.mkdir() or "directory")
     if args.cls == "scratch":
         write_cachedir_tag(path)
     atomic_write(path / MANIFEST, json.dumps(manifest, indent=2) + "\n")
@@ -586,13 +644,22 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def managed(root: Path, text: str) -> tuple[Path, dict]:
+    """A declared set at exactly <root>/<repo>/<set>, reached without symlinks."""
     path = resolve_set_path(root, text)
+    parts = path.relative_to(root).parts
+    if len(parts) != 2 or not all(NAME.match(part) for part in parts):
+        raise Refused(f"{text} is not an artifact set path (_artifacts/<repo>/<set>)")
+    if any(p.is_symlink() for p in (root / parts[0], path)) or os.path.realpath(path) != os.path.join(
+            os.path.realpath(root), *parts):
+        raise Refused(f"{rel(root, path)} goes through a symlink; refusing to act outside the root")
     if not path.is_dir():
         raise Refused(f"{rel(root, path)} is not a directory")
     doc, problems = read_manifest(path)
     if problems:
-        raise Refused(f"{rel(root, path)} is unmanaged ({'; '.join(problems[:3])}); "
-                      "declare it first with `agentops artifacts new <repo> <set> --adopt ...`")
+        raise Refused(f"{rel(root, path)} is unmanaged ({'; '.join(problems[:3])}); legacy directories "
+                      "are left to the cleanup, and this tool only acts on declared sets")
+    if doc["path"] != rel(root, path):
+        raise Refused(f"{rel(root, path)}: its manifest names {doc['path']}; refusing a moved set")
     return path, doc
 
 
@@ -623,15 +690,29 @@ def file_hashes(path: Path) -> dict[str, str]:
     return out
 
 
-def hash_references(dev_root: Path, hashes: list[str]) -> list[dict]:
+def hash_references(dev_root: Path, root: Path, hashes: list[str]) -> list[dict]:
     if not hashes:
         return []
     found = []
     pattern = [arg for h in hashes for arg in ("-e", h)]
-    for repo in repos(dev_root):
-        for file in git(repo, "grep", "-I", "-l", "-F", *pattern).splitlines():
-            found.append({"repo": repo.name, "file": file})
+    for label, path in checkouts(dev_root, root):
+        for file in git(path, "grep", "-I", "-l", "-F", *pattern).splitlines():
+            found.append({"repo": label, "file": file})
     return found
+
+
+def archive_target(root: Path, path: Path, directory: str) -> Path:
+    """`<directory>/<set>`, refusing homes that are not durable: the artifacts root (and so the
+    set itself) and temporary directories."""
+    base = Path(os.path.realpath(directory))
+    temps = () if os.environ.get("AGENTOPS_ARTIFACTS_ALLOW_TMP_ARCHIVE") else TEMP_DIRS  # tests only
+    for bad in (os.path.realpath(root), os.path.realpath(path), *map(os.path.realpath, temps)):
+        if base == Path(bad) or base.is_relative_to(bad):
+            raise Refused(f"--archive-to {directory} is inside {bad}; name a durable home")
+    target = base / path.name
+    if target.exists() or target.is_symlink():
+        raise Refused(f"archive target {target} exists")
+    return target
 
 
 def remove_tree(path: Path) -> None:
@@ -647,17 +728,17 @@ def cmd_retire(args: argparse.Namespace) -> int:
     path, doc = managed(root, args.path)
     key = rel(root, path)
     dev_root = root.parent
-    wts = [w for w in registered_worktrees(dev_root, root) if Path(w["path"]).is_relative_to(path)]
+    wts = worktrees_under(dev_root, path)
     if wts:
         raise Refused(f"{key} holds registered worktree(s) {', '.join(w['path'] for w in wts)}; "
                       "retire them with `git worktree remove` first, never mv or rm")
-    refs = summarize_citations([c for c in citations(dev_root) if cites(key, c["target"])])
+    refs = summarize_citations([c for c in citations(dev_root, root) if cites(key, c["target"])])
     cls = doc["class"]
     entry = {"schema": MAP_SCHEMA, "old_path": key, "class": cls, "owner": doc["owner"],
              "retired_at": iso(utcnow()), "reason": args.reason, "citations": refs}
     if cls == "release-input":
         hashes = file_hashes(path)
-        held = hash_references(dev_root, sorted(set(hashes.values())))
+        held = hash_references(dev_root, root, sorted(set(hashes.values())))
         entry["hashes"] = hashes
         if held and not args.replacement:
             raise Refused(f"{key} is a release input whose hashes are still referenced in "
@@ -665,21 +746,19 @@ def cmd_retire(args: argparse.Namespace) -> int:
                           "name the replacement with --replacement PATH")
         if args.replacement:
             entry["replacement"] = args.replacement
+    # Evidence is only ever archived: a citation the scan cannot see (another host, an
+    # uncommitted note) must still resolve to the content, not to "deleted".
+    if cls == "evidence" and args.delete:
+        raise Refused(f"{key} is evidence: it is archived with --archive-to DIR, never deleted")
     if args.archive_to:
-        target = Path(args.archive_to).resolve() / Path(key).name
-        if target.exists():
-            raise Refused(f"archive target {target} exists")
-        entry.update(action="archived", new_location=str(target))
-    elif cls == "scratch" or (args.delete and not (cls == "evidence" and refs)):
+        entry.update(action="archived", new_location=str(archive_target(root, path, args.archive_to)))
+    elif cls == "scratch" or (cls == "release-input" and args.delete):
         how = doc.get("regenerate") or f"cannot be regenerated: {doc.get('not_regenerable') or 'not stated'}"
         entry.update(action="deleted", new_location=None,
                      answer=f"deleted; regenerate with: {how}" if doc.get("regenerate") else f"deleted; {how}")
-    elif cls == "evidence" and refs and args.delete:
-        raise Refused(f"{key} is evidence cited by {len(refs)} file(s); archive it with --archive-to DIR "
-                      "or move the citations into git first")
     else:
         raise Refused(f"{key} is {cls}: name --archive-to DIR (a durable home, e.g. inside a git "
-                      "repository) or --delete when nothing cites it")
+                      "repository)" + (" or --delete" if cls == "release-input" else ""))
     if entry.get("action") == "archived":
         entry["answer"] = f"archived to {entry['new_location']}"
     if entry.get("replacement"):
@@ -699,7 +778,11 @@ def cmd_retire(args: argparse.Namespace) -> int:
             try:
                 os.rename(path, target)
             except OSError:
-                shutil.copytree(path, target, symlinks=True)
+                try:
+                    shutil.copytree(path, target, symlinks=True)
+                except OSError:
+                    shutil.rmtree(target, ignore_errors=True)  # no partial copy left behind
+                    raise
                 remove_tree(path)
             (target / CACHEDIR_TAG).unlink(missing_ok=True)
         else:
@@ -798,8 +881,6 @@ def build_parser() -> Parser:
     new.add_argument("--regenerate", help="scratch: the command that regenerates the set")
     new.add_argument("--not-regenerable", metavar="REASON", help="scratch: why it cannot be regenerated")
     new.add_argument("--purpose", help="one line on what the set holds")
-    new.add_argument("--adopt", action="store_true",
-                     help="write a manifest into an existing directory (no subvolume conversion)")
     new.add_argument("--json", action="store_true")
     new.set_defaults(func=cmd_new)
 
@@ -833,17 +914,19 @@ def build_parser() -> Parser:
 
     ret = sub.add_parser("retire", parents=[common], help="delete scratch or archive evidence (dry run by default)",
                          formatter_class=fmt, description=
-                         "Scratch is deleted; evidence and release inputs are archived with --archive-to\n"
-                         "or deleted with --delete when nothing cites them. Refuses a set holding a\n"
-                         "registered worktree, and a release input whose hashes git still references\n"
-                         "unless --replacement names its successor. --apply appends the answer for the\n"
-                         "old path to <root>/PATH-MAP.jsonl before acting.\n\nExamples:\n"
+                         "Scratch is deleted. Evidence is archived with --archive-to, never deleted.\n"
+                         "A release input is archived, or deleted with --delete. Refuses a set holding\n"
+                         "a worktree, a path through a symlink, and a release input whose hashes any\n"
+                         "checkout or worktree still references unless --replacement names its successor.\n"
+                         "--apply appends the answer for the old path to <root>/PATH-MAP.jsonl first.\n\n"
+                         "Examples:\n"
                          "  agentops artifacts retire _artifacts/r/frames\n"
                          "  agentops artifacts retire _artifacts/r/review --archive-to /projects/archive --apply")
     ret.add_argument("path")
     ret.add_argument("--apply", action="store_true", help="act; without it only the plan is printed")
     ret.add_argument("--archive-to", metavar="DIR", help="durable directory to move the set into")
-    ret.add_argument("--delete", action="store_true", help="delete evidence or a release input")
+    ret.add_argument("--delete", action="store_true", help="delete a release input (evidence is "
+                     "only archived)")
     ret.add_argument("--replacement", metavar="PATH", help="release input: what now carries the hash")
     ret.add_argument("--reason", default="outcome closed", help="recorded in the path map")
     ret.add_argument("--json", action="store_true")
