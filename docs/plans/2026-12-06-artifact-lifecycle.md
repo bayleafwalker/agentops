@@ -92,4 +92,20 @@ building up.
 
 ## Revisions
 
-None yet.
+### 2026-12-06, coordinator, after the implementer's first report
+
+- Criterion 5: a set holding a registered worktree is always refused; `--replacement`
+  applies only to release inputs (deleting a worktree would break criterion 3).
+- Criterion 5, "durable place": `_artifacts/PATH-MAP.jsonl` (snapshotted and backed up
+  off-host) is accepted as the path map. The git copy for an outcome's sets is its
+  closeout record's `artifact_sets`.
+- Criterion 2: the snapshot and backup probe needs no operator; any agent may run it after
+  the switch.
+- Criterion 6, sharpened: `attention` is raised for violations that arise **after the
+  rollout cutoff** (the date the check is enabled): new unmanaged directories over the
+  threshold, overdue sets, worktrees registered under `_artifacts/` after the cutoff, and
+  exposed scratch. Directories and worktrees that predate the cutoff are reported as
+  `legacy` (sizes, worktrees and citations listed) without raising `attention`, so the
+  estate gate stays meaningful while the separate cleanup proceeds. Original wording kept
+  above; reason: a standing incident from pre-existing data would block the workstation's
+  estate status for weeks and train readers to ignore it.
