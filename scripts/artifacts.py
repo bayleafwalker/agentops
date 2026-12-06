@@ -19,7 +19,8 @@ registered worktree under _artifacts, and retire refuses a set holding one.
 Commands:
   new      create a set with its manifest (prints the path)
   report   read-only: every set and unmanaged directory, with size, exposure,
-           worktrees and git citations; --check exits 1 when attention is due
+           worktrees and git citations; --check exits 1 when attention is due;
+           --legacy-before DATE lists older entries and worktrees as legacy
   redate   move a set's review-by date, recording the reason
   retire   delete scratch, archive evidence; dry run unless --apply; appends
            the old path's answer to <root>/PATH-MAP.jsonl
@@ -260,8 +261,43 @@ def registered_worktrees(dev_root: Path, root: Path) -> list[dict]:
                 continue
             path = Path(line[len("worktree "):])
             if path.is_relative_to(root) and path.exists():
-                found.append({"path": str(path), "repo": repo.name})
+                found.append({"path": str(path), "repo": repo.name, "admin": admin_dir(path)})
     return found
+
+
+def admin_dir(worktree: Path) -> str:
+    """The `<repo>/.git/worktrees/<name>` directory `git worktree add` created for it."""
+    try:
+        text = (worktree / ".git").read_text(encoding="utf-8").strip()
+    except OSError:
+        return str(worktree)
+    return text[len("gitdir: "):] if text.startswith("gitdir: ") else str(worktree)
+
+
+def created(paths: list[str]) -> dict[str, tuple[float, str]]:
+    """path -> (creation time, basis). Birth time from statx (`stat -c %W`); mtime when the
+    filesystem does not record birth. Birth time is the test because a legacy directory that
+    gains files after the cutoff keeps its birth time, while its mtime moves."""
+    out: dict[str, tuple[float, str]] = {}
+    for start in range(0, len(paths), 200):
+        chunk = paths[start:start + 200]
+        proc = subprocess.run(["stat", "-c", "%W %n", "--", *chunk], capture_output=True, text=True)
+        for line in proc.stdout.splitlines():
+            birth, _, name = line.partition(" ")
+            if birth.isdigit() and int(birth) > 0:
+                out[name] = (float(birth), "birth")
+    for path in paths:
+        if path not in out:
+            try:
+                out[path] = (os.stat(path).st_mtime, "mtime")
+            except OSError:
+                out[path] = (0.0, "unknown")
+    return out
+
+
+def parse_cutoff(text: str) -> datetime:
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def citations(dev_root: Path) -> list[dict]:
@@ -344,7 +380,7 @@ def review_status(review_by: str, today: date) -> str:
 
 
 def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: bool,
-                 with_citations: bool) -> dict:
+                 with_citations: bool, legacy_before: datetime | None = None) -> dict:
     now = utcnow()
     dev_root = root.parent
     sets, unmanaged = classify(root, dev_root)
@@ -387,15 +423,27 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
             attention.append({"code": "scratch-exposed", "path": row["path"],
                               "detail": "scratch captured by " + " and ".join(what)})
 
-    unmanaged_rows, unmanaged_total = [], 0
+    # Entries and worktrees that predate the rollout cutoff are legacy: listed, never attention.
+    born = created([str(p) for p, _ in unmanaged] + [w["admin"] for w in worktrees])
+
+    def legacy(path: str) -> bool:
+        return legacy_before is not None and born[path][0] < legacy_before.timestamp()
+
+    unmanaged_rows, unmanaged_total, legacy_total = [], 0, 0
     for path, reason in sorted(unmanaged):
         size = size_of.get(path) or 0
-        unmanaged_total += size
+        old = legacy(str(path))
+        if old:
+            legacy_total += size
+        else:
+            unmanaged_total += size
         wts, refs = inside(path) if path.is_dir() else ([], [])
         if size < list_min and not wts:
             continue
+        when, basis = born[str(path)]
         unmanaged_rows.append({
-            "path": rel(root, path), "reason": reason, "size_bytes": size,
+            "path": rel(root, path), "reason": reason, "size_bytes": size, "legacy": old,
+            "created_at": iso(datetime.fromtimestamp(when, timezone.utc)), "created_basis": basis,
             "exclusive_bytes": exclusive_size(path) if exclusive else None,
             "snapshot_exposed": snapshot_exposed(path), "backup_exposed": backup_exposed(path)
             if path.is_dir() else True, "worktrees": wts, "citations": refs,
@@ -405,9 +453,13 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
                           "detail": f"{human(unmanaged_total)} without a manifest "
                                     f"(threshold {human(attention_bytes)})"})
     for wt in worktrees:
-        attention.append({"code": "worktree-under-artifacts", "path": rel(root, Path(wt["path"])),
-                          "detail": f"registered worktree of {wt['repo']}; move it with "
-                                    "`git worktree move` or remove it with `git worktree remove`"})
+        when, basis = born[wt["admin"]]
+        wt.update(registered_at=iso(datetime.fromtimestamp(when, timezone.utc)),
+                  registered_basis=basis, legacy=legacy(wt["admin"]))
+        if not wt["legacy"]:
+            attention.append({"code": "worktree-under-artifacts", "path": rel(root, Path(wt["path"])),
+                              "detail": f"registered worktree of {wt['repo']}; move it with "
+                                        "`git worktree move` or remove it with `git worktree remove`"})
 
     dangling = sorted(t for t in {c["target"] for c in cited} if not (dev_root / t).exists()
                       and not any(cites(old, t) for old in retired))
@@ -415,9 +467,11 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
         "schema": REPORT_SCHEMA, "root": str(root), "generated_at": iso(now),
         "status": "attention" if attention else "healthy",
         "thresholds": {"unmanaged_list_bytes": list_min, "unmanaged_attention_bytes": attention_bytes,
-                       "review_due_soon_days": 3},
+                       "review_due_soon_days": 3,
+                       "legacy_before": iso(legacy_before) if legacy_before else None},
         "attention": attention, "sets": set_rows, "unmanaged": unmanaged_rows,
-        "unmanaged_total_bytes": unmanaged_total, "worktrees_under_root": worktrees,
+        "unmanaged_total_bytes": unmanaged_total, "legacy_total_bytes": legacy_total,
+        "worktrees_under_root": worktrees,
         "retired_paths": len(retired), "dangling_citations": dangling if with_citations else None,
     }
 
@@ -438,7 +492,8 @@ def exposure(row: dict) -> str:
 
 def render_report(doc: dict, limit: int) -> str:
     lines = [f"artifacts: {doc['status']} ({len(doc['sets'])} sets, {len(doc['unmanaged'])} unmanaged "
-             f"entries listed, {human(doc['unmanaged_total_bytes'])} unmanaged in total) under {doc['root']}"]
+             f"entries listed, {human(doc['unmanaged_total_bytes'])} unmanaged and "
+             f"{human(doc['legacy_total_bytes'])} legacy in total) under {doc['root']}"]
     for item in doc["attention"]:
         lines.append(f"  attention {item['code']}: {item['path']} - {item['detail']}")
     if doc["sets"]:
@@ -454,11 +509,15 @@ def render_report(doc: dict, limit: int) -> str:
         lines.append(f"unmanaged over {human(doc['thresholds']['unmanaged_list_bytes'])} "
                      "(size / exclusive, exposed, worktrees, citations):")
         for row in rows[:limit]:
-            lines.append(f"  {row['path']}  {human(row['size_bytes'])} / {human(row['exclusive_bytes'])}  "
+            lines.append(f"  {row['path']}{'  legacy' if row['legacy'] else ''}  {human(row['size_bytes'])}"
+                         f" / {human(row['exclusive_bytes'])}  "
                          f"exposed={exposure(row)}  wt={len(row['worktrees'])}  "
                          f"cited={sum(c['count'] for c in row['citations'])}")
         if len(rows) > limit:
             lines.append(f"  ... {len(rows) - limit} more (--limit 0 or --json lists all)")
+    old_wts = [w for w in doc["worktrees_under_root"] if w.get("legacy")]
+    if old_wts:
+        lines.append(f"legacy worktrees under the root (before the cutoff, no attention): {len(old_wts)}")
     if doc["dangling_citations"]:
         lines.append(f"citations to missing paths with no path-map answer: {len(doc['dangling_citations'])} "
                      "(--json lists them)")
@@ -517,7 +576,8 @@ def cmd_new(args: argparse.Namespace) -> int:
 def cmd_report(args: argparse.Namespace) -> int:
     doc = build_report(args.root, list_min=int(args.unmanaged_list_mib * MIB),
                        attention_bytes=int(args.unmanaged_attention_gib * GIB),
-                       exclusive=not args.no_exclusive, with_citations=not args.no_citations)
+                       exclusive=not args.no_exclusive, with_citations=not args.no_citations,
+                       legacy_before=parse_cutoff(args.legacy_before) if args.legacy_before else None)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(args.output, json.dumps(doc, indent=2) + "\n")
@@ -747,7 +807,7 @@ def build_parser() -> Parser:
                          description="List every set and unmanaged entry with size, exposure, worktrees and\n"
                          "citations. --check exits 1 when attention is due (the daily check).\n\nExamples:\n"
                          "  agentops artifacts report\n"
-                         "  agentops artifacts report --check --no-exclusive --output report.json")
+                         "  agentops artifacts report --check --legacy-before 2026-12-07 --output report.json")
     rep.add_argument("--json", action="store_true", help=f"emit {REPORT_SCHEMA}")
     rep.add_argument("--output", type=Path, help="also write the JSON report to this file")
     rep.add_argument("--check", action="store_true", help="exit 1 when the status is attention")
@@ -755,6 +815,9 @@ def build_parser() -> Parser:
                      help="list unmanaged entries at least this large (default 100)")
     rep.add_argument("--unmanaged-attention-gib", type=float, default=10.0,
                      help="attention when unmanaged bytes total at least this (default 10)")
+    rep.add_argument("--legacy-before", metavar="DATE",
+                     help="rollout cutoff (YYYY-MM-DD or ISO time, UTC): unmanaged entries born and "
+                     "worktrees registered before it are legacy, listed without attention")
     rep.add_argument("--no-exclusive", action="store_true", help="skip btrfs exclusive sizes")
     rep.add_argument("--no-citations", action="store_true", help="skip the git citation scan")
     rep.add_argument("--limit", type=int, default=25, help="unmanaged rows shown in text (0: all)")

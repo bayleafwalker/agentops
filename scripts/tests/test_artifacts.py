@@ -251,3 +251,60 @@ def test_scratch_subvolume_is_left_out_of_parent_snapshot(tmp_path: Path):
         assert not (root / "demo" / "frames").exists()
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _past_second() -> str:
+    """An ISO cutoff strictly after everything created so far, once the clock has passed it."""
+    import time
+    cutoff = int(time.time()) + 1
+    while time.time() < cutoff + 0.05:
+        time.sleep(0.05)
+    return datetime_iso(cutoff)
+
+
+def datetime_iso(epoch: int) -> str:
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_legacy_bulk_and_worktrees_before_the_cutoff_do_not_trip_check(dev: Path):
+    legacy = dev / "old-renders"
+    legacy.mkdir()
+    (legacy / "frame.bin").write_bytes(os.urandom(300_000))
+    git(dev.parent / "demo", "worktree", "add", "-q", str(dev / "old-rig"))
+    cutoff = _past_second()
+    (legacy / "late.bin").write_bytes(b"x")  # writes into a legacy dir keep it legacy
+    args = ("--unmanaged-list-mib", "0.1", "--unmanaged-attention-gib", "0.0001", "--legacy-before", cutoff)
+    doc = report(dev, *args)
+    assert doc["status"] == "healthy", doc["attention"]
+    rows = {row["path"]: row for row in doc["unmanaged"]}
+    assert rows["_artifacts/old-renders"]["legacy"] and rows["_artifacts/old-renders"]["size_bytes"] > 0
+    assert rows["_artifacts/old-rig"]["worktrees"]
+    (wt,) = doc["worktrees_under_root"]
+    assert wt["legacy"] and doc["legacy_total_bytes"] >= 300_000 and doc["unmanaged_total_bytes"] == 0
+    assert run(dev, "report", "--check", "--no-exclusive", *args).returncode == 0
+    # Without the cutoff the same tree is attention: the cutoff is what quiets it.
+    assert report(dev, *args[:4])["status"] == "attention"
+
+
+def test_new_unmanaged_dir_after_the_cutoff_trips_check(dev: Path):
+    (dev / "old").mkdir()
+    cutoff = _past_second()
+    new = dev / "new-renders"
+    new.mkdir()
+    (new / "frame.bin").write_bytes(os.urandom(300_000))
+    args = ("--unmanaged-list-mib", "0.1", "--unmanaged-attention-gib", "0.0001", "--legacy-before", cutoff)
+    doc = report(dev, *args)
+    assert [a["code"] for a in doc["attention"]] == ["unmanaged-bulk"]
+    assert {r["path"]: r["legacy"] for r in doc["unmanaged"]}["_artifacts/new-renders"] is False
+    assert run(dev, "report", "--check", "--no-exclusive", *args).returncode == 1
+
+
+def test_new_worktree_under_artifacts_after_the_cutoff_trips_check(dev: Path):
+    git(dev.parent / "demo", "worktree", "add", "-q", str(dev / "old-rig"))
+    cutoff = _past_second()
+    git(dev.parent / "demo", "worktree", "add", "-q", str(dev / "new-rig"))
+    doc = report(dev, "--legacy-before", cutoff)
+    flagged = [a["path"] for a in doc["attention"] if a["code"] == "worktree-under-artifacts"]
+    assert flagged == ["_artifacts/new-rig"]
+    assert run(dev, "report", "--check", "--no-exclusive", "--legacy-before", cutoff).returncode == 1

@@ -149,8 +149,10 @@ Artifact sets (`agentops artifacts --help`):
   --review-by <date> --reason <why>`.
 - `agentops artifacts report` lists every set and unmanaged directory with its size, citations
   and exposure. `agentops artifacts resolve <path>` says where a retired cited path went.
-  The daily `artifacts-check` job reports through maintenance-health. Before removing a legacy
-  directory, check the report for registered worktrees and citations inside it.
+  The daily `artifacts-check` job reports through maintenance-health. It raises attention for
+  overdue sets, exposed scratch, and unmanaged bulk or worktrees under `_artifacts/` created
+  after its rollout cutoff (2026-12-07). Older ones are listed as `legacy`. Before removing a
+  legacy directory, check the report for registered worktrees and citations inside it.
 
 ## Retired and moving
 
