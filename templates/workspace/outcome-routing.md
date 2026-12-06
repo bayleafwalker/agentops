@@ -17,6 +17,10 @@ plan or separate benchmark project is required to start using this practice.
   advisory classifier such as Jev for ambiguous cases. Classify once per outcome,
   reconsider when evidence changes, and allow abstention or escalation. This does
   not qualify the historical Jev classifier as an autonomous production router.
+- Briefs say where outputs go: bulk in an artifact set from `agentops artifacts new`,
+  checkouts as registered worktrees under `<repo>.worktrees/`
+  ([worker brief](worker-brief.md)). At closeout every set the outcome created is
+  retired, promoted or re-dated with a reason (`agentops artifacts report`).
 - Keep one declared integration owner for overlapping paths and target-branch
   writes. Preserve repository acceptance checks, independent review requirements,
   data restrictions and effect authority. Select required native models explicitly.

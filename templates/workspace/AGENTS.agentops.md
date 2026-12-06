@@ -126,13 +126,33 @@ vuoro `docs/plans/2026-10-14-knowledge-workspace-phase0.md`.
 | Git | durable, replicated |
 | sprintctl (served) | durable work state |
 | auditctl | durable only where `AUDITCTL_ARTIFACTS_ROOT` is a repo (tracked `.envrc`); otherwise host-local |
-| `/projects/dev/_artifacts/` | semi-ephemeral, host-local |
+| `/projects/dev/_artifacts/` | semi-ephemeral, host-local; scratch sets are in no snapshot or backup |
 | `/tmp`, worktrees, scratchpads | ephemeral |
 
 Say which: `session-local | host-persistent | cross-host-replicated | durable-authoritative`.
 Never call `_artifacts/` content durable. Handoffs use the `/handoff` skill; continuation on
 another host needs served state or a hash-verified copy. When authority to publish is missing,
 record the finding and the rejection; never widen your own authority to finish.
+
+Artifact sets (`agentops artifacts --help`):
+
+- Put bulk output in a declared set: `agentops artifacts new <repo> <set> --class
+  scratch|evidence|release-input --outcome <id>`. Scratch also needs `--regenerate CMD` or
+  `--not-regenerable REASON`. It is created as a Btrfs subvolume with a `CACHEDIR.TAG`, so it
+  stays out of the `/projects` snapshots and the restic backup, and its owner can delete it
+  without sudo. A directory created without the command is reported as unmanaged.
+- A rig that needs a checkout is a registered worktree under `<repo>.worktrees/`, never
+  inside `_artifacts/`. Retire it with `git worktree remove`, never `mv` or `rm`.
+- At closeout, deal with every set the outcome created. Retire it with `agentops artifacts
+  retire <set>` (a dry run until `--apply`; scratch is deleted, evidence only archived), promote it (copy evidence into git, move a
+  release input to its durable home), or re-date it with `agentops artifacts redate <set>
+  --review-by <date> --reason <why>`.
+- `agentops artifacts report` lists every set and unmanaged directory with its size, citations
+  and exposure. `agentops artifacts resolve <path>` says where a retired cited path went.
+  The daily `artifacts-check` job reports through maintenance-health. It raises attention for
+  overdue sets, exposed scratch, and unmanaged bulk or worktrees under `_artifacts/` created
+  after its rollout cutoff (2026-12-07). Older ones are listed as `legacy`. Before removing a
+  legacy directory, check the report for registered worktrees and citations inside it.
 
 ## Retired and moving
 

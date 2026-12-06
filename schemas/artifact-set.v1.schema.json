@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agentops-artifact-set/v1",
+  "title": "Artifact set manifest (artifact-set.json)",
+  "description": "Written by `agentops artifacts new` at the top of _artifacts/<repo>/<set>/. A scratch set must say how to regenerate it or that it cannot be regenerated; a manifest that fails this schema is reported as unmanaged.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "path", "class", "owner", "created_at", "review_by"],
+  "properties": {
+    "schema": { "const": "agentops-artifact-set/v1" },
+    "path": { "type": "string", "pattern": "^_artifacts/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$" },
+    "class": { "enum": ["scratch", "evidence", "release-input"] },
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "outcome"],
+      "properties": {
+        "repo": { "type": "string", "minLength": 1 },
+        "outcome": { "type": "string", "minLength": 1 },
+        "session": { "$ref": "#/$defs/optional_text" }
+      }
+    },
+    "created_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "review_by": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "purpose": { "$ref": "#/$defs/optional_text" },
+    "regenerate": { "$ref": "#/$defs/optional_text" },
+    "not_regenerable": { "$ref": "#/$defs/optional_text" },
+    "revisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at", "review_by", "reason"],
+        "properties": {
+          "at": { "type": "string" },
+          "review_by_was": { "type": "string" },
+          "review_by": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "optional_text": { "oneOf": [{ "type": "string" }, { "type": "null" }] }
+  },
+  "if": { "properties": { "class": { "const": "scratch" } } },
+  "then": {
+    "oneOf": [
+      { "required": ["regenerate"], "properties": { "regenerate": { "type": "string", "minLength": 1 } } },
+      { "required": ["not_regenerable"], "properties": { "not_regenerable": { "type": "string", "minLength": 1 } } }
+    ]
+  }
+}
