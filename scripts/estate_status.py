@@ -507,6 +507,26 @@ class Probe:
             result["error"] = tail[0][:300]
         return self._store(key, result)
 
+    def cloud_controller_pin_receipt(self, key: str, kubeconfig: Path, namespace: str,
+                                     pod: str) -> dict[str, Any]:
+        """Read only the current controller's log; never retain unrelated log text."""
+        if not is_dns1123(namespace) or not is_dns1123(pod):
+            return {"ok": False, "error": "invalid controller pod identity"}
+        if self.replay:
+            return self._replayed(key)
+        path = f"/api/v1/namespaces/{namespace}/pods/{pod}/log?container=controller"
+        argv = ["kubectl", "get", "--raw", path, "--request-timeout=15s"]
+        result = {"observed_at": _now(), "evidence": f"KUBECONFIG={kubeconfig} {' '.join(argv)}"}
+        try:
+            done = subprocess.run(argv, env={**os.environ, "KUBECONFIG": str(kubeconfig)},
+                                  text=True, capture_output=True, timeout=25, stdin=subprocess.DEVNULL)
+            if done.returncode != 0:
+                raise ValueError("controller log read failed")
+            result.update(ok=True, stdout=json.dumps(_controller_pin_receipt(done.stdout)))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            result.update(ok=False, error="controller startup pin receipt missing, malformed, or unavailable")
+        return self._store(key, result)
+
     def cloud_app_workloads(self, key: str, repo: Path, commit: str) -> dict[str, Any]:
         """Build the pinned Flux application tree; retain only workload metadata."""
         if self.replay:
@@ -1960,6 +1980,11 @@ def collect_vuoro_cloud(probe: Probe, *, fetch: bool,
         document["held_workspace_allowlist"])
     configured_pin, actual_pin = _tenant_runtime_pin_facts(fleet)
     running["tenant_runtime_pin_configured"] = configured_pin
+    controller_pin = _observe_controller_pin(probe, cfg["kubeconfig"], cfg["namespace"], running)
+    if is_known(controller_pin):
+        actual_pin = controller_pin
+    else:
+        actual_pin["reason"] += "; " + controller_pin["reason"]
     running["tenant_runtime_pin"] = actual_pin
     env = {"id": "vuoro-cloud", "kind": "cluster", "desired": desired, "running": running,
            "usable": usable, "held": held, "document": document, "receipts": {}}
@@ -2270,6 +2295,77 @@ def _runtime_pin_configuration(value: Any) -> dict[str, str]:
     if pin_source not in (CONFIGURED_RUNTIME_PIN_SOURCE, LEGACY_RUNTIME_PIN_SOURCE):
         raise ValueError("runtime_image has an unreviewed source")
     return {"digest": digest, "source": pin_source}
+
+
+def _controller_pin_receipt(logs: str) -> str:
+    """Only a unique, exact controller pin receipt paired with its manifest receipt."""
+    schemas = ("vuoro-controller-runtime-pin-loaded/v1", "vuoro-controller-manifest-loaded/v1")
+    rows: dict[str, list[dict]] = {schema: [] for schema in schemas}
+    for line in logs.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("schema_version"), str) and row["schema_version"] in rows:
+            rows[row["schema_version"]].append(row)
+    if any(len(values) != 1 for values in rows.values()):
+        raise ValueError("missing or duplicate controller startup receipt")
+    pin, manifest = (rows[schema][0] for schema in schemas)
+    if set(pin) != {"schema_version", "digest", "manifest_sha256"} or set(manifest) != {
+        "schema_version", "manifest_sha256", "tenant_schema_preferred"
+    } or not all(isinstance(pin[k], str) and DIGEST.fullmatch(pin[k]) for k in ("digest", "manifest_sha256")) or (
+        manifest["manifest_sha256"] != pin["manifest_sha256"]
+        or type(manifest["tenant_schema_preferred"]) is not int or manifest["tenant_schema_preferred"] <= 0
+    ):
+        raise ValueError("invalid controller startup receipt")
+    return pin["digest"]
+
+
+def _controller_identity(raw: dict[str, Any], pod: str) -> tuple:
+    meta, status = raw["metadata"], raw["status"]
+    owners = meta.get("ownerReferences", [])
+    containers = [c for c in status.get("containerStatuses", []) if c.get("name") == "controller"]
+    if (meta.get("name") != pod or meta.get("deletionTimestamp") or
+        meta.get("labels", {}).get("app.kubernetes.io/name") != "vuoro-tenant-controller" or
+        len(owners) != 1 or owners[0].get("kind") != "ReplicaSet" or
+        not owners[0].get("controller") or not owners[0].get("uid") or
+        status.get("phase") != "Running" or len(containers) != 1):
+        raise ValueError("not a live controller pod")
+    c = containers[0]
+    if (not meta.get("uid") or not c.get("ready") or not c.get("containerID") or
+        not digest_of(c.get("imageID")) or type(c.get("restartCount")) is not int or
+        not c.get("state", {}).get("running", {}).get("startedAt")):
+        raise ValueError("controller container identity unavailable")
+    return (meta["uid"], owners[0]["uid"], c["containerID"], c["imageID"],
+            c["restartCount"], c["state"]["running"]["startedAt"])
+
+
+def _observe_controller_pin(probe: Probe, kubeconfig: Path, namespace: str,
+                            running: dict[str, Any]) -> dict:
+    pods = running.get("pod_images")
+    if not is_known(pods):
+        return unknown("controller pods unavailable", "cluster", "controller startup pin")
+    candidates = [p["pod"] for p in pods["value"] if p.get("container") == "controller"
+                  and p.get("ready") and p.get("phase") == "Running"]
+    if len(candidates) != 1:
+        return unknown("expected one ready controller pod", "cluster", "controller startup pin")
+    pod = candidates[0]
+    before = kget(probe, "vuoro-cloud.controller-pin-before", kubeconfig, "pod", namespace, (pod,))
+    identity = from_probe(before, "cluster", lambda r: _controller_identity(_json_out(r), pod))
+    if not is_known(identity):
+        return identity
+    receipt = probe.cloud_controller_pin_receipt("vuoro-cloud.controller-pin-receipt", kubeconfig, namespace, pod)
+    actual = from_probe(receipt, "cluster", _json_out)
+    if not is_known(actual):
+        return actual
+    if not isinstance(actual["value"], str) or not DIGEST.fullmatch(actual["value"]):
+        return unknown("invalid controller runtime digest", "cluster", actual["evidence"])
+    after = kget(probe, "vuoro-cloud.controller-pin-after", kubeconfig, "pod", namespace, (pod,))
+    again = from_probe(after, "cluster", lambda r: _controller_identity(_json_out(r), pod))
+    if not is_known(again) or again["value"] != identity["value"]:
+        return unknown("controller pod/container changed during observation", "cluster", actual["evidence"])
+    return known(actual["value"], "cluster", f"{actual['evidence']} | stable pod/container identity before and after",
+                 actual["observed_at"])
 
 
 def _tenant_runtime_pin_facts(fleet: dict[str, Any]) -> tuple[dict, dict]:

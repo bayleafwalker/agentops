@@ -73,7 +73,7 @@ agentops estate status --replay DIR         # answer every probe from fixtures (
 ```
 
 Read-only guarantees:
-- Cluster probes allow only kubectl `get` and `version`. The Cloud desired
+- Cluster probes allow only kubectl `get` and `version`. The controller pin probe uses a narrowly scoped Pod log GET, discards all raw log text, and retains only the validated digest from the paired startup receipts. It checks that the ready Pod UID, owner UID, container ID, image ID, restart count, and start time are unchanged before and after the read. Missing or duplicate receipts, invalid digests, or container churn leave the actual pin unknown. The Cloud desired
   workload probe uses `kubectl kustomize` on a private, local copy of the
   verified release tree without cluster access or remote bases.
 - HTTP requests are GET only.
