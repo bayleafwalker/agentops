@@ -1504,6 +1504,59 @@ class SecretTests(unittest.TestCase):
                 self.assertEqual(find_secrets(path.read_text()), [])
 
 
+class ControllerPinObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.digest = "sha256:" + "a" * 64
+        self.manifest = {"schema_version": "vuoro-controller-manifest-loaded/v1",
+                         "manifest_sha256": "sha256:" + "b" * 64,
+                         "tenant_schema_preferred": 4}
+        self.pin = {"schema_version": "vuoro-controller-runtime-pin-loaded/v1",
+                    "manifest_sha256": self.manifest["manifest_sha256"], "digest": self.digest}
+        self.pod = "vuoro-tenant-controller-test"
+        self.pod_json = {"metadata": {"name": self.pod, "uid": "pod-uid",
+                                     "labels": {"app.kubernetes.io/name": "vuoro-tenant-controller"},
+                                     "ownerReferences": [{"kind": "ReplicaSet", "uid": "rs-uid", "controller": True}]},
+                         "status": {"phase": "Running", "containerStatuses": [
+                             {"name": "controller", "ready": True, "containerID": "containerd://one",
+                              "imageID": "repo@" + self.digest, "restartCount": 0,
+                              "state": {"running": {"startedAt": "2026-12-07T12:00:00Z"}}}]}}
+
+    def test_receipt_filter(self):
+        lines = lambda *rows: "\n".join(json.dumps(row) for row in rows)
+        self.assertEqual(estate._controller_pin_receipt("private log\n" + lines(self.manifest, self.pin)), self.digest)
+        for rows in [(self.manifest,), (self.pin,), (self.manifest, self.pin, self.pin),
+                     (self.manifest, self.pin | {"digest": "latest"}),
+                     (self.manifest, self.pin | {"manifest_sha256": self.digest}),
+                     (self.manifest, self.pin | {"extra": "private"})]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                estate._controller_pin_receipt(lines(*rows))
+
+    def test_observation_requires_stable_controller_identity(self):
+        import copy
+        result = lambda value: {"ok": True, "stdout": json.dumps(value), "evidence": "test", "observed_at": "now"}
+        running = {"pod_images": k([{"pod": self.pod, "container": "controller", "ready": True, "phase": "Running"}])}
+        for churn in (False, True):
+            updated = copy.deepcopy(self.pod_json)
+            if churn:
+                updated["status"]["containerStatuses"][0]["containerID"] = "containerd://two"
+            probe = mock.Mock()
+            probe.cloud_controller_pin_receipt.return_value = result(self.digest)
+            with mock.patch.object(estate, "kget", side_effect=[result(self.pod_json), result(updated)]):
+                fact = estate._observe_controller_pin(probe, Path("/tmp/config"), "vuoro-system", running)
+            self.assertEqual(estate.is_known(fact), not churn)
+            if not churn:
+                self.assertEqual(fact["value"], self.digest)
+            else:
+                self.assertIn("changed", fact["reason"])
+
+    def test_failed_log_probe_never_retains_log_contents(self):
+        proc = mock.Mock(returncode=1, stdout="private log", stderr="private error")
+        with mock.patch.object(estate.subprocess, "run", return_value=proc):
+            result = estate.Probe().cloud_controller_pin_receipt("test", Path("/tmp/config"), "vuoro-system", self.pod)
+        self.assertFalse(result["ok"])
+        self.assertNotIn("private", json.dumps(result))
+
+
 class SafetyAndHelperTests(unittest.TestCase):
     def test_redaction(self):
         raw = ("Authorization: Bearer abcdef0123456789 vuo_operator_abcdefgh "
