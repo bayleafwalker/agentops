@@ -54,6 +54,17 @@ plan or separate benchmark project is required to start using this practice.
   for recurring workflow problems. The [strategy record](../../docs/dispatch/assessments/2026-11-15-workflow-feedback.md)
   distinguishes implemented guidance from pending runtime and project rollout.
 
+## Waiting on CI (operator direction, 2026-12-11)
+
+- Never end a turn on "CI is queued" or "CI is running" with nothing to bring the
+  session back. Start `agentops ci-wake` first (CI of `HEAD` on origin; `--pr N`,
+  `--run ID`, `--repo forgejo:OWNER/NAME`), then end the turn.
+- Codex: it detaches and resumes this thread with the result, plus one interim message
+  when a run sits queued for 30 minutes. It needs network and the user systemd
+  manager, so run it with escalation. Claude Code: run it as a background command;
+  its exit wakes the session.
+- On the interim message, find out what holds the runner; the waiter keeps running.
+
 Details: `/projects/dev/agentops/docs/dispatch/model-routing.md`, section
 "Active dogfood practice (2026-11-04)". This instruction does not expand a session's
 tool permissions or grant delegation when its runtime instructions prohibit it.
