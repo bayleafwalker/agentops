@@ -27,6 +27,14 @@ through ``gh api``.
 
 Exit status in the foreground: 0 every run succeeded or was skipped, 1 a run failed
 or was cancelled, 2 timed out or no run appeared, 3 CI status could not be read.
+
+``agentops ci-wake guard`` is a Stop hook for Codex and Claude Code. A written rule
+does not reach a long-lived thread that read its instructions before the rule
+existed, so the guard checks each turn's end instead: when the final message says
+CI is queued, pending or running and no live waiter wakes this thread, it blocks
+the stop once and tells the agent how to start one. It honours the payload's
+``stop_hook_active``, so the next stop goes through; it is silent otherwise, and any
+error lets the stop go through.
 """
 from __future__ import annotations
 
@@ -452,6 +460,142 @@ def list_waiters() -> int:
     return 0
 
 
+def wakes(thread: str | None, env: dict[str, str]) -> str | None:
+    """The thread a waiter wakes, keyed as the workbench keys threads. A foreground
+    waiter in a Claude Code session wakes it by exiting, so it names that session."""
+    if thread:
+        return f"codex:{thread}"
+    if env.get("CLAUDE_CODE_SESSION_ID"):
+        return f"claude:{env['CLAUDE_CODE_SESSION_ID']}"
+    return None
+
+
+def live_waiter(thread: str, now: float, state_dir: Path | None = None) -> bool:
+    """Whether a ci-wake waiter that has not finished wakes `thread` ("codex:ID")."""
+    state_dir = state_dir or STATE_DIR
+    for path in state_dir.glob("*.json") if state_dir.is_dir() else []:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data.get("wakes") != thread or data.get("outcome"):
+                continue
+            if now - float(data.get("updated") or data.get("started") or 0) > 3600:
+                continue  # stopped recording: killed, or the machine slept through it
+            pid = data.get("pid")
+            if pid is not None and not _alive(int(pid)):
+                continue
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        return True
+    return False
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return pid > 0
+
+
+# ---------------------------------------------------------------------------
+# Stop-hook guard
+# ---------------------------------------------------------------------------
+
+# A sentence counts as "CI is pending" when it names CI and a waiting state. The
+# terms stay narrow on purpose: a false block costs a turn, a miss costs hours.
+CI_TERM = re.compile(
+    r"\bCI\b|\bchecks?\b|\bpipelines?\b|\bworkflows?\b|\bflake[- ]checks?\b"
+    r"|\brunners?\b|\bruns?\s+#?\d+\b|\bpublish(?:-image)?\s+(?:job|run)s?\b", re.I)
+PENDING_STATE = re.compile(
+    r"\bqueued\b|\bpending\b|\bin\s+(?:the\s+)?queue\b|\bin\s+progress\b"
+    r"|\b(?:is|are|still|now)\s+running\b|\bwaiting\s+(?:on|for)\b"
+    r"|\b(?:has|have)(?:n't|\s+not)\s+(?:yet\s+)?(?:started|finished|completed)\b"
+    r"|\bnot\s+(?:yet\s+)?(?:started|finished|complete|completed|done)\b"
+    r"|\byet\s+to\s+(?:start|finish|complete|run)\b", re.I)
+# "no CI is pending", "it was queued for an hour": not waiting now.
+NOT_PENDING = re.compile(
+    r"\b(?:no|nothing|none|never|isn't|aren't|wasn't|weren't|was|were|been|no\s+longer)"
+    r"\b(?:\W+\w+){0,3}?\W+(?:queued|pending|running|in\s+(?:the\s+)?queue|in\s+progress"
+    r"|waiting)\b", re.I)
+FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+# Sentences and lines. Not at colons: "CI status: 2 pending" is one statement. Not
+# after a digit, so a "1." list marker stays with its item.
+CLAUSE = re.compile(r"(?<=[^\d\s][.!?;])\s+|\n+")
+LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+
+
+def says_ci_pending(text: str) -> bool:
+    heading = False  # under a line like "CI status:", its list items speak of CI
+    for clause in CLAUSE.split(FENCE.sub(" ", text)):
+        item = bool(LIST_ITEM.match(clause))
+        if "ci-wake" in clause.lower():
+            heading = False
+            continue  # the agent talks about the waiter; whether one runs is checked apart
+        names_ci = bool(CI_TERM.search(clause))
+        if (names_ci or (heading and item)) and PENDING_STATE.search(clause) \
+                and not NOT_PENDING.search(clause):
+            return True
+        if clause.rstrip().rstrip("*_").endswith(":"):
+            heading = names_ci or (heading and item)
+        elif not item:
+            heading = False
+    return False
+
+
+def background_waiter(tasks) -> bool:
+    """Claude Code lists the session's background commands in its Stop event; a running
+    `agentops ci-wake` there wakes the session even if it recorded no thread."""
+    return isinstance(tasks, list) and any(
+        isinstance(t, dict) and t.get("status") == "running"
+        and "ci-wake" in str(t.get("command") or "") and " guard" not in str(t.get("command"))
+        for t in tasks)
+
+
+def guard_reason(tool: str, session: str) -> str:
+    head = ("agentops ci-wake guard: your last message says CI is still pending, and no "
+            "`agentops ci-wake` waiter is registered for this "
+            f"{'thread' if tool == 'codex' else 'session'}, so nothing will bring it back "
+            "when CI finishes. Before you end the turn, start one")
+    pick = ("Choose the runs with --pr N, --run ID (repeatable) or --sha SHA, and pass "
+            "--repo forgejo:OWNER/NAME or github:OWNER/NAME unless the CI belongs to the "
+            "origin of your working directory.")
+    if tool == "codex":
+        how = (" with escalation (it needs network and the user systemd manager); it "
+               "detaches at once and queues a message into this thread when the runs finish:\n"
+               f"  agentops ci-wake --repo forgejo:OWNER/NAME --pr N --wake-codex {session}")
+    else:
+        how = (" as a background command (Bash with run_in_background); its exit wakes this "
+               "session:\n  agentops ci-wake --repo forgejo:OWNER/NAME --pr N")
+    return (f"{head}{how}\n{pick}\nIf no CI is actually pending, end the turn; this guard "
+            "does not stop it twice.")
+
+
+def guard(stdin, stdout, now: float | None = None, state_dir: Path | None = None) -> int:
+    """Stop hook: block a turn that ends on pending CI without a waiter, once.
+    Always exits 0; blocking is the JSON decision both tools read from stdout."""
+    try:
+        payload = json.loads(stdin.read(4 << 20) or "null")
+        if not isinstance(payload, dict) or payload.get("stop_hook_active"):
+            return 0
+        message, session = payload.get("last_assistant_message"), payload.get("session_id")
+        if not isinstance(message, str) or not isinstance(session, str) or not session:
+            return 0
+        if not says_ci_pending(message[-8000:]):
+            return 0
+        tool = "codex" if "turn_id" in payload else "claude"
+        if live_waiter(f"{tool}:{session}", time.time() if now is None else now, state_dir) \
+                or background_waiter(payload.get("background_tasks")):
+            return 0
+        stdout.write(json.dumps({"decision": "block",
+                                 "reason": guard_reason(tool, session)}) + "\n")
+        stdout.flush()
+    except Exception:  # noqa: BLE001 - a broken guard must never hold a session
+        pass
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------------
@@ -476,7 +620,8 @@ def parser() -> argparse.ArgumentParser:
                "  agentops ci-wake                       # CI of HEAD on origin\n"
                "  agentops ci-wake --pr 477\n"
                "  agentops ci-wake --repo forgejo:bayleaf/vuoro-cloud --run 2868 --run 2870\n"
-               "  agentops ci-wake --list",
+               "  agentops ci-wake --list\n"
+               "  agentops ci-wake guard < stop-hook.json   # the Stop hook; see the module doc",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", help="forgejo:OWNER/NAME, github:OWNER/NAME or a remote URL "
                                   "(default: origin of the current directory)")
@@ -502,6 +647,8 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["guard"]:
+        return guard(sys.stdin, sys.stdout)
     args = parser().parse_args(argv)
     if args.list:
         return list_waiters()
@@ -542,8 +689,9 @@ def main(argv: list[str] | None = None) -> int:
         return detach(waiter, thread, slug, target)
 
     key = args.unit_name or f"pid-{os.getpid()}"
-    state = {"key": key, "target": target, "wakes": f"codex:{thread}" if thread else None,
-             "started": time.time(), "updated": time.time(), "runs": [], "outcome": None}
+    state = {"key": key, "target": target, "wakes": wakes(thread, os.environ),
+             "pid": os.getpid(), "started": time.time(), "updated": time.time(), "runs": [],
+             "outcome": None}
 
     def observe(runs: list[Run]) -> None:
         state.update(updated=time.time(),
