@@ -65,6 +65,18 @@ def test_allows_when_this_thread_has_a_live_waiter(tmp_path, make, wakes):
     assert hook(make(QUEUED), tmp_path) is None
 
 
+def test_allows_when_claude_runs_a_waiter_in_the_background(tmp_path):
+    payload = claude(QUEUED)
+    payload["background_tasks"] = [
+        {"id": "b1", "type": "shell", "status": "completed", "command": "agentops ci-wake --pr 3"},
+        {"id": "b2", "type": "shell", "status": "running", "command": "npm test"}]
+    assert hook(payload, tmp_path)["decision"] == "block"
+    payload["background_tasks"].append(
+        {"id": "b3", "type": "shell", "status": "running",
+         "command": "agentops ci-wake --repo github:o/r --pr 7"})
+    assert hook(payload, tmp_path) is None
+
+
 @pytest.mark.parametrize("state", [
     {"wakes": "codex:another-thread"},          # wakes someone else
     {"wakes": "codex:thread-a", "outcome": "done"},

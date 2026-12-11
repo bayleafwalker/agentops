@@ -533,6 +533,15 @@ def says_ci_pending(text: str) -> bool:
     return False
 
 
+def background_waiter(tasks) -> bool:
+    """Claude Code lists the session's background commands in its Stop event; a running
+    `agentops ci-wake` there wakes the session even if it recorded no thread."""
+    return isinstance(tasks, list) and any(
+        isinstance(t, dict) and t.get("status") == "running"
+        and "ci-wake" in str(t.get("command") or "") and " guard" not in str(t.get("command"))
+        for t in tasks)
+
+
 def guard_reason(tool: str, session: str) -> str:
     head = ("agentops ci-wake guard: your last message says CI is still pending, and no "
             "`agentops ci-wake` waiter is registered for this "
@@ -565,7 +574,8 @@ def guard(stdin, stdout, now: float | None = None, state_dir: Path | None = None
         if not says_ci_pending(message[-8000:]):
             return 0
         tool = "codex" if "turn_id" in payload else "claude"
-        if live_waiter(f"{tool}:{session}", time.time() if now is None else now, state_dir):
+        if live_waiter(f"{tool}:{session}", time.time() if now is None else now, state_dir) \
+                or background_waiter(payload.get("background_tasks")):
             return 0
         stdout.write(json.dumps({"decision": "block",
                                  "reason": guard_reason(tool, session)}) + "\n")
