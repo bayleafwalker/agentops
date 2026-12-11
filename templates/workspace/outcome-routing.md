@@ -64,6 +64,10 @@ plan or separate benchmark project is required to start using this practice.
   manager, so run it with escalation. Claude Code: run it as a background command;
   its exit wakes the session.
 - On the interim message, find out what holds the runner; the waiter keeps running.
+- A Stop hook enforces this in sessions that never read this rule:
+  `hooks/ci-wake-guard.sh` (`agentops ci-wake guard`). When a final message says CI is
+  pending and no waiter wakes the thread, it blocks the stop once and names the command
+  to start. If it is a false alarm, end the turn again: the second stop goes through.
 
 Details: `/projects/dev/agentops/docs/dispatch/model-routing.md`, section
 "Active dogfood practice (2026-11-04)". This instruction does not expand a session's
