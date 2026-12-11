@@ -103,6 +103,8 @@ def test_allows_the_second_stop(tmp_path, make):
     "The release is waiting for your review.",
     "Running the tests locally now.",
     "```\nrun 2868 ci.yaml: queued since 06:11\n```\nSummary is above.",
+    "Checks:\n- unit: passed\n- lint: passed\n\nNext steps:\n- Pending: your review",
+    "CI status:\n- all green\n\nThe release notes are pending your review.",
     "",
 ])
 def test_allows_unrelated_text(tmp_path, text):
@@ -117,6 +119,10 @@ def test_allows_unrelated_text(tmp_path, text):
     "The flake-check hasn't finished yet",
     "CI is in progress; I'll report when it's green.",
     "Merged the fix. The publish run is yet to start because the runner is busy.",
+    "Looked at the PR once.\n\n**CI status: 4 passed, 2 pending, 0 failed.**\n\n"
+    "- Pending: `unit`, `lint`",
+    "**CI status:**\n\n- Pending: `unit`, `lint`\n- Passed: `docs`",
+    "PR 12 checks:\n1. unit: queued\n2. lint: passed",
 ])
 def test_blocks_other_pending_phrasings(tmp_path, text):
     assert hook(claude(text), tmp_path)["decision"] == "block"

@@ -520,16 +520,27 @@ NOT_PENDING = re.compile(
     r"\b(?:\W+\w+){0,3}?\W+(?:queued|pending|running|in\s+(?:the\s+)?queue|in\s+progress"
     r"|waiting)\b", re.I)
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
-CLAUSE = re.compile(r"(?<=[.!?;:])\s+|\n+")
+# Sentences and lines. Not at colons: "CI status: 2 pending" is one statement. Not
+# after a digit, so a "1." list marker stays with its item.
+CLAUSE = re.compile(r"(?<=[^\d\s][.!?;])\s+|\n+")
+LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
 
 
 def says_ci_pending(text: str) -> bool:
+    heading = False  # under a line like "CI status:", its list items speak of CI
     for clause in CLAUSE.split(FENCE.sub(" ", text)):
+        item = bool(LIST_ITEM.match(clause))
         if "ci-wake" in clause.lower():
+            heading = False
             continue  # the agent talks about the waiter; whether one runs is checked apart
-        if CI_TERM.search(clause) and PENDING_STATE.search(clause) \
+        names_ci = bool(CI_TERM.search(clause))
+        if (names_ci or (heading and item)) and PENDING_STATE.search(clause) \
                 and not NOT_PENDING.search(clause):
             return True
+        if clause.rstrip().rstrip("*_").endswith(":"):
+            heading = names_ci or (heading and item)
+        elif not item:
+            heading = False
     return False
 
 
