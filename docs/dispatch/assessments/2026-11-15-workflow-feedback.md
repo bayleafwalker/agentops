@@ -161,3 +161,29 @@ directory used by the user unit. The regression exercises fallback selection
 from a worktree and checks the child's working directory. On the next real
 fallback, verify that the wake is delivered after worktree removal. Polling
 completion alone is insufficient to establish delivery.
+
+### 2026-12-15: bounded native-worker handoff boundary
+
+- A real, read-only Codex worker was launched through `agentops dispatch run`
+  from a clean registered worktree at `b4f9b1b`. It completed in 11 seconds,
+  produced an atomic clean-worktree terminal record, and its final-message
+  evidence matched the requested probe. Focused dispatch, CI-wake and closeout
+  suites also passed (139 tests).
+- The coordinator's console nevertheless included native CLI startup-hook
+  output before the worker's final result. The status record did not retain that
+  output, but replaying it enlarged the handoff surface and contradicted the
+  practical distinction between a result and ambient runtime diagnostics.
+- Remedy: `dispatch run` now prints only the same bounded/redacted final
+  message it commits in the status record. A regression uses distinct startup,
+  stderr and final strings to prove that the handoff carries only the final
+  result. Independent review then found that signal and wrapper-error handlers
+  still retained captured output in the status record; they now record only a
+  stable generic category and exit code. Regressions force ambient output and
+  an exception detail through those paths and prove neither is retained.
+  Workers must put useful failure and recovery summaries in their final
+  response; no transcript retention or new workflow ceremony was introduced.
+- Status: implemented, awaiting the normal independent review and a future
+  real failed-worker closeout. Keep the boundary if final responses remain
+  sufficient for recovery; revise it if a concrete recovery needs a separately
+  permissioned diagnostic artifact. This demonstrates a reduced handoff
+  surface, not a claim of fewer delivery failures or lower coordinator effort.
