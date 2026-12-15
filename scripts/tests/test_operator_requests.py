@@ -562,6 +562,45 @@ class ContinuationReadyTests(unittest.TestCase):
         self.assertTrue(tool["annotations"]["idempotentHint"])
         self.assertFalse(tool["annotations"]["destructiveHint"])
 
+    def test_native_mcp_continuation_preserves_stale_dependants_and_refuses_mislabeled_packets(self):
+        packet = self.packet(stale=True)
+        owner = self.owner(packet)
+        args = {"request_id": self.request_id}
+        server = requests.MCPServer(lambda: owner)
+        message = {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "operator_request_continuation",
+                       "arguments": {"repo_id": "sprintctl", "arguments": args}},
+        }
+        accepted = server.handle(message)["result"]
+        self.assertFalse(accepted["isError"])
+        self.assertEqual(accepted["structuredContent"], packet)
+        packet["dependants"][0]["state"] = "continuation-ready"
+        refusal = server.handle(message)["result"]
+        self.assertTrue(refusal["isError"])
+        self.assertEqual(refusal["structuredContent"]["code"], "continuation-snapshot-invalid")
+        self.assertEqual(owner.calls, [("continuation", "sprintctl", args)] * 2)
+
+    def test_invoke_continuation_refuses_a_packet_from_a_different_repository(self):
+        packet = self.packet()
+        packet["owner"]["repo_id"] = "foreign"
+        owner = self.owner(packet)
+        owner.close = Mock()
+        arguments = {"request_id": self.request_id}
+        with patch.object(requests, "VuoroRequestOwner", return_value=owner), \
+                patch.object(requests.sys, "stdin", StringIO(json.dumps(arguments))), \
+                patch.object(requests.sys, "stdout", StringIO()) as stdout, \
+                patch.object(requests.sys, "stderr", StringIO()) as stderr:
+            exit_code = requests.main([
+                "invoke", "continuation", "--repo", "sprintctl",
+                "--arguments", "-", "--profile", "/unused/profile",
+            ])
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("continuation-snapshot-invalid", stderr.getvalue())
+        self.assertEqual(owner.calls, [("continuation", "sprintctl", arguments)])
+        owner.close.assert_called_once()
+
     def test_reconciliation_rejects_unsafe_dependent_identity(self):
         expected = {"work_item_id": 55, "session_id": "old-session"}
         snapshot = {"request_id": self.request_id, "revision": 4, "state": "open", "freshness": "current",
