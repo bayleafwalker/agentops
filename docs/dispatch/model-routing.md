@@ -69,6 +69,18 @@ does not pass extra network/effect grants or credentials, and stores no
 environment dump or secret values. The worker retains only its native sandbox
 and the caller-selected worktree.
 
+At completion the coordinator receives that same bounded, redacted final
+message, not the worker process's full stdout/stderr transcript. Native CLI
+startup output can include ambient hook diagnostics that are not an outcome
+handoff. A worker that needs to report a failed check or recovery detail must
+put the useful summary in its final response; the terminal status record remains
+the durable coordinator-readable result.
+
+Interruption, launch, and wrapper-error records likewise retain only a stable
+generic category and exit code: they do not retain captured worker output or an
+exception's detail. This makes recovery actionable without turning a failure
+record into an ambient-diagnostic export.
+
 If writing the terminal status file fails, the wrapper attempts to write the
 terminal result to `<status-file>.fallback.json`. This is a recovery artifact for
 the coordinator; it does not make the primary write successful, so the wrapper

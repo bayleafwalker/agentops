@@ -249,14 +249,14 @@ def main(argv: list[str] | None = None) -> int:
                 terminal_write_failed = True
                 record.update(outcome="failed" if code == 0 else outcome,
                               exit_code=code or 1,
-                              final_message_tail=safe_tail(f"terminal status write failed: {type(exc).__name__}: {exc}"),
+                              final_message_tail=f"terminal status write failed: {type(exc).__name__}",
                               escalation_reason=(record.get("escalation_reason") if outcome == "escalated" and code != 0 else None), ended_at=now())
                 try:
                     fallback = status_path.with_name(status_path.name + ".fallback.json")
                     write_record(fallback, record)
                     print(f"agentops dispatch run: terminal record write failed; fallback written to {fallback}", file=sys.stderr)
                 except Exception:
-                    print(f"agentops dispatch run: terminal record write failed ({type(exc).__name__}: {exc}); fallback write failed", file=sys.stderr)
+                    print(f"agentops dispatch run: terminal record write failed ({type(exc).__name__}); fallback write failed", file=sys.stderr)
         finally:
             # Discard signals queued during the atomic terminal commit. Its
             # outcome is already authoritative and must agree with our exit.
@@ -352,7 +352,6 @@ def main(argv: list[str] | None = None) -> int:
             stdout, stderr = bounded_drain()
             code = 124
             stdout += "\nDISPATCH_TIMEOUT: worker exceeded --timeout\n"
-        transcript = (stdout or "") + ("\n" + stderr if stderr else "")
         if code < 0:
             code = 128 + abs(code)
         if args.worker == "codex" and temp_path and os.path.exists(temp_path):
@@ -373,8 +372,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             finish("failed", code, final)
             result_code = code
+        # A native CLI's stdout is not a worker-result channel.  It can include
+        # harness startup hooks and other ambient diagnostics before the final
+        # assistant message.  The coordinator handoff must therefore use the
+        # same bounded, redacted result that is committed to the status record,
+        # rather than replaying the whole captured transcript.
         try:
-            print(safe_tail(transcript), end="\n" if transcript else "")
+            handoff = safe_tail(final)
+            print(handoff, end="\n" if handoff else "")
             # Text streams may buffer the write and raise only while flushing
             # during interpreter shutdown, after this try block has returned.
             if sys.stdout is not None:  # fd 1 closed at start: nothing to flush
@@ -405,23 +410,17 @@ def main(argv: list[str] | None = None) -> int:
     except _DispatchInterrupted:
         sig = pending_signal or signal.SIGTERM
         terminate_group()
-        partial_out, partial_err = bounded_drain()
-        partial = "\n".join(part for part in (partial_out, partial_err) if part)
-        finish("failed", 128 + sig, "worker killed by signal" + ("\n" + partial if partial else ""))
+        finish("failed", 128 + sig, "worker killed by signal")
         return 128 + sig
     except OSError as exc:
         terminate_group()
-        partial_out, partial_err = bounded_drain()
-        partial = "\n".join(part for part in (partial_out, partial_err) if part)
         code = 128 + pending_signal if pending_signal is not None else 127
-        finish("failed", code, f"{type(exc).__name__}: {exc}" + ("\n" + partial if partial else ""))
+        finish("failed", code, f"dispatch runtime error: {type(exc).__name__}")
         return code
     except Exception as exc:
         terminate_group()
-        partial_out, partial_err = bounded_drain()
-        partial = "\n".join(part for part in (partial_out, partial_err) if part)
         code = 128 + pending_signal if pending_signal is not None else 1
-        finish("failed", code, f"{type(exc).__name__}: {exc}" + ("\n" + partial if partial else ""))
+        finish("failed", code, f"dispatch runtime error: {type(exc).__name__}")
         if not terminal_write_failed:
             print(f"agentops dispatch run: unexpected error: {type(exc).__name__}", file=sys.stderr)
         return code

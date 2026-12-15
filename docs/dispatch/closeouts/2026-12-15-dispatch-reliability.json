@@ -1,0 +1,78 @@
+{
+  "schema": "outcome-closeout-record/v1",
+  "outcome_id": "dispatch-reliability-handoff",
+  "closed_on": "2026-12-15",
+  "outcome": "Exercise a real bounded native-worker lifecycle and ensure coordinator and terminal-status handoffs contain only the bounded worker result, including interruption and recovery paths.",
+  "work_refs": [
+    "docs/dispatch/assessments/2026-11-15-workflow-feedback.md"
+  ],
+  "prs": [
+    "https://github.com/bayleafwalker/agentops/pull/567"
+  ],
+  "acceptance": {
+    "state": "accepted",
+    "criteria": [
+      "Two read-only Codex workers completed through agentops dispatch run from a clean registered worktree; the second coordinator handoff contained only its final result.",
+      "Focused dispatch, CI-wake, guard and closeout tests passed (140 tests), including controlled signal, timeout, process-group cleanup and fallback-record paths.",
+      "An independent review found and the change repaired an exception-path status disclosure; follow-up review found no blocking findings."
+    ]
+  },
+  "route": {
+    "complexity_decision": "Standard-build: an observed native lifecycle boundary needed a small implementation plus controlled failure-path verification.",
+    "selected": {
+      "role": "worker",
+      "harness": "Codex via agentops dispatch run",
+      "model": "gpt-6-luna"
+    },
+    "observed": {
+      "role": "worker",
+      "harness": "Codex via agentops dispatch run",
+      "model": "unknown",
+      "evidence": "The wrapper status records request gpt-6-luna but does not establish the runtime-selected binding."
+    },
+    "suboutcomes": [
+      {
+        "role": "independent reviewer",
+        "harness": "Codex via agentops dispatch run",
+        "model": "unknown",
+        "evidence": "The first reviewer found the exception-path disclosure; a second reviewer accepted its repair."
+      }
+    ]
+  },
+  "coordinator_effort": {
+    "minutes": null,
+    "basis": "unknown"
+  },
+  "elapsed": {
+    "minutes": null,
+    "basis": "unknown"
+  },
+  "review": {
+    "reviewer": {
+      "role": "independent reviewer",
+      "harness": "Codex via agentops dispatch run",
+      "model": "unknown",
+      "evidence": "Two separate read-only review runs; their status records are host-persistent /tmp evidence, not durable artifacts."
+    },
+    "independent": true,
+    "same_tier_as_worker": true,
+    "findings": {
+      "blocker": 0,
+      "major": 0,
+      "minor": 1
+    },
+    "link": "Review finding repaired before closeout: signal and wrapper-error handlers retained captured output in terminal status."
+  },
+  "repairs": {
+    "count": 1,
+    "by": "worker",
+    "note": "The implementation added a normal-path transcript boundary; independent review found the exception-path gap, then the implementation repaired it and added failure-control tests."
+  },
+  "cost": {
+    "usd": null,
+    "tokens": null,
+    "basis": "unknown"
+  },
+  "artifact_sets": [],
+  "practice_observation": "Keep bounded status handoffs and independent review: the normal-path check was insufficient because review found an exception-path disclosure. The repair did not add a ceremony; it strengthened the existing lifecycle tests and revisitable workflow strategy record."
+}

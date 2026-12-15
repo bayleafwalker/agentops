@@ -270,9 +270,21 @@ def test_timeout_drains_output_after_term_grace(tmp_path):
     worker.chmod(0o755)
     result, record = invoke(tmp_path, tree, fakebin, extra=("--timeout", "0.1", "--kill-grace", "0.5"))
     assert result.returncode == 124
-    assert "printed during grace" in result.stdout
+    assert "final during grace" in result.stdout
+    assert "printed during grace" not in result.stdout
     assert record["exit_code"] == 124
     assert record["final_message_tail"] == "final during grace"
+
+
+def test_coordinator_handoff_excludes_worker_transcript(tmp_path):
+    tree, fakebin = setup(tmp_path)
+    result, record = invoke(tmp_path, tree, fakebin,
+                            output="startup hook: ambient detail", final="worker final result",
+                            err="worker stderr: ambient detail")
+    assert result.returncode == 0
+    assert result.stdout == "worker final result\n"
+    assert "ambient detail" not in result.stdout
+    assert record["final_message_tail"] == "worker final result"
 
 
 @pytest.mark.parametrize(("option", "value"), [
@@ -324,7 +336,7 @@ def test_exited_worker_with_pipe_holding_grandchild_is_done_and_killed(tmp_path)
     assert time.monotonic() - started < 2
     assert result.returncode == 0 and record["outcome"] == "done"
     assert record["final_message_tail"] == "final message"
-    assert "final worker output" in result.stdout
+    assert result.stdout == "final message\n"
     pid = int(pidfile.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
@@ -568,7 +580,8 @@ def test_signals_finalize_running_record_as_failed(tmp_path):
     tree, fakebin = setup(tmp_path)
     status = tmp_path / "term.json"
     env = dict(os.environ, PATH=f"{fakebin}:{os.environ['PATH']}", TMPDIR=str(tmp_path), FAKE_SLEEP="10",
-               FAKE_OUTPUT="", FAKE_FINAL="", FAKE_ERR="", FAKE_EXIT="0", ARGV_FILE=str(tmp_path / "argv"))
+               FAKE_OUTPUT="ambient stdout", FAKE_FINAL="", FAKE_ERR="ambient stderr", FAKE_EXIT="0",
+               ARGV_FILE=str(tmp_path / "argv"))
     for sig, expected in ((signal.SIGINT, 130), (signal.SIGHUP, 129), (signal.SIGTERM, 143)):
         status.unlink(missing_ok=True)
         proc = subprocess.Popen([sys.executable, str(SCRIPT), "--worker", "codex", "--model", "gpt-6-luna",
@@ -584,7 +597,8 @@ def test_signals_finalize_running_record_as_failed(tmp_path):
         record = json.loads(status.read_text())
         assert record["outcome"] == "failed"
         assert record["exit_code"] == expected
-        assert "killed" in record["final_message_tail"]
+        assert record["final_message_tail"] == "worker killed by signal"
+        assert "ambient" not in record["final_message_tail"]
 
 
 def test_popen_value_error_finalizes_instead_of_leaving_running(tmp_path):
@@ -611,7 +625,8 @@ def test_popen_value_error_finalizes_instead_of_leaving_running(tmp_path):
     record = json.loads(status.read_text())
     assert result.returncode == 1
     assert record["outcome"] == "failed"
-    assert "ValueError" in record["final_message_tail"]
+    assert record["final_message_tail"] == "dispatch runtime error: ValueError"
+    assert "embedded null byte" not in record["final_message_tail"]
 
 
 def test_write_record_fsyncs_file_and_parent(tmp_path, monkeypatch):
@@ -650,6 +665,7 @@ def test_terminal_record_failure_uses_fallback_and_exits_nonzero(tmp_path):
     assert "terminal record write failed" in result.stderr
     fallback = json.loads(Path(str(status) + ".fallback.json").read_text())
     assert fallback["outcome"] == "failed" and fallback["exit_code"] == 1
+    assert fallback["final_message_tail"] == "terminal status write failed: OSError"
 
 
 def test_escalated_nonzero_worker_with_terminal_write_failure_preserves_exit_code(tmp_path):
