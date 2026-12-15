@@ -62,9 +62,9 @@ class OperatorRequestRuntimeTests(unittest.TestCase):
         packages = {item["name"]: item for item in value["package"]}
         self.assertFalse(set(packages) & {"sprintctl", "psycopg", "sqlalchemy", "asyncpg", "vuoro-service"})
         client = packages["vuoro-client"]
-        self.assertEqual(client["version"], "0.1.6")
-        self.assertIn("vuoro-client-v0.1.6", str(client["source"]))
-        self.assertIn("b2267290ed28e89e522c94616e46e1167d155334888cbe6bc0bc287b14fcb59d", str(client))
+        self.assertEqual(client["version"], "0.1.8")
+        self.assertIn("vuoro-client-v0.1.8", str(client["source"]))
+        self.assertIn("41237d59d2503498f5b994048bc3b466186cff8c2cfde2b49bbbea0198409405", str(client))
 
 
 if __name__ == "__main__":
