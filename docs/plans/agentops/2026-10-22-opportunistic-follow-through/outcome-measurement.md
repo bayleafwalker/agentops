@@ -92,14 +92,27 @@ independent requirement checks, actual use and internal acceptance. Link those
 values to their source evidence. Keep owner acceptance, independently checked
 requirements, actual use and escaped defects distinct. A pass requires its
 criterion, independent oracle, evaluator, evaluated revision and evidence refs;
-observed use and zero escaped defects also require their observation basis and
-coverage.
+observed use and escaped-defect counts also need sourced windows within the
+registered cohort window. Earlier or later observations stay outside that
+case's measured coverage.
+
+For the four-week demonstration, record operator interventions, active operator
+minutes and rework minutes on each case. Link intervention counts and minutes
+to dated operator records. Link rework minutes to the existing ExperimentRecord's
+rework time or an owner observation of the same case. Record time spent waiting
+for an operator separately from time the operator spent. These measurements
+are optional for existing comparisons and can be given explicit thresholds.
+A zero needs source evidence covering the case.
 
 Run the read-only guard before discussing an outcome:
 
 ```sh
 python scripts/outcome_measurement.py path/to/outcome-observations.json --json
 ```
+
+Before observing cases, check `preregistration_ready` to catch missing plan
+references or thresholds. This field checks the authored plan. The outcome and
+benefit claims still require complete case evidence.
 
 The report gives each arm's expected denominator and known-case coverage for
 useful verified outcomes, independent passes, burden, failed attempts, defects

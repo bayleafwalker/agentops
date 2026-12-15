@@ -90,6 +90,18 @@
         "value": null,
         "source_refs": []
       },
+      "operator_interventions": {
+        "value": null,
+        "source_refs": []
+      },
+      "operator_minutes": {
+        "value": null,
+        "source_refs": []
+      },
+      "rework_minutes": {
+        "value": null,
+        "source_refs": []
+      },
       "direct_cost": {
         "amount": null,
         "currency": null,
