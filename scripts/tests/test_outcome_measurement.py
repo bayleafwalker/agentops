@@ -183,6 +183,21 @@ class OutcomeMeasurementTests(unittest.TestCase):
         self.assertEqual(report["state"], "not-preregistered")
         self.assertFalse(report["benefit_claim_allowed"])
 
+    def test_registration_after_the_window_opens_cannot_support_a_claim(self):
+        doc = _prereg()
+        doc["comparison"]["registered_at"] = "2026-11-02T12:00:00Z"
+        report = om.assess(doc)
+        self.assertFalse(report["preregistration_ready"])
+        self.assertFalse(report["benefit_claim_allowed"])
+
+    def test_preregistration_without_observations_still_respects_window_start(self):
+        doc = _prereg()
+        doc["cases"] = []
+        doc["comparison"]["registered_at"] = doc["observation_window"]["start"]
+        self.assertTrue(om.assess(doc)["preregistration_ready"])
+        doc["comparison"]["registered_at"] = "2026-11-02T00:00:01Z"
+        self.assertFalse(om.assess(doc)["preregistration_ready"])
+
     def test_unexpected_case_id_raises(self):
         doc = _prereg()
         doc["cases"][0]["case_id"] = "c9"

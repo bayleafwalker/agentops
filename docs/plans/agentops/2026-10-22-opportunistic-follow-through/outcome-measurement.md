@@ -78,9 +78,9 @@ Record the same frozen expected case IDs for both arms, and reference the
 baseline and candidate `ExperimentRecord` and revision under `comparison.arms`.
 Set `comparison.registered_at`, the named threshold owner, the claim rule, a
 positive useful-verified-rate threshold, and thresholds for maintenance,
-re-explanation, review, failed attempts, escaped defects and direct cost before
-recording observations. Each threshold carries its own owner reference and
-registration time. Duplicate `case_template` once per case per arm into `cases`;
+re-explanation, review, failed attempts, escaped defects and direct cost by the
+start of the observation window. Each threshold carries its own owner reference
+and registration time. Duplicate `case_template` once per case per arm into `cases`;
 preserve absent cases with no positive observation instead of dropping them.
 Record the arm revision and first observation time. Null means unknown, not zero.
 An empty observation array means no observations were supplied; it does not mean
