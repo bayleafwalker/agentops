@@ -423,8 +423,10 @@ def detach(waiter: list[str], thread: str, slug: str, target: str) -> int:
     log = STATE_DIR / f"{unit}.log"
     child = child_args(waiter, thread, unit)
     with open(log, "ab") as out:
+        # Match the user unit's working directory. The caller's worktree can be
+        # removed before the waiter invokes codex queue.
         proc = subprocess.Popen(child, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                                start_new_session=True)
+                                cwd=Path.home(), start_new_session=True)
     print(f"Waiting for CI on {target} in the background (pid {proc.pid}, log {log}).\n"
           "This thread gets a message when the runs finish. End your turn now.")
     return 0

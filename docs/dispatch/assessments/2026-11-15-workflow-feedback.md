@@ -147,3 +147,17 @@ runtime rollout is recorded separately above.
   project-environment rollout or measured productivity improvement is claimed.
 - Changes are local source changes until separately published. No paused delivery
   work, provider call, CI run or live service was started for this amendment.
+
+### 2026-12-15: CI wake after worktree cleanup
+
+The detached-process waiter for AgentOps PR #565 polled both workflows to
+completion. Its `codex queue` retries failed because its current directory was
+the worktree removed after merge. The user systemd manager started a waiter
+when the launch supplied `XDG_RUNTIME_DIR`. That waiter delivered the result of
+post-merge run `49485326973` to Codex.
+
+The fallback now starts from the user's home directory, the same working
+directory used by the user unit. The regression exercises fallback selection
+from a worktree and checks the child's working directory. On the next real
+fallback, verify that the wake is delivered after worktree removal. Polling
+completion alone is insufficient to establish delivery.

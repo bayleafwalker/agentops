@@ -3,6 +3,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -192,6 +193,23 @@ def test_detach_command_names_everything_and_carries_no_token():
     tail = cmd[cmd.index(str(Path(cw.__file__).resolve())) + 1:]
     assert tail == ["--repo", "forgejo:o/r", "--sha", "a" * 40, "--foreground",
                     "--wake-codex", "thread-1", "--unit-name", "unit-1"]
+
+
+def test_fallback_detaches_outside_the_callers_worktree(monkeypatch, tmp_path):
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    monkeypatch.chdir(worktree)
+    monkeypatch.setattr(cw, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(cw.shutil, "which", lambda _: None)
+    launches = []
+
+    def launch(_argv, **kwargs):
+        launches.append(kwargs.get("cwd"))
+        return SimpleNamespace(pid=1)
+
+    monkeypatch.setattr(cw.subprocess, "Popen", launch)
+    assert cw.detach(["--repo", "github:o/r", "--run", "5"], "t", "o/r", "run 5") == 0
+    assert launches == [Path.home()]
 
 
 def test_unit_names_are_valid():
