@@ -1,6 +1,6 @@
 # ADR EC-00: estate contract stack
 
-Date: 21 October 2026. Status: **Accepted: architecture selected by the operator.** Tracker: EC-00, vuoro#2734. Governing map: [estate contract rewrite](../plans/agentops/2026-10-18-estate-contract-rewrite.md).
+Date: 21 October 2026. Status: **Accepted: architecture selected by the operator.** Tracker: EC-00, vuoro#2734. Qualification evidence reconciled 15 December 2026. Governing map: [estate contract rewrite](../plans/agentops/2026-10-18-estate-contract-rewrite.md).
 
 The operator, who owns this repository set, selected option (b): TypeSpec to OpenAPI as the estate default. This ADR records that selection and its implementation rules. It does not reopen the selection.
 
@@ -14,7 +14,7 @@ Operation-catalog schemas are generated as JSON Schema 2020-12. Existing native 
 
 ## Basis of the decision
 
-**This is an architectural judgment. The EC-00 experiments did not find a winner on performance or maintenance.** The qualification record has correctness and security results for both arms. It has no representative operational comparison. The only latency figures are single-run ingress fixture numbers (n=20 per case), and the record itself says they are not a performance comparison. It has no CPU/RSS, load, generation-time or maintenance-effort comparison. No result in this ADR should be read as a measured speedup, a measured maintenance saving, or a measured advantage for either stack.
+**This is an architectural judgment. The evidence at selection covered correctness and security for both arms, with single-run ingress timings (n=20 per case).** The later bounded unary experiment added resource and latency measurements. A representative operational comparison and maintenance measurements remain outstanding.
 
 The judgment rests on fit with the estate's existing shape:
 
@@ -66,7 +66,7 @@ Retained native protocols are not a precedent. A new protobuf/gRPC boundary need
 
 ## Mandatory-case comparison
 
-The comparison below draws on the [EC-00 qualification record](https://github.com/bayleafwalker/vuoro/blob/1eae8ace228af39bd224565bac5be0a1fb7c4f25/docs/experiments/ec00-qualification/README.md). Both arms ran against the same SQLite owner oracle on loopback, in disposable experiment code, with fixture identities. "Open" means the record does not establish the case for that arm.
+This comparison records the evidence available at selection. Both arms ran against the same SQLite owner oracle on loopback, in disposable experiment code, with fixture identities. "Open" refers to the [selection-time qualification record](https://github.com/bayleafwalker/vuoro/blob/1eae8ace228af39bd224565bac5be0a1fb7c4f25/docs/experiments/ec00-qualification/README.md).
 
 | Mandatory case | (a) protobuf / gRPC / Connect | (b) TypeSpec / OpenAPI / HTTP |
 |---|---|---|
@@ -87,11 +87,11 @@ The comparison below draws on the [EC-00 qualification record](https://github.co
 | Offline package restore | Pass on prepared Nix runtimes. Cold OS/Nix bootstrap was not qualified. | Same as (a) |
 | Deterministic generation | Pass: generator falsifiers reject drift; Connect output is normalized deterministically | Pass: v1 OpenAPI must stay byte-identical; falsifiers reject altered v2 output |
 
-Both arms reached comparable correctness on the cases that were exercised. The cases marked open are still owed; see condition 1 below. They are not claims of parity.
+Both arms reached comparable correctness on the cases exercised at selection. See the [outstanding acceptance conditions](#outstanding-acceptance-conditions) for later evidence and its scope.
 
 ## Toolchain matrix
 
-The versions below come from the qualification record and the candidate locks (`package.json`, `pyproject.toml`, `uv.lock`, `toolchain/flake.lock`). Where the record does not establish a pin for estate use, the row says **to pin**. No version here is inferred.
+The selection-time versions below come from the qualification record and the candidate locks (`package.json`, `pyproject.toml`, `uv.lock`, `toolchain/flake.lock`). The [outstanding acceptance conditions](#outstanding-acceptance-conditions) record subsequent production-source pins and remaining gaps.
 
 ### Selected chain (b)
 
@@ -122,38 +122,71 @@ The versions below come from the qualification record and the candidate locks (`
 
 ## Outstanding acceptance conditions
 
-EC-00 (vuoro#2734) closes only when all of the following hold:
+As of 15 December 2026, vuoro#2734 remains active. Evidence below comes from current owner records and the exact Vuoro main revision `2c255035caf3eb74e269ead2b4e0d2eb7c079172`.
 
-1. **ER-002: mandatory cases.** Qualify the cases still open for the selected chain:
-   - unknown enums and fields;
-   - slow-subscriber and backpressure behaviour on the durable cursor contract, plus SSE if it is adopted;
-   - unsupported native wake;
-   - TypeScript, Go and Rust behaviour for cancellation, deadlines and cursor replay.
-2. **ER-002: selected versions.** Replace every **to pin** row in the selected-chain matrix with an exact version and provenance. That includes choosing the OpenAPI target version against the client matrix.
-3. **ER-002: no independently edited generated schemas.** Show the build-time check that catalog schemas, boundary models and MCP schemas are generated from TypeSpec, and that drift fails. So far this has only been demonstrated by the experiment's generator falsifiers.
-4. **ER-010: ingress.** Representative HTTP/JSON commands, queries and cursor reads (plus SSE, if adopted) must traverse every actual supported ingress pattern. The 20 October internal-Gateway run covered LAN clients only. Two gaps remain from that run:
-   - clients outside the internal range, and remote revocation after commit, were not exercised;
-   - the underscore header-name defence still needs a disposition.
+1. **ER-002 mandatory cases.** The isolated v3 fixture exercises sealed command inputs, additive
+   response metadata and unknown lifecycle rejection in the four-language response matrix.
+   Current CI reruns TypeScript, Go and Rust cancellation, deadlines and cursor replay, the Rust
+   SDK pre-dispatch case and the bounded slow-reader check with real unread loopback
+   connections. Those results cover the fixture. The deployed cursor path and native receiver
+   still need qualification, including SSE if adopted. Sprintctl PR #237 proves
+   `recipient-unsupported` and exact `continuation-ready` on the owner boundary. Real native
+   wake fallback remains to be demonstrated through EC-09.
+   [Unknown-value qualification](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/docs/experiments/ec00-qualification/README.md#versioned-v3-unknown-value-qualification-23-october-2026) ·
+   [Native fixture CI](https://github.com/bayleafwalker/vuoro/actions/runs/49498857870/job/152383856243) ·
+   [Sprintctl recipient gate](https://github.com/bayleafwalker/sprintctl/pull/237)
 
-   gRPC and Connect ingress need qualification only where a retained or excepted boundary uses them.
-5. **ER-043: operational comparison.** Report results from the predeclared EC-01 workloads, with sample size, warm-up and variance:
-   - p50/p95 latency;
-   - CPU/RSS;
-   - payload bytes;
-   - reconnect and load behaviour;
-   - generation and build time;
-   - maintenance effort and manual adapter code.
+2. **ER-002 selected versions.** The Vuoro production toolchain explicitly targets OpenAPI 3.0.0
+   and pins the JSON Schema emitter to 1.17.0. The generation and service locks both carry
+   `jsonschema` 4.26.0. The service lock carries FastAPI 0.139.2 and Uvicorn 0.51.0. The MCP
+   definition projection is part of the repository generator at the linked revision. The first
+   owner integration still needs to show which generated boundaries replace its existing models.
+   Go and Rust qualification remains at the experiment scope. SSE versions require qualification
+   if SSE is adopted.
+   [Emitter options](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/tools/contracts/tspconfig.template.yaml) ·
+   [Generator package lock](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/tools/contracts/package-lock.json) ·
+   [Generation Python lock](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/tools/contracts/uv.lock) ·
+   [Service lock](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/uv.lock) ·
+   [Projection source](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/scripts/contracts/generate.py)
 
-   Report no speedup without measurement. The existing ingress latency figures are single-run fixture numbers and do not satisfy this condition.
-6. **ER-047: supply.** Record licence, support and provenance for every pinned component. Rehearse an upgrade and a rollback of the generation chain, and confirm that no paid registry or hosted code generator is required. The qualification already used no hosted generator.
-7. **ER-048: economics.** Take a before-and-after measurement of:
-   - workflow success;
-   - repeated prompts;
-   - stale requests;
-   - cost per accepted cohort;
-   - interface maintenance.
+3. **ER-002 generation and drift.** Current CI enforces an exact compiler and SDK gate, byte
+   drift rejection, the definition-only MCP projection and offline installation of two generated
+   SDK wheels. The MCP positive case generates definitions for explicit probe operations.
+   Closure still needs the first owner path's public catalog, request and result boundaries, and
+   enabled MCP tools to point to one authored contract, with CI rejecting drift there.
+   [Bundle format](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/tools/contracts/FORMAT.md) ·
+   [Production toolchain CI](https://github.com/bayleafwalker/vuoro/actions/runs/49498857870/job/152383856384)
 
-   If the evidence is inconclusive, it is recorded as inconclusive.
+4. **ER-010 ingress.** Representative HTTP/JSON commands, queries and cursor reads must traverse
+   each supported ingress pattern, including SSE if adopted. The October internal Gateway
+   fixture covered LAN clients. Remote clients and revocation after commit over actual ingress
+   still need evidence. The owner still needs to record a disposition for underscore header
+   names forwarded by that Gateway. Retained or excepted gRPC and Connect boundaries need
+   qualification where used.
+   [Gateway qualification](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/docs/experiments/ec00-qualification/README.md#review-follow-ups-and-ingress-fixture-preparation-20-october-2026)
+
+5. **ER-043 operational comparison.** The predeclared loopback comparison ran nine
+   generated-Python repetitions across three arms against the same owner semantics. It measured
+   p50 and p95 latency, variance, CPU/RSS, body bytes, four-way load and cursor replay after
+   restart. A representative EC-01 workload with sample size, warm-up and variance, generation
+   and build timings, and maintenance effort and manual adapter code still needs measurement.
+   [Bounded unary measurements](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/docs/experiments/ec00-qualification/operational-unary-2026-12-06.md)
+
+6. **ER-047 supply.** Owner evidence includes a cold local restore and 335 offline checks
+   (vuoro#2734 event 7104), a local source rollback, and a real Python generator version
+   transition and rollback. The 0.30.0 candidate remains refused because the canonical wheel
+   omits the transport dependency. The isolated metadata repair passed a native loopback call.
+   Complete the canonical upgrade and rollback across supported consumers, and verify
+   provenance, licences, support and offline sourcing for every retained component. Confirm the
+   full chain can run without a paid registry or a hosted generator.
+   [Locked supply inventory](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/tools/contracts/SUPPLY.md) ·
+   [Source rollback](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/docs/experiments/ec00-qualification/local-chain-rollback-2026-12-06.md) ·
+   [Dependency rollback](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/docs/experiments/ec00-qualification/python-dependency-rollback-2026-12-06.md) ·
+   [Isolated consumer repair](https://github.com/bayleafwalker/vuoro/blob/2c255035caf3eb74e269ead2b4e0d2eb7c079172/docs/experiments/ec00-qualification/python-dependency-consumer-2026-12-15.md)
+
+7. **ER-048 economics.** Measure workflow success, repeated prompts, stale requests, cost per
+   accepted cohort and interface maintenance before and after the migration. Record inconclusive
+   evidence as such.
 
 ## Consequences and revision
 
