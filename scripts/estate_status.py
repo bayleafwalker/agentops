@@ -1493,8 +1493,8 @@ def _gate(checks: list[tuple[str, Callable[[], tuple[bool | None, str]]]],
         if not passed:
             return known({"gate": name, "detail": detail + (tail if here else ""), **(extra if here else {})},
                          "derived", evidence, None)
-    return known({"gate": "none", "detail": "desired == running and usable; no hold present or "
-                  "unknown; nothing blocks" + tail, **extra}, "derived", evidence, None)
+    return known({"gate": "none", "detail": "all gate checks passed" + tail, **extra},
+                 "derived", evidence, None)
 
 
 def _need(*facts: dict[str, Any] | None) -> str | None:
@@ -3154,10 +3154,21 @@ def render_brief(report: dict[str, Any], *, warning: str | None = None,
     order = {"blocked": 0, "unknown": 1, "clear": 2}
     rows = sorted(roll["environments"], key=lambda r: order[r["state"]])  # stable within a state
     width = max((len(_plain(row["id"])) for row in rows), default=0)
+    usable_by_env = {env["id"]: env.get("usable", {}) for env in report["environments"]}
+    cloud_access_unverified = False
     for row in rows[:BRIEF_ENVIRONMENTS]:
         gate = row["gate"] or ("unknown" if row["state"] == "unknown" else "none")
+        access = ""
+        if row["id"] == "vuoro-cloud" and row["state"] == "clear":
+            usable = usable_by_env[row["id"]]
+            for name in ("handshake", "catalog"):
+                fact = usable.get(name)
+                if not isinstance(fact, dict) or not is_known(fact):
+                    access = "; workspace access unverified"
+                    cloud_access_unverified = True
+                    break
         lines.append(f"  {STATE_MARK[row['state']]} {_plain(row['id']):<{width}}  {row['state']:<8} "
-                     f"gate {_plain(gate)}; recovery {_plain(row['recovery_class'] or 'unknown')}")
+                     f"gate {_plain(gate)}; recovery {_plain(row['recovery_class'] or 'unknown')}{access}")
     if len(rows) > BRIEF_ENVIRONMENTS:
         lines.append(f"  … {len(rows) - BRIEF_ENVIRONMENTS} more (agentops estate status --all)")
     open_rows = [r for r in rows if r["state"] != "clear"]
@@ -3167,8 +3178,12 @@ def render_brief(report: dict[str, Any], *, warning: str | None = None,
             lines.append(f"  {_plain(row['id'])}: {_cell(row['detail'], 80)}")
         if len(open_rows) > BRIEF_REASONS:
             lines.append(f"  … {len(open_rows) - BRIEF_REASONS} more")
-    lines += ["", f"next: {_plain(open_rows[0]['next'][0])}" if open_rows else "next: nothing to fix",
-              "full report: agentops estate status --all"]
+    next_step = "nothing to fix"
+    if open_rows:
+        next_step = _plain(open_rows[0]["next"][0])
+    elif cloud_access_unverified:
+        next_step = "agentops estate status --env vuoro-cloud --all"
+    lines += ["", f"next: {next_step}", "full report: agentops estate status --all"]
     return "\n".join(lines) + "\n"
 
 
