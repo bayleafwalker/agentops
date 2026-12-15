@@ -344,8 +344,11 @@ def assess(document: Any) -> dict[str, Any]:
         observed = _timestamp(case.get("observed_at"), f"cases[{index}].observed_at")
         if observed is not None and (earliest_observation is None or observed < earliest_observation):
             earliest_observation = observed
-    chronologically_preregistered = registered_at is not None and (
-        earliest_observation is None or registered_at <= earliest_observation
+    chronologically_preregistered = (
+        registered_at is not None
+        and window_start is not None
+        and registered_at <= window_start
+        and (earliest_observation is None or registered_at <= earliest_observation)
     )
 
     requirements_ref = _ref(document.get("requirements_ref"), "requirements_ref")
