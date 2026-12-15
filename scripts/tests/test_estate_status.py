@@ -1761,6 +1761,21 @@ class CliTests(unittest.TestCase):
         self.assertIn("## vuoro-shared (cluster)", rendered)
         self.assertIn("rendered from a saved report", rendered)
 
+    def test_clear_cloud_brief_reports_unverified_workspace_access(self):
+        env = cloud_full_env()
+        env["usable"].update(handshake=u("HTTP 401"), catalog=u("HTTP 401"))
+        env["gate"] = estate.derive_vuoro_cloud_gate(env)
+        report = {"environments": [env], "generated_at": T}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "estate.json"
+            path.write_text(json.dumps(report))
+            done = self.run_cli("estate", "status", "--from", str(path), "--exit-code")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("gate none", done.stdout)
+        self.assertIn("workspace access unverified", done.stdout)
+        self.assertIn("next: agentops estate status --env vuoro-cloud --all", done.stdout)
+        self.assertNotIn("running and usable", env["gate"]["next_blocking_gate"]["value"]["detail"])
+
     def test_from_json_carries_its_age(self):
         saved = self.run_cli("estate", "status", "--replay", str(FIXTURES), "--json", "--env", "devbox").stdout
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:

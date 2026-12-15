@@ -91,6 +91,12 @@ The report never decrypts secrets. `desired.compatibility_mirror_agrees` compare
 
 A mismatch from the new common manifest source is a concrete configuration drift and blocks the tenant-runtime-pin gate; matching that source is not sufficient to pass it. The actual running controller pin and applied per-tenant runtime images require independent qualified evidence (for example the exact signed service/controller startup load and the relevant Pods' actual imageIDs). The report does not infer them from a matching control/admin configuration, deployment spec, stale Secret copy, or digest label. No existing stable owner endpoint provides a current controller-load observation; no credential or new cluster probe is added by this reporter.
 
+The Cloud deployment gate uses the fleet rollout and controller observations.
+Authenticated workspace handshake and catalog are tracked separately under
+`usable`. If either observation is unknown, the short summary labels a clear
+Cloud deployment gate with `workspace access unverified`. The full report
+carries the observation and reason for each probe.
+
 How it derives its answers:
 - **Gate.** The next blocking gate is `none` only when every check passes and every hold is known and absent. Holds are suspended Kustomizations, CronJobs suspended without a Git declaration, Deployments scaled below their declared replicas, tenants in maintenance (except reviewed [workspaces held by design](#vuoro-cloud-workspaces-held-by-design)), and host holds. A local ref behind its remote, or a moved tag, makes desired state `unknown`, not a pass.
 - **Recovery class.** It is derived only when every input it depends on is known. For vuoro-shared, the migration Job's state is decisive:
