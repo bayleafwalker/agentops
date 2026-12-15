@@ -850,5 +850,12 @@
     "successor": null,
     "last_verified": "2026-12-06",
     "justification": "Operator direction 2026-12-06; implementation on feat/artifact-lifecycle, gitops-nixos switch pending."
+  },
+  "docs/plans/agentops/2026-12-15-authority-uuid-issuance-proposal.md": {
+    "status": "proposed",
+    "owner": "agentops (default-assigned 2026-12-15)",
+    "work_ref": "vuoro#2312",
+    "successor": null,
+    "last_verified": "2026-12-15"
   }
 }

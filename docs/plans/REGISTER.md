@@ -12,7 +12,7 @@ document did not name. Read this before treating any plan as direction;
 `python3 scripts/plan_register.py --check` fails when a plan file is
 missing from it.
 
-Counts: proposed 22, accepted 29, active 21, superseded 9, rejected 1, archived 16, reference 17.
+Counts: proposed 23, accepted 29, active 21, superseded 9, rejected 1, archived 16, reference 17.
 
 | Plan | Status | Declared | Owner | Work ref | Successor | Last verified | Justification |
 |---|---|---|---|---|---|---|---|
@@ -69,6 +69,7 @@ Counts: proposed 22, accepted 29, active 21, superseded 9, rejected 1, archived 
 | [docs/plans/agentops/2026-10-30-capture-integrity-and-export.md](agentops/2026-10-30-capture-integrity-and-export.md) | accepted | operator-requested-implementation-plan | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/2026-11-05-execution-placement-qualification.md](agentops/2026-11-05-execution-placement-qualification.md) | reference | source-reviewed design aid, 5 November 2026. This records documented | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/2026-11-06-outcome-settlement-qualification.md](agentops/2026-11-06-outcome-settlement-qualification.md) | accepted | operator-requested-implementation-plan | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
+| [docs/plans/agentops/2026-12-15-authority-uuid-issuance-proposal.md](agentops/2026-12-15-authority-uuid-issuance-proposal.md) | proposed | proposed; it does not mint, adopt, or grant any authority UUID. | agentops (default-assigned 2026-12-15) | vuoro#2312 | - | 2026-12-15 | - |
 | [docs/plans/agentops/README.md](agentops/README.md) | reference | - | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | index of the agent-ops plans directory |
 | [docs/plans/agentops/agent-cockpit-deployment-handoff.md](agentops/agent-cockpit-deployment-handoff.md) | archived | reviewed | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | cockpit plan; the cockpit retired 2026-09-16 (ecosystem.md) |
 | [docs/plans/agentops/agent-cockpit-workstream-e-plan.md](agentops/agent-cockpit-workstream-e-plan.md) | archived | - | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | cockpit plan; the cockpit retired 2026-09-16 (ecosystem.md) |
