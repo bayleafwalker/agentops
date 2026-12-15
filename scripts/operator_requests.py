@@ -458,6 +458,8 @@ class LocalRequestOutbox:
 
 def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict[str, Any]:
     """Read one owner continuation aggregate; never compose partial owner reads."""
+    if not isinstance(request_id, str) or not re.fullmatch(r"req_[0-9A-HJKMNP-TV-Z]{26}", request_id):
+        raise RequestClientError("invalid-arguments", "continuation requires a valid request_id")
     value = owner.invoke("continuation", repo_id, {"request_id": request_id})
 
     def invalid() -> None:
@@ -469,8 +471,6 @@ def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict
     revision = value["request_revision"]
     if (value["schema"] != "operator-request-continuation-ready/v1"
             or value["request_id"] != request_id
-            or not isinstance(request_id, str)
-            or not re.fullmatch(r"req_[0-9A-HJKMNP-TV-Z]{26}", request_id)
             or type(revision) is not int or not 1 <= revision <= (1 << 31) - 1
             or value["owner"] != {"repo_id": repo_id, "read_operation": OPERATIONS["continuation"]}):
         invalid()
@@ -503,6 +503,14 @@ def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict
             invalid()
         seen.add((item, session))
     return value
+
+
+def _invoke_request(owner: Any, suffix: str, repo_id: str, arguments: Any) -> Any:
+    if suffix != "continuation":
+        return owner.invoke(suffix, repo_id, arguments)
+    if not isinstance(arguments, dict) or set(arguments) != {"request_id"}:
+        raise RequestClientError("invalid-arguments", "continuation requires exactly request_id")
+    return continuation_ready_packet(owner, repo_id, arguments["request_id"])
 
 
 def _check_content(value: Any, path: str = "arguments") -> None:
@@ -678,7 +686,7 @@ class MCPServer:
             # adapter supplies an owner implementation other than the CLI's
             # VuoroRequestOwner.
             _check_content(arguments["arguments"])
-            result = self._get_owner().invoke(suffix, arguments["repo_id"], arguments["arguments"])
+            result = _invoke_request(self._get_owner(), suffix, arguments["repo_id"], arguments["arguments"])
         except RequestClientError as exc:
             return _tool_error(exc.code, exc.message)
         encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
@@ -893,7 +901,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         result = VuoroRequestOwner(_profile_path(args.profile))
         try:
-            value = result.invoke(args.operation, args.repo, _arguments(args.arguments))
+            value = _invoke_request(result, args.operation, args.repo, _arguments(args.arguments))
         finally:
             result.close()
         print(json.dumps(value, indent=2, ensure_ascii=False))

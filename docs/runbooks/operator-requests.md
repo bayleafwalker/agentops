@@ -89,7 +89,11 @@ agentops operator-requests continuation-ready --repo sprintctl \
   --request-id req_01JZZZZZZZZZZZZZZZZZZZZZZZ --profile /secure/path/vuoro-profile.json
 ```
 
-The command calls the advertised `work.request.continuation-v1` owner read.
+The CLI commands `continuation-ready` and `invoke continuation` and the MCP
+tool `operator_request_continuation` call the advertised
+`work.request.continuation-v1` owner read. Each checks that the returned
+request and repository match the call and that each reported ready link has a
+matching work revision.
 The request, resolution event and active work links share one owner snapshot.
 An older owner without this capability is explicitly unsupported; the command
 does not fall back to composing separate reads. It emits a fallback only for a
