@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "vuoro-client @ https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.8/vuoro_client-0.1.8-py3-none-any.whl#sha256=41237d59d2503498f5b994048bc3b466186cff8c2cfde2b49bbbea0198409405",
+#   "vuoro-client @ https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.9/vuoro_client-0.1.9-py3-none-any.whl#sha256=ac8e354766e2d937c48f8ccf1b63d47e03133025b608e1c91bc830224919d165",
 # ]
 # ///
 """Publish and manage durable operator requests through the Vuoro owner.

@@ -108,6 +108,28 @@ the owner's `work:evidence` scope. A lost reply requires the same key and
 arguments. On conflict, reread the request and its attention before deciding
 again. Neither operation enters the publication outbox or resolves a request.
 
+## Checking an upgrade or rollback
+
+Sprintctl 0.32.0 adds the following operations on Work35. Check the catalog of
+the selected service after reconnecting. An installed SDK or a compatible
+database schema alone cannot establish that an operation is available.
+
+| Task | Required owner operations | If unavailable |
+| --- | --- | --- |
+| Review attention | `attention-v1` | Keep requests visible and treat deferral as unknown. |
+| Defer or clear | `defer-v1` or `defer-clear-v1` respectively | Leave the request unchanged. |
+| Coordinate a step | `steps-v1` and `progress-v2` | Pause before acting. Reconcile any earlier attempt with the target owner. |
+
+All operation names in the table have the prefix `work.request.` Before an
+upgrade, record the request and material revisions, active links, step states
+and outstanding retry keys in the approved private record. Restart the local
+MCP connection after the change. Reread the same IDs and investigate missing
+links, regressed revisions or changed step ownership before resuming.
+On rollback, keep clients that enforce exclusive starts. Older servers may
+still accept unprotected writes from older clients. Pause those writers
+until the owner can enforce coordination again. Preserve uncertain results
+and never replay the external action to reconstruct a missing record.
+
 ## Runtime qualification limits
 
 This adapter is a local stdio interface only. Claude Code and Codex local
@@ -115,7 +137,7 @@ installations must each be configured and exercised separately. Codex Cloud,
 Claude hosted sessions, wake/resume behavior, and any mode without a local stdio
 MCP client are not qualified by this source change. Session closure never
 resolves a request. A performed report remains pending verification. The
-current owner candidate exposes human attestation as its completion-basis
+owner exposes human attestation as its completion-basis
 path; `work:approve` is required for attestation or decline, and that scope
 does not authorize a protected effect.
 

@@ -3,7 +3,7 @@ revision = 5
 requires-python = ">=3.12"
 
 [manifest]
-requirements = [{ name = "vuoro-client", url = "https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.8/vuoro_client-0.1.8-py3-none-any.whl" }]
+requirements = [{ name = "vuoro-client", url = "https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.9/vuoro_client-0.1.9-py3-none-any.whl" }]
 
 [[package]]
 name = "annotated-types"
@@ -384,15 +384,15 @@ wheels = [
 
 [[package]]
 name = "vuoro-client"
-version = "0.1.8"
-source = { url = "https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.8/vuoro_client-0.1.8-py3-none-any.whl" }
+version = "0.1.9"
+source = { url = "https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.9/vuoro_client-0.1.9-py3-none-any.whl" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "pydantic" },
 ]
 wheels = [
-    { url = "https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.8/vuoro_client-0.1.8-py3-none-any.whl", hash = "sha256:41237d59d2503498f5b994048bc3b466186cff8c2cfde2b49bbbea0198409405" },
+    { url = "https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.9/vuoro_client-0.1.9-py3-none-any.whl", hash = "sha256:ac8e354766e2d937c48f8ccf1b63d47e03133025b608e1c91bc830224919d165" },
 ]
 
 [package.metadata]
