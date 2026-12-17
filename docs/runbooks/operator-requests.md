@@ -68,6 +68,23 @@ is allowed. The owner continues to bind the authenticated caller and authority.
 CLI JSON input and MCP lines are bounded and reject duplicate keys, non-finite
 numbers, invalid Unicode, and over-deep structures before opening the owner.
 
+## Deferring review
+
+Use `invoke attention` or `operator_request_attention` with the request ID.
+Join the result to the displayed request only when its ID and revision match.
+Keep the request visible when attention is unavailable. A review indication
+does not authorize an effect.
+
+On explicit operator direction, `invoke defer` and `invoke defer-clear`
+(`operator_request_defer` and `operator_request_defer_clear` in MCP) take
+`request_id`, `expected_revision` and a new `idempotency_key`. Defer also takes
+a `trigger`. Use `{"kind":"until","until":"2027-01-01T10:00:00Z"}` with a
+future UTC deadline or `{"kind":"change","source":"build","observed_revision":"a"}`
+with the exact source and revision on the blocker. These optional writes need
+the owner's `work:evidence` scope. A lost reply requires the same key and
+arguments. On conflict, reread the request and its attention before deciding
+again. Neither operation enters the publication outbox or resolves a request.
+
 ## Runtime qualification limits
 
 This adapter is a local stdio interface only. Claude Code and Codex local
@@ -137,6 +154,11 @@ agentops operator-requests outbox deliver --profile /secure/path/vuoro-profile.j
 agentops operator-requests outbox reconcile --profile /secure/path/vuoro-profile.json
 agentops operator-requests outbox prune-acknowledged
 ```
+
+Each publication requires 1–128 distinct work-item and session pairs.
+Optional runtime IDs describe those links. Invalid links prevent staging.
+An older malformed row remains visible and cannot be sent or acknowledged by
+snapshot matching. Other rows can still progress.
 
 Delivery is manual and sends the exact staged request ID, arguments, and
 idempotency key back to the owner. The owner decides whether it is new,

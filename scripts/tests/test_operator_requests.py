@@ -181,6 +181,39 @@ class RequestContentBoundaryTests(unittest.TestCase):
         self.assertEqual(reply["structuredContent"]["code"], "request-stale")
 
 
+class RequestAttentionTests(unittest.TestCase):
+    def test_optional_attention_operations_require_advertised_capabilities(self):
+        owner = requests.VuoroRequestOwner(Path("/unused/profile"))
+        owner._loop = asyncio.new_event_loop()
+        calls = []
+
+        class Client:
+            async def invoke(self, operation, payload, *, repo_id):
+                calls.append((operation, payload, repo_id))
+                return {"request_id": payload["request_id"]}
+
+        owner._client = Client()
+        self.addCleanup(owner.close)
+        server = requests.MCPServer(lambda: owner)
+        read = {"request_id": "req_01JZZZZZZZZZZZZZZZZZZZZZZZ"}
+        clear = dict(read, expected_revision=2, idempotency_key="clear-002")
+        defer = dict(read, expected_revision=1, idempotency_key="defer-001",
+                     trigger={"kind": "change", "source": "build", "observed_revision": "a"})
+        for suffix, payload in (("attention", read), ("defer", defer), ("defer-clear", clear)):
+            operation = f"work.request.{suffix}-v1"
+            args = {"repo_id": "example", "arguments": payload}
+            before = len(calls)
+            reply = server.call_tool(suffix, args)
+            self.assertEqual(reply["structuredContent"]["code"], "owner-capability-unavailable")
+            self.assertEqual(len(calls), before)
+            owner._operations = {operation}
+            self.assertFalse(server.call_tool(suffix, args)["isError"])
+            self.assertEqual(calls[before:], [(operation, payload, "example")])
+            tool = requests._tool(suffix)
+            self.assertEqual(tool["annotations"]["readOnlyHint"], suffix == "attention")
+            self.assertEqual(tool["annotations"]["destructiveHint"], suffix != "attention")
+
+
 class ContinuationReceiptTests(unittest.TestCase):
     def test_explicit_receipt_forwards_exact_owner_arguments_and_capability_gate(self):
         args = {
@@ -394,6 +427,51 @@ class LocalRequestOutboxTests(unittest.TestCase):
         result = self.store.reconcile(lambda suffix, repo, args: (calls.append(suffix), self.snapshot())[1])
         self.assertEqual(result[0]["state"], "acknowledged")
         self.assertEqual(calls, ["publish", "get"])
+
+    def test_stage_refuses_invalid_or_ambiguous_work_links(self):
+        link = self.arguments["dependants"][0]
+        bad = [None, {}, "", [], [False], [link] * 129, [link, dict(link, runtime_id="other")],
+               [dict(link, work_item_id=True)], [dict(link, runtime_id=None)],
+               [dict(link, session_id="s" * 257)], [dict(link, runtime_id="a\0b")],
+               [dict(link, session_id="\ud800")], [dict(link, unknown=True)]]
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(requests.RequestClientError) as caught:
+                self.store.stage_publish(self.repo, dict(self.arguments, dependants=value))
+            self.assertEqual(caught.exception.code, "invalid-arguments")
+        self.assertFalse(self.directory.exists())
+
+    def test_legacy_invalid_links_cannot_publish_acknowledge_or_block_later_rows(self):
+        self.store.stage_publish(self.repo, self.arguments)
+        path = self.directory / "outbox.json"
+        doc = json.loads(path.read_text())
+        good = doc["entries"][0]
+        invalid = [{}, "", None, False, 42, [], [{"work_item_id": 42, "session_id": "\ud800"}]]
+        for index, value in enumerate(invalid):
+            key = f"publish-bad-{index}"
+            args = dict(self.arguments, request_id=f"req_bad_{index}", idempotency_key=key,
+                        dependants=value)
+            doc["entries"].insert(index, dict(good, request_id=args["request_id"],
+                                               idempotency_key=key, arguments=args))
+        path.write_text(json.dumps(doc))
+        publish = Mock(side_effect=requests.RequestClientError("owner-transport-failed"))
+        reports = self.store.deliver(publish)
+        publish.assert_called_once_with("publish", self.repo, self.arguments)
+        self.assertEqual([r.get("error") for r in reports[:-1]], ["outbox-entry-invalid"] * len(invalid))
+
+        # Earlier clients could already have attempted these publications.
+        for row in doc["entries"]:
+            row.update(state="uncertain", last_error="owner-transport-failed")
+        path.write_text(json.dumps(doc))
+
+        def read(suffix, repo, arguments):
+            if arguments["request_id"] == self.arguments["request_id"]:
+                return self.snapshot()
+            return self.snapshot(request_id=arguments["request_id"], dependants=[])
+
+        reports = self.store.reconcile(read)
+        self.assertEqual([r["state"] for r in reports], ["uncertain"] * len(invalid) + ["acknowledged"])
+        self.assertEqual(self.store.prune_acknowledged(), 1)
+        self.assertEqual(len(self.store.list_entries()), len(invalid))
 
     def test_confirmed_absence_returns_to_retryable_pending(self):
         self._make_uncertain()

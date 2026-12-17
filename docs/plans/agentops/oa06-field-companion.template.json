@@ -1,0 +1,155 @@
+{
+  "artifact_kind": "outcome-measurement-companion",
+  "status": "proposed-template-not-admitted",
+  "population_ref": null,
+  "requirements_ref": null,
+  "evaluation_policy_ref": null,
+  "population_registered_at": null,
+  "observation_window": {
+    "start": null,
+    "end": null
+  },
+  "expected_case_ids": [
+    "codex-auth",
+    "codex-procedure",
+    "codex-authorization",
+    "claude-auth",
+    "claude-procedure",
+    "claude-authorization"
+  ],
+  "comparison": {
+    "cohort_id": null,
+    "registered_at": null,
+    "use_required": null,
+    "threshold_owner_ref": null,
+    "claim_rule_ref": null,
+    "arms": {
+      "baseline": {
+        "experiment_record_ref": null,
+        "revision_ref": null
+      },
+      "candidate": {
+        "experiment_record_ref": null,
+        "revision_ref": null
+      }
+    },
+    "thresholds": [],
+    "threshold_template": {
+      "metric": null,
+      "direction": null,
+      "amount": null,
+      "owner_ref": null,
+      "registered_at": null
+    }
+  },
+  "cases": [],
+  "oa06_field": {
+    "field_case_template": {
+      "overnight_start": {"outcome": null, "evidence_ref": null},
+      "operator_action_evidence_ref": null,
+      "independent_oracle_result_ref": null,
+      "affected_work": [
+        {"work_ref": null, "request_ref": null, "disposition": null, "disposition_evidence_ref": null}
+      ],
+      "negative_checks": {
+        "dead_requester": {"result": null, "oracle_ref": null, "evidence_ref": null},
+        "shared_request_withdrawal": {"result": null, "oracle_ref": null, "evidence_ref": null},
+        "stale_target": {"result": null, "oracle_ref": null, "evidence_ref": null},
+        "partial_failure": {"result": null, "oracle_ref": null, "evidence_ref": null},
+        "unavailable_source": {"result": null, "oracle_ref": null, "evidence_ref": null},
+        "missed_or_duplicate_delivery": {"result": null, "oracle_ref": null, "evidence_ref": null},
+        "other_session_completed": {"result": null, "oracle_ref": null, "evidence_ref": null}
+      }
+    },
+    "cohort_admission_ref": null,
+    "case_oracle_set_ref": null,
+    "runtime_qualification_ref": null,
+    "arms": {
+      "baseline": {
+        "attention_log_ref": null,
+        "overnight_absence_evidence_ref": null,
+        "case_set_ref": null,
+        "population_denominator": null,
+        "attention": {
+          "operator_minutes": {"value": null, "evidence_ref": null},
+          "human_wait_minutes": {"value": null, "evidence_ref": null},
+          "post_resolution_delay_minutes": {"value": null, "evidence_ref": null},
+          "stale_requests": {"count": null, "evidence_ref": null},
+          "unnecessary_requests": {"count": null, "evidence_ref": null},
+          "repeated_prompts": {"count": null, "evidence_ref": null}
+        },
+        "cases": {}
+      },
+      "candidate": {
+        "attention_log_ref": null,
+        "overnight_absence_evidence_ref": null,
+        "case_set_ref": null,
+        "population_denominator": null,
+        "attention": {
+          "operator_minutes": {"value": null, "evidence_ref": null},
+          "human_wait_minutes": {"value": null, "evidence_ref": null},
+          "post_resolution_delay_minutes": {"value": null, "evidence_ref": null},
+          "stale_requests": {"count": null, "evidence_ref": null},
+          "unnecessary_requests": {"count": null, "evidence_ref": null},
+          "repeated_prompts": {"count": null, "evidence_ref": null}
+        },
+        "cases": {}
+      }
+    }
+  },
+  "case_template": {
+    "case_id": null,
+    "arm_id": null,
+    "observed_at": null,
+    "artifact_revision_ref": null,
+    "run_ids": [],
+    "internal_acceptance": {
+      "disposition": "unknown",
+      "owner_decision_ref": null,
+      "observed_at": null
+    },
+    "independent_requirements": {
+      "status": "unknown",
+      "criterion_refs": [],
+      "oracle_refs": [],
+      "oracle_origin": null,
+      "independence_basis": null,
+      "evaluator_ref": null,
+      "evaluated_revision_ref": null,
+      "evidence_refs": [],
+      "unknown_required_checks": []
+    },
+    "actual_use": {
+      "status": "unknown",
+      "consumer_ref": null,
+      "window_start": null,
+      "window_end": null,
+      "evidence_refs": []
+    },
+    "escaped_defects": {
+      "observed_count": null,
+      "detection_method_ref": null,
+      "window_start": null,
+      "window_end": null,
+      "coverage_description": null,
+      "evidence_refs": []
+    },
+    "burden": {
+      "maintenance_minutes": {"value": null, "source_refs": []},
+      "reexplanation_minutes": {"value": null, "source_refs": []},
+      "review_minutes": {"value": null, "source_refs": []},
+      "failed_attempts": {"value": null, "source_refs": []},
+      "operator_interventions": {"value": null, "source_refs": []},
+      "operator_minutes": {"value": null, "source_refs": []},
+      "rework_minutes": {"value": null, "source_refs": []},
+      "direct_cost": {"amount": null, "currency": null, "source_refs": []}
+    },
+    "measurement_evidence_refs": [],
+    "limitations": []
+  },
+  "limitations": [
+    "Proposed field cohort only. No owner admission, threshold, window, runtime qualification or field result is asserted.",
+    "The six case IDs are paired workflow/runtime slots. Freeze owner-approved task instances and independent oracles before registering a window.",
+    "Unknown values remain null. Never convert missing observations, blocked cases or failed cases to zero or omit them."
+  ]
+}
