@@ -68,6 +68,19 @@ operator interventions, active operator minutes, human waiting time, and
 post-resolution continuation delay. Capture unknowns and unsupported modes
 explicitly. Exclude secrets and raw transcripts.
 
+At the first return, compare each independently registered need with the
+attention surface for its arm before any repair or reminder. In each field
+case record `current_request.outcome` and a sanitized `evidence_ref` for the
+comparison. Use `current` when the surface shows the relevant need with a
+current target and revision, `missing` when an observed need has no current
+match (including a stale-only match), or `unknown` when either side cannot
+be checked. Preserve that initial observation even if a later refresh succeeds.
+Count each of the six registered cases once per arm. A shared request can
+cover multiple cases if each link is current. Duplicate prompts add no
+coverage. Any unknown leaves the rate unset and prevents a coverage claim.
+For earlier drafts, add the field to each case using contemporaneous evidence
+or document why the result is unknown.
+
 Create a measurement row from `case_template` for each case in each arm.
 Copy `oa06_field.field_case_template` under `oa06_field.arms.<arm>.cases.<case_id>`
 for the matching overnight observations. Use `success`, `failed` or `unavailable`

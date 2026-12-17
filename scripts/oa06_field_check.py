@@ -123,6 +123,7 @@ def assess(doc: Any) -> dict[str, Any]:
         cases = record.get("cases")
         if not isinstance(cases, dict) or any(not isinstance(k, str) for k in cases) or set(cases) != set(CASES):
             raise FieldCheckError(f"{where}.cases must match the paired registered cohort case IDs")
+        coverage = {"current": 0, "missing": 0, "unknown": 0}
         for case_id, result in cases.items():
             path = f"{where}.cases.{case_id}"
             if not isinstance(result, dict):
@@ -133,6 +134,11 @@ def assess(doc: Any) -> dict[str, Any]:
             _ref(overnight.get("evidence_ref"), f"{path}.overnight_start.evidence_ref")
             if arm == "candidate" and overnight["outcome"] != "success":
                 raise FieldCheckError(f"{path}.overnight_start must succeed for the candidate arm")
+            request = result.get("current_request")
+            if not isinstance(request, dict) or request.get("outcome") not in ("current", "missing", "unknown"):
+                raise FieldCheckError(f"{path}.current_request.outcome must document current, missing, or unknown")
+            _ref(request.get("evidence_ref"), f"{path}.current_request.evidence_ref")
+            coverage[request["outcome"]] += 1
             for key in ("operator_action_evidence_ref", "independent_oracle_result_ref"):
                 _ref(result.get(key), f"{path}.{key}")
             affected = result.get("affected_work")
@@ -162,6 +168,11 @@ def assess(doc: Any) -> dict[str, Any]:
             "attention": attention,
             "population_denominator": len(CASES),
             "case_count": len(cases),
+            "current_request_coverage": {
+                **coverage,
+                "denominator": len(cases),
+                "rate": None if coverage["unknown"] else coverage["current"] / len(cases),
+            },
             "overnight_outcomes": {
                 outcome: sum(row["overnight_start"]["outcome"] == outcome for row in cases.values())
                 for outcome in ("success", "failed", "unavailable")

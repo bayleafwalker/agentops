@@ -46,6 +46,7 @@ def complete_synthetic_companion():
         record["cases"] = {}
         for case_id in field_check.CASES:
             record["cases"][case_id] = {
+                "current_request": {"outcome": "current", "evidence_ref": f"synthetic:{arm}:{case_id}:list"},
                 "overnight_start": {"outcome": "success", "evidence_ref": f"synthetic:{arm}:{case_id}:overnight"},
                 "operator_action_evidence_ref": f"synthetic:{arm}:{case_id}:action",
                 "independent_oracle_result_ref": f"synthetic:{arm}:{case_id}:oracle",
@@ -97,6 +98,29 @@ class OA06FieldKitTests(unittest.TestCase):
         self.assertEqual(report["arms"]["candidate"]["attention"]["operator_minutes"], 1.0)
         self.assertFalse(report["improvement_claim_authorized"])
         self.assertEqual(report["state"], "field-evidence-complete")
+
+    def test_first_list_coverage_counts_cases_and_preserves_unknowns(self):
+        doc = complete_synthetic_companion()
+        cases = doc["oa06_field"]["arms"]["baseline"]["cases"]
+        cases["codex-auth"]["current_request"]["outcome"] = "missing"
+        report = field_check.assess(doc)["arms"]
+        self.assertEqual(report["baseline"]["current_request_coverage"], {
+            "current": 5, "missing": 1, "unknown": 0, "denominator": 6, "rate": 5 / 6,
+        })
+        self.assertEqual(report["candidate"]["current_request_coverage"]["rate"], 1)
+        cases["claude-auth"]["current_request"]["outcome"] = "unknown"
+        coverage = field_check.assess(doc)["arms"]["baseline"]["current_request_coverage"]
+        self.assertEqual(coverage["unknown"], 1)
+        self.assertIsNone(coverage["rate"])
+
+    def test_first_list_observation_requires_outcome_and_evidence(self):
+        for value in (None, {}, {"outcome": "current", "evidence_ref": " "},
+                      {"outcome": "recovered", "evidence_ref": "late"}):
+            doc = complete_synthetic_companion()
+            case = doc["oa06_field"]["arms"]["candidate"]["cases"]["claude-auth"]
+            case["current_request"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(field_check.FieldCheckError, "current_request"):
+                field_check.assess(doc)
 
     def test_missing_negative_evidence_refuses_readiness(self):
         doc = complete_synthetic_companion()
