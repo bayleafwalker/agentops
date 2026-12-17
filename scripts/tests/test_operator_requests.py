@@ -181,6 +181,80 @@ class RequestContentBoundaryTests(unittest.TestCase):
         self.assertEqual(reply["structuredContent"]["code"], "request-stale")
 
 
+class RequestStepTests(unittest.TestCase):
+    def setUp(self):
+        self.lookup = {"request_id": "req_01JZZZZZZZZZZZZZZZZZZZZZZZ"}
+        self.current = {"step_id": "check", "status": "in-progress",
+                        "ownership": "other", "event_revision": 2}
+        self.snapshot = dict(self.lookup, request_revision=2, material_revision=1,
+                             readiness="open", steps=[self.current])
+        self.owner = Mock()
+        self.owner.invoke.return_value = self.snapshot
+        self.server = requests.MCPServer(lambda: self.owner)
+
+    def read(self):
+        return self.server.call_tool("steps", {"repo_id": "example", "arguments": self.lookup})
+
+    def test_explicit_read_preserves_owner_uncertainty_without_claiming(self):
+        self.assertTrue(requests._tool("steps")["annotations"]["readOnlyHint"])
+        self.current.update(status="uncertain", ownership="conflict")
+        self.assertEqual(self.read()["structuredContent"], self.snapshot)
+        self.owner.invoke.assert_called_once_with("steps", "example", self.lookup)
+
+    def test_invalid_steps_are_not_exposed_as_available(self):
+        for change in ({"ownership": "none"}, {"ownership": "conflict"}, {"event_revision": True},
+                       {"status": "unstarted"}, {"event_revision": 3}, {"step_id": ""},
+                       {"actor": "private"}, {"status": []}, {"step_id": "\ud800"}):
+            with self.subTest(change=change):
+                self.owner.invoke.return_value = dict(self.snapshot, steps=[dict(self.current, **change)])
+                self.assertEqual(self.read()["structuredContent"]["code"], "step-snapshot-invalid")
+
+    def test_rejects_mismatched_and_ambiguous_projections(self):
+        for change in ({"request_id": "req_other"}, {"request_revision": False},
+                       {"material_revision": 3}, {"steps": []}, {"readiness": "authorized"},
+                       {"steps": [self.current, self.current]}, {"authority": "admin"}):
+            with self.subTest(change=change):
+                self.owner.invoke.return_value = dict(self.snapshot, **change)
+                self.assertTrue(self.read()["isError"])
+
+    def test_progress_requires_a_step_aware_owner_before_dispatch(self):
+        owner = requests.VuoroRequestOwner(Path("/unused/profile"))
+        owner._client = Mock()
+        owner._operations = {requests.OPERATIONS["progress"]}
+        with self.assertRaises(requests.RequestClientError) as caught:
+            owner.invoke("progress", "example", dict(self.lookup, status="in-progress"))
+        self.assertEqual(caught.exception.code, "owner-capability-unavailable")
+        owner._client.invoke.assert_not_called()
+
+    def test_progress_never_falls_back_to_unprotected_writes(self):
+        owner = requests.VuoroRequestOwner(Path("/unused/profile"))
+        owner._loop = asyncio.new_event_loop()
+        self.addCleanup(owner.close)
+        calls = []
+
+        class Client:
+            async def invoke(self, operation, payload, *, repo_id):
+                calls.append(operation)
+                raise RuntimeError("owner rolled back")
+
+        owner._client = Client()
+        owner._operations = {"work.request.steps-v1", "work.request.progress-v1"}
+        with self.assertRaises(requests.RequestClientError):
+            owner.invoke("progress", "example", self.lookup)
+        self.assertEqual(calls, [])
+        owner._operations.add("work.request.progress-v2")
+        with self.assertRaises(requests.RequestClientError):
+            owner.invoke("progress", "example", self.lookup)
+        self.assertEqual(calls, ["work.request.progress-v2"])
+
+    def test_unstarted_step_has_no_owner_or_event(self):
+        self.current.update(status="unstarted", ownership="none", event_revision=None)
+        self.assertEqual(requests._invoke_request(self.owner, "steps", "example", self.lookup), self.snapshot)
+        with self.assertRaises(requests.RequestClientError):
+            requests._invoke_request(self.owner, "steps", "example", dict(self.lookup, actor="someone"))
+        self.owner.invoke.assert_called_once()
+
+
 class RequestAttentionTests(unittest.TestCase):
     def test_optional_attention_operations_require_advertised_capabilities(self):
         owner = requests.VuoroRequestOwner(Path("/unused/profile"))

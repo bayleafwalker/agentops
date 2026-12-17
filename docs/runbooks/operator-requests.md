@@ -31,7 +31,7 @@ inherits `AGENTOPS_VUORO_PROFILE`. The server exposes finite tools named
 `operator_request_publish`, `operator_request_get`, `operator_request_list`,
 `operator_request_events`, `operator_request_revise`,
 `operator_request_dependent_add`, `operator_request_dependent_withdraw`,
-`operator_request_progress`, `operator_request_report_performed`,
+`operator_request_steps`, `operator_request_progress`, `operator_request_report_performed`,
 `operator_request_attest`, `operator_request_decline`, and
 `operator_request_supersede`. Each takes `repo_id` and an `arguments` object;
 the owner catalog and operation schema remain the source of argument rules.
@@ -67,6 +67,29 @@ the operator's target account; it is not a claim about the current caller and
 is allowed. The owner continues to bind the authenticated caller and authority.
 CLI JSON input and MCP lines are bounded and reject duplicate keys, non-finite
 numbers, invalid Unicode, and over-deep structures before opening the owner.
+
+## Checking procedure steps
+
+Use `invoke steps` or `operator_request_steps` with just `request_id`. Match
+the ID, request revision and ordered step IDs to the current packet. Stop
+if the owner lacks this read, the snapshots disagree or readiness is not
+`open`. Progress writes require an owner that advertises both
+`work.request.steps-v1` and `work.request.progress-v2`. Clients never fall
+back to the legacy progress operation, including after a service rollback.
+
+Before starting an unstarted step, check its preconditions and obtain any
+required authority through the native flow. Record `in-progress` with
+`invoke progress` or `operator_request_progress`, the reviewed
+`expected_revision`, active work and session IDs, step ID, note and a fresh
+idempotency key. Wait for the owner to accept the reservation. Reading the
+packet and recording progress grant no authority to perform the action.
+
+If the reply is lost, retry the same progress payload and key. A replay
+confirms the record only. Reconcile the target before doing anything that
+may already have taken effect, including on a step marked `self`. Leave
+another operator’s step alone. Escalate conflicting history for manual
+reconciliation. Record uncertainty when the outcome is unclear and verify
+the target before recording completion.
 
 ## Deferring review
 
