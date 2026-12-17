@@ -435,15 +435,20 @@ def assess(document: Any) -> dict[str, Any]:
         if not complete:
             passed = False
             status = "incomplete"
-        elif direction == "increase":
-            passed = candidate - baseline >= amount
-            status = "passed" if passed else "threshold-not-met"
-        elif direction == "decrease":
-            passed = baseline - candidate >= amount
-            status = "passed" if passed else "threshold-not-met"
         else:
-            passed = candidate - baseline <= amount
-            status = "passed" if passed else "guardrail-exceeded"
+            if metric in LOWER_IS_BETTER:
+                improvement = baseline - candidate
+            else:
+                # Complete rates share the same fixed case population. Recover
+                # integer counts so a one-case gain always compares as 1 / n.
+                n = len(expected)
+                improvement = (round(candidate * n) - round(baseline * n)) / n
+            if direction == "no_worse":
+                passed = improvement >= -amount
+                status = "passed" if passed else "guardrail-exceeded"
+            else:
+                passed = improvement >= amount
+                status = "passed" if passed else "threshold-not-met"
         thresholds_pass &= passed
         all_threshold_data_complete &= complete
         threshold_reports.append({

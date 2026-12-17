@@ -113,6 +113,39 @@ class OutcomeMeasurementTests(unittest.TestCase):
         self.assertTrue(report["outcome_improvement_claim_allowed"])
         self.assertTrue(all(t["status"] == "passed" for t in report["threshold_results"]))
 
+    def test_independent_pass_rate_no_worse_limits_declines(self):
+        for baseline, candidate, tolerance, status in (
+            (False, True, 0, "passed"),
+            (True, True, 0, "passed"),
+            (True, False, 0, "guardrail-exceeded"),
+            (True, False, 0.5, "passed"),
+        ):
+            with self.subTest(baseline=baseline, candidate=candidate, tolerance=tolerance):
+                doc = _prereg()
+                for case in doc["cases"]:
+                    passed = case["case_id"] == "c1" or (baseline if case["arm_id"] == "baseline" else candidate)
+                    case["independent_requirements"]["status"] = "pass" if passed else "fail"
+                doc["comparison"]["thresholds"].append({
+                    "metric": "independent_pass_rate", "direction": "no_worse",
+                    "amount": tolerance, "owner_ref": "owner", "registered_at": REG,
+                })
+                self.assertEqual(om.assess(doc)["threshold_results"][-1]["status"], status)
+
+    def test_one_more_useful_case_in_six_meets_exact_rate_threshold(self):
+        doc = _prereg()
+        doc["expected_case_ids"] = [f"c{i}" for i in range(6)]
+        threshold = doc["comparison"]["thresholds"][0]
+        for before in range(6):
+            doc["cases"] = [
+                _case(doc, case_id, arm, passed=i < before + (arm == "candidate"),
+                      burden=5, defects=0, cost=5)
+                for arm in om.ARMS for i, case_id in enumerate(doc["expected_case_ids"])
+            ]
+            for amount, status in ((1 / 6, "passed"), (0.16666666666666669, "threshold-not-met")):
+                with self.subTest(before=before, amount=amount):
+                    threshold["amount"] = amount
+                    self.assertEqual(om.assess(doc)["threshold_results"][0]["status"], status)
+
     def test_main_thresholds_met_exits_0(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
