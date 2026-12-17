@@ -45,6 +45,7 @@
   "cases": [],
   "oa06_field": {
     "field_case_template": {
+      "current_request": {"outcome": null, "evidence_ref": null},
       "overnight_start": {"outcome": null, "evidence_ref": null},
       "operator_action_evidence_ref": null,
       "independent_oracle_result_ref": null,
