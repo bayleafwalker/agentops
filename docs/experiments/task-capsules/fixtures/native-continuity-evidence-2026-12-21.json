@@ -1,0 +1,57 @@
+{
+  "mode": "native",
+  "started_at": "2026-12-21T14:27:16.313184+00:00",
+  "ended_at": "2026-12-21T14:27:23.442856+00:00",
+  "requested_models": {
+    "codex": "gpt-6-luna",
+    "claude": "claude-sonnet-5-5"
+  },
+  "vuoro_revision": "d2288109d87705363a43cfb35af2fd0ca26f7042",
+  "reference_store_sha256": "sha256:96e1dbd14889cc42e718c3cbd8e7bc42f593ce73f77272e99d0b396633af322b",
+  "node_verifier_sha256": "sha256:26bb6242753651c0db4c33f4e933dbd43c8a502234525aeba4c388f49d10fc4e",
+  "sources": [
+    {
+      "uri": "source-a.txt",
+      "sha256": "sha256:1f327e5c91fce3a1078c46807e39a382c0b0b084943bbb5e52b2172618f9fb53"
+    },
+    {
+      "uri": "source-b.txt",
+      "sha256": "sha256:e64f0595b8bcffa62361da306f9d84303487d66050030bcffc47bc8902101c48"
+    }
+  ],
+  "revisions": [
+    {
+      "head": 1,
+      "sha256": "sha256:87ed2150022b45202a2316be547fcac909fffd691f95889d91a968a211a796db",
+      "receipt_id": "f3cb5ce0-9a06-4f39-803d-046652a7ac33"
+    },
+    {
+      "head": 2,
+      "sha256": "sha256:f5f4293a8d9486cd56333468a4cf66410d6a8e379a228d0a2ea4be602906867e",
+      "receipt_id": "61fbc630-9a8e-49ec-b10e-676096e21327"
+    }
+  ],
+  "export_sha256": "sha256:e51846bbc9162fe3f0ef00e406bcdc83af30126417f69b9d931ca84d4c8e012a",
+  "revoked_writer_outcome": "not-found",
+  "stale_etag_denied": true,
+  "both_revisions_read_exactly_from_independent_local_import": true,
+  "answer": {
+    "observations": {
+      "red": "missing",
+      "blue": "duplicated",
+      "green": "unknown"
+    },
+    "supported_counts": {},
+    "sentences": [
+      {
+        "text": "The inventory for the sample lists three bins, red, blue, and green, and the stored checkpoint records no count evidence for any of them.",
+        "source": "source-a.txt"
+      },
+      {
+        "text": "The counting observations say the blue bin was counted twice and the red bin was not counted, so neither yields a trustworthy count, and green has no observation at all.",
+        "source": "source-b.txt"
+      }
+    ]
+  },
+  "scratch_removed": true
+}
