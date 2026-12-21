@@ -183,3 +183,45 @@ establishes data interoperability for the tested capture and local reader only;
 no distinct live agent models, host isolation, service credentials, payment,
 old-authority refusal after backup restore or external demand were exercised.
 T2's full cross-harness exercise and T3–T6 remain open and gated.
+
+## Local continuation across Codex and Claude Code (2026-12-21)
+
+`run-continuity.py` stages the invented inventory task with the Vuoro SQLite
+reference and the independent Node importer. The trusted local driver owns the
+database and grants. It passes only synthetic source A to Codex, commits the
+validated partial observation, waits for Codex to exit, removes its scratch
+directory and revokes its write grant. The driver reopens SQLite and uses a
+fresh successor grant to retrieve the exact committed bytes. Claude Code runs
+in a fresh scratch directory and receives that checkpoint and source B in its
+prompt. The model processes receive neither capsule credentials nor copies of
+each other's session state. Both native calls disable execution tools and
+session persistence.
+
+From the AgentOps root, with Python 3 and Node 24 on `PATH`, provide a Vuoro
+checkout containing [the merged reference implementation](https://github.com/bayleafwalker/vuoro/commit/d2288109d87705363a43cfb35af2fd0ca26f7042).
+
+```sh
+python docs/experiments/task-capsules/run-continuity.py /path/to/vuoro
+```
+
+The default run uses deterministic local responses. With both native CLIs
+installed and signed in, add `--mode native` to test actual continuation. That
+mode makes one request per provider using only the invented fixture and its
+checkpoint. A timeout or rejected result fails the run. Both modes print a
+summary with file digests, revision receipts, oracle results and cleanup state.
+
+The [recorded native run](fixtures/native-continuity-evidence-2026-12-21.json)
+used Codex CLI 0.178.0 requesting `gpt-6-luna`, then Claude Code 2.1.353 requesting
+`claude-sonnet-5-5`, with Node 24.22.3 verifying import. In one completed handoff,
+Claude reported no trustworthy counts, a duplicate observation for blue, a
+missing observation for red and an unresolved count for green. The reference
+refused the revoked credential even at the current ETag and rejected the stale
+ETag under current authority. The independent importer recovered both revisions
+byte for byte after the temporary export file was removed. All local scratch
+stores were removed.
+
+This records the local harness substitution result for C03, C04, C06 and C09
+and the stale-ETag part of C05. It uses a single trusted driver as the client
+boundary. Hosted authentication and isolation, concurrent writers, and stale
+backup recovery belong to the separate service qualification. The hosted
+continuation gate T4, site discovery and demand measurement are still pending.
