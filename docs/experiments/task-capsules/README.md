@@ -122,3 +122,64 @@ proposed slices, not claimed/completed work items. Rollback disables discovery
 and new allocations, preserves authorized export for the disclosed grace
 period, revokes grants, then prunes per retention. Existing workspaces and
 dispatch stay intact.
+
+## Candidate offline portability proof (2026-12-21)
+
+The local reference contract is the proposed v1 profile recorded in
+[Vuoro's merged proposal](https://github.com/bayleafwalker/vuoro/blob/d73abb0e69cf550ff6716afefd08b00134534455/docs/plans/2026-12-21-independent-task-storage.md).
+This slice tests the local data transfer portion of T2 / C09. It does not
+commission work or qualify hosted operation, agent behavior or payment.
+
+`portable-capsule.mjs` is a separate, standard-library Node 24 implementation,
+without Vuoro source imports or network calls. It verifies the complete export
+manifest, explicit coverage, identities, exact checkpoint bytes, byte lengths,
+SHA-256 chain, revision order, receipts, timestamps, strict JSON and size bounds.
+A complete history is required; corruption, unknown profiles, stale/conflicting
+local imports and unexpected envelope fields fail closed. Unknown checkpoint
+fields, including claims about a task, remain inert caller-provided data. Exact
+field validation of the envelope rules out embedded grant/identity credentials
+there; validation cannot establish that arbitrary checkpoint text contains no
+sensitive values, nor that assertions or receipts are truthful. A digest only
+proves consistency with the bytes or trusted reference against which it was
+checked; a malicious sender can recompute an entire manifest.
+
+The local import uses a fresh storage incarnation ID and installs a complete
+record by a no-overwrite hard link in a trusted, operator-owned filesystem.
+Replaying a semantically identical export is idempotent; different histories or
+source incarnations using the same logical ID are rejected rather than silently
+merged. The store has no grant or token table. File-level access is the OS user's
+responsibility, not a new task authorization system. Complete-file installation
+is process-atomic with ordinary filesystem semantics; it is not a power-loss,
+backup/restore, revocation, retention or multi-tenant qualification. There is
+no runtime or default dispatch binding.
+
+Run from this directory (no package install, network, or provider credentials):
+
+~~~sh
+node --test portable-capsule.test.mjs
+node portable-capsule.mjs verify fixtures/python-reference-export-v1.json
+~~~
+
+The tests exercise an independently constructed synthetic export as well as a
+captured export from the Python SQLite reference candidate
+(`vuoro/tests/experiments/task_capsules/fixture-export-v1.json`). The latter is
+copied here byte-for-byte, SHA-256
+`b497a08de66fc3278d1cd475483c63057526238f2d15fc581e5ef57f23619738`.
+The candidate's fixture creates two revisions using a synthetic clock and
+local identities; these are not observed customer operations. With Node
+v24.24.0, all 43 local tests passed, including importing this capture into a
+fresh incarnation, removing the input export copy and recovering each stored
+checkpoint from a separate Node process:
+
+| Revision | Exact bytes | SHA-256 of exact bytes |
+| --- | ---: | --- |
+| 1 | 224 | `62b476f8222a0eed3337b103f308292a5dab8fb8902ed55ed4b1f981b93b8c77` |
+| 2 | 233 | `2bd1f2dc6e3e595fa725289a45bb12669f866e3ae043eea00c2195d58a17f052` |
+
+Other negative tests include corrupt rehashed JSON, duplicate keys/receipts,
+noncanonical encodings, unsupported schema, incomplete or divergent histories,
+quota/bounds, absent checkpoints and corruption of a local import. This result
+establishes data interoperability for the tested capture and local reader only;
+no distinct live agent models, host isolation, service credentials, payment,
+old-authority refusal after backup restore or external demand were exercised.
+T2's full cross-harness exercise and T3–T6 remain open and gated.
