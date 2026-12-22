@@ -857,5 +857,13 @@
     "work_ref": "vuoro#2312",
     "successor": null,
     "last_verified": "2026-12-15"
+  },
+  "docs/plans/agentops/2026-12-22-smaller-project-reconciliation.md": {
+    "status": "reference",
+    "owner": "agentops (default-assigned 2026-12-22)",
+    "work_ref": "agentops#2691",
+    "successor": null,
+    "last_verified": "2026-12-22",
+    "justification": "evidence record with recommendations; it adopts or closes nothing, and owners keep those decisions"
   }
 }
