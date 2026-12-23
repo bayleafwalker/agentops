@@ -7,19 +7,26 @@ capability, membership, grant or owner authority. Original `resolved_context`,
 payload digest and producer stream/sequence remain unchanged in the event.
 
 Agentops #2592 describes September 28–30, 2026 records using an earlier approximate
-count. The current bounded investigation found 1,399 unique IDs across two event
-types: `workflow.session` and `dispatch.exit`. Historical explicit worktree
-creation commands and paired successful replies resolve 30 aliases, alongside
-two canonical checkouts. No attribution rule guesses from a project-name prefix.
+count. The bounded investigation found 1,441 unique IDs across two event types:
+`workflow.session` and `dispatch.exit`. Historical explicit worktree creation
+commands and paired successful replies resolve 34 aliases, alongside the two
+canonical checkouts and one directory inside the Vuoro checkout. No attribution
+rule guesses from a project-name prefix. The October investigation found 1,399 of
+these; it missed four vuoro-cloud worktrees named `vc-*` (40 records) and the Vuoro
+subdirectory (2 records), all on September 29.
 The private witnesses and full mapping stay on the capture host.
 
-The checked-in overlay selects **1,017 committed records**: 810 attributed to
-vuoro-cloud and 207 to Vuoro. It contains only event IDs, canonical repository
-names, byte fingerprints, line positions and recorded Git/source identifiers.
-It contains no paths, commands, session identifiers or private witness payloads.
-The remaining **382 records** belong to an uncommitted September 30 tail and are
-absent from this public overlay. Source commits/blobs name recorded provenance;
-the query verifies supplied bytes, not Git ancestry or signing authority.
+Use `2026-09-28-through-30.complete.json`. It selects **1,441 records**: 1,122
+attributed to vuoro-cloud and 319 to Vuoro. It contains only event IDs, canonical
+repository names, byte fingerprints, line positions and recorded Git/source
+identifiers. It contains no paths, commands, session identifiers or private
+witness payloads. Source commits/blobs name recorded provenance; the query
+verifies supplied bytes, not Git ancestry or signing authority.
+
+`2026-09-28-through-30.committed.json` is the earlier revision, kept because its
+digest was recorded. It covers 1,017 of the records: 382 more were in a September
+30 tail that was not yet committed, and 42 are the ones missed in October. That tail has since been committed
+unchanged (`53061cf`), so the complete overlay binds the whole shard.
 
 ## Ordinary consumer command
 
@@ -28,7 +35,7 @@ not locate stores, follow aliases or resolve host paths:
 
 ```sh
 python scripts/query_audit_attribution.py \
-  --overlay docs/evidence/audit-attribution/2026-09-28-through-30.committed.json \
+  --overlay docs/evidence/audit-attribution/2026-09-28-through-30.complete.json \
   --source agentops-2026-09-28-committed=_artifacts/agentops/audit/events-2026-09-28.ndjson \
   --source agentops-2026-09-29-committed=_artifacts/agentops/audit/events-2026-09-29.ndjson \
   --source agentops-2026-09-30-committed=_artifacts/agentops/audit/events-2026-09-30.ndjson
@@ -51,27 +58,30 @@ unknown fields, absent mappings, changed bytes and missing source copies refuse
 success. An overlay digest covers its entire canonical sorted JSON body except
 the digest field; it binds content, and is not a signature or authorization.
 
-The protected host overlay can be supplied as a second `--overlay`, together with
-its explicitly supplied source. It must bind the complete frozen tail snapshot,
-name the already supplied committed prefix, and begin at the following line.
-It cannot rewrite or replace that prefix. The full investigation result is
-**1,082 cloud and 317 Vuoro records**, only when that protected overlay is used.
-The public command truthfully reports `coverage=committed-only`.
+An overlay for an uncommitted tail can be supplied as a second `--overlay`,
+together with its explicitly supplied source. It must bind the complete frozen
+tail snapshot, name the already supplied committed prefix, and begin at the
+following line. It cannot rewrite or replace that prefix.
 
 ## Source and integration boundaries
 
 The current source snapshots are:
 
-| Day | Committed lines | Selected committed IDs | Selected protected-tail IDs |
-| --- | ---: | ---: | ---: |
-| September 28 | 925 | 491 | 0 |
-| September 29 | 1,357 | 465 | 0 |
-| September 30 | 173 | 61 | 382 |
+| Day | Lines | Attributed records |
+| --- | ---: | ---: |
+| September 28 | 925 | 491 |
+| September 29 | 1,357 | 507 |
+| September 30 | 864 | 443 |
 
-The frozen September 30 host snapshot has 864 lines; the 691 tail lines contain
-382 selected events. None of those raw tail bytes or IDs is committed here.
+The remaining records keep their original source repository. #2592 attributes work in
+vuoro-cloud and Vuoro checkouts and worktrees, so two groups stay out: sessions in other
+repositories (gitops-nixos, appservice, cred-broker and others), and sessions in
+temporary directories. At least 20 of the latter did vuoro-cloud work without a checkout:
+September 28 line 325 (an unpacked CI artifact), and 19 between lines 4 and 28 of
+September 30 (reviews of vuoro-cloud pull requests).
+
 The exact full sorted, newline-terminated ID-set SHA256 is
-`31140c79e271bef3e5f4fa7653b4bd614c8e621f77c61bbb13cede697255324a`.
+`1975c394fc040ab56329d59ab19d7e7533eb2c7f5264e540ddb4e4d256ddba7b`.
 
 Existing `auditctl list` reads the owner's SQLite index and has no attribution
 join. An ordinary list adapter would be a distinct reviewed owner change; this
@@ -81,9 +91,8 @@ SQLite and shard loci separately, so its producer-census semantics are unchanged
 shard corpus.
 
 Future S4 import must bind the same overlay revision and original source bytes in
-its explicit import manifest and proposed `source_binding`. Preserve committed
-blob provenance separately from frozen uncommitted-tail provenance; preserve
+its explicit import manifest and proposed `source_binding`, and preserve
 original digest domains and the historical producer namespace. The new native
 run-evidence carrier is not a legacy-import carrier. No actual legacy-import
-protocol, S4 import integration, import/rebuild or item #2592 acceptance is claimed
-by this query. This bounded source can support those later owner gates.
+protocol, S4 import integration or import/rebuild is claimed by this query; that
+belongs to agentops #2485.
