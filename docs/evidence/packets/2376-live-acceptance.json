@@ -1,0 +1,205 @@
+{
+  "schema": "harness-telemetry-live-acceptance/v1",
+  "item": 2398,
+  "observed_at": "2026-12-23T15:00:26Z",
+  "accepted": false,
+  "scope": "Read-only checks of existing sinks and one synthetic host file. No native model session was started and no live system was changed.",
+  "native_export": {
+    "enabled_in_host_source": false,
+    "exporter_settings_present_on_host": false,
+    "harness_series_in_prometheus": 0
+  },
+  "summary": {
+    "pass": 8,
+    "fail": 1,
+    "not-run": 9
+  },
+  "checks": [
+    {
+      "id": "langfuse-interactive-claude",
+      "session": "interactive Claude session",
+      "sink": "Langfuse",
+      "query": "exact trace by session ID: usage, context, terminal_reason",
+      "observed": null,
+      "result": "not-run",
+      "follow_up_item": 2398,
+      "limit": "Continuous export is off in the host source and on the host, so no native session reaches the sink. Needs the operator to approve bounded live sessions with export on; then query this sink."
+    },
+    {
+      "id": "langfuse-claude-subagent",
+      "session": "claude -p with one subagent",
+      "sink": "Langfuse",
+      "query": "exact trace by session ID, parent and child spans",
+      "observed": null,
+      "result": "not-run",
+      "follow_up_item": 2835,
+      "earlier_evidence": "2026-10-21 local collector probe: three correlated signals and no canary, but the child result and the expected reply were missing. The functional check failed.",
+      "limit": "Continuous export is off in the host source and on the host, so no native session reaches the sink. Needs the operator to approve bounded live sessions with export on; then query this sink."
+    },
+    {
+      "id": "langfuse-codex",
+      "session": "one Codex session",
+      "sink": "Langfuse",
+      "query": "exact trace by session ID",
+      "observed": null,
+      "result": "not-run",
+      "follow_up_item": 2398,
+      "earlier_evidence": "docs/evidence/packets/native-harness-otel-20261020.json: all three signals to a local collector only.",
+      "limit": "Continuous export is off in the host source and on the host, so no native session reaches the sink. Needs the operator to approve bounded live sessions with export on; then query this sink."
+    },
+    {
+      "id": "prometheus-token-cost",
+      "session": "any native session",
+      "sink": "Prometheus",
+      "query": "count by (__name__)(last_over_time({harness=~\".+\"}[RETENTION])) and the same for token and cost metric names",
+      "observed": "0 series over the retained period",
+      "result": "not-run",
+      "follow_up_item": 2398,
+      "limit": "An empty result here is expected while export is off. It says nothing about whether delivery works."
+    },
+    {
+      "id": "prometheus-rate-limit-gauges",
+      "session": "any native session",
+      "sink": "Prometheus",
+      "query": "count by (__name__)(last_over_time({__name__=~\".*rate_limit_used.*\"}[RETENTION]))",
+      "observed": "0 series over the retained period",
+      "result": "not-run",
+      "follow_up_item": 2398,
+      "limit": "Continuous export is off in the host source and on the host, so no native session reaches the sink. Needs the operator to approve bounded live sessions with export on; then query this sink."
+    },
+    {
+      "id": "loki-events",
+      "session": "any native session",
+      "sink": "Loki",
+      "query": "harness log events by session ID",
+      "observed": null,
+      "result": "not-run",
+      "follow_up_item": 2398,
+      "limit": "No read route to Loki was used in this pass. Continuous export is off in the host source and on the host, so no native session reaches the sink. Needs the operator to approve bounded live sessions with export on; then query this sink."
+    },
+    {
+      "id": "canary-absent-every-sink",
+      "session": "all three native sessions",
+      "sink": "Langfuse, Prometheus, Loki",
+      "query": "positive session readback, then search for the canary string",
+      "observed": null,
+      "result": "not-run",
+      "follow_up_item": 2398,
+      "earlier_evidence": "2026-10-20: a synthetic canary was absent after the deployed collector image ran in isolation. That is not a production sink proof.",
+      "limit": "Absence counts only after the same session is read back from the same sink. No session exists to read back."
+    },
+    {
+      "id": "receiver-refuses-unauthenticated",
+      "session": "none (sink or host state)",
+      "sink": "OTLP receiver",
+      "query": "POST an empty JSON body to the trace path with no credential",
+      "observed": "HTTP 401",
+      "result": "pass",
+      "follow_up_item": null
+    },
+    {
+      "id": "collector-scraped",
+      "session": "none (sink or host state)",
+      "sink": "Prometheus",
+      "query": "scrape state of the collector pods",
+      "observed": "every collector pod is up",
+      "result": "pass",
+      "follow_up_item": null,
+      "limit": "Shows the collectors run. No harness series has reached the metric store recently."
+    },
+    {
+      "id": "digest-retrieval",
+      "session": "synthetic file, not a transcript",
+      "sink": "host evidence store",
+      "query": "installed harness-evidence-store in a disposable root: capture, verify, verify with a wrong digest, delete, verify",
+      "observed": "digest equals sha256 of the source; verify true, 5536 bytes; wrong digest refused; verify fails after delete",
+      "result": "pass",
+      "follow_up_item": null
+    },
+    {
+      "id": "host-evidence-cleanup-live",
+      "session": "none (sink or host state)",
+      "sink": "host evidence store",
+      "query": "systemctl --user show and journal for harness-evidence-cleanup.service",
+      "observed": "last run exit 0; timer scheduled; 0 objects held",
+      "result": "pass",
+      "follow_up_item": null,
+      "earlier_evidence": "docs/evidence/packets/host-evidence-cleanup-20261020.json: expiry of a 31-day record.",
+      "limit": "The store was empty, so this run shows the schedule, not an expiry."
+    },
+    {
+      "id": "trace-ttl-job",
+      "session": "none (sink or host state)",
+      "sink": "Langfuse trace store",
+      "query": "last successful run of the daily expiry job",
+      "observed": "last run succeeded; no failed job",
+      "result": "pass",
+      "follow_up_item": null,
+      "limit": "Job completion only: its log could not be read, and rows were not queried."
+    },
+    {
+      "id": "trace-store-backup-expiry-jobs",
+      "session": "none (sink or host state)",
+      "sink": "Langfuse trace store backups",
+      "query": "last successful run of the expiry jobs",
+      "observed": "last runs succeeded",
+      "result": "pass",
+      "follow_up_item": null,
+      "limit": "Job completion only; snapshots were not listed."
+    },
+    {
+      "id": "metadata-backup-window",
+      "session": "none (sink or host state)",
+      "sink": "Langfuse metadata database backups",
+      "query": "backup age against the declared window",
+      "observed": "the declared window is not met",
+      "result": "fail",
+      "follow_up_item": 2828,
+      "limit": "Details are kept in the private deployment repository."
+    },
+    {
+      "id": "raw-object-lifecycle",
+      "session": "none (sink or host state)",
+      "sink": "object storage",
+      "query": "provider lifecycle readback for the raw-batch prefix",
+      "observed": null,
+      "result": "not-run",
+      "follow_up_item": 2828,
+      "earlier_evidence": "An October 2026 provider readback is kept in the private deployment repository.",
+      "limit": "Needs the storage credential, which this pass did not use."
+    },
+    {
+      "id": "log-retention-pass",
+      "session": "none (sink or host state)",
+      "sink": "Loki",
+      "query": "time since the last successful retention pass, from Prometheus",
+      "observed": "recent",
+      "result": "pass",
+      "follow_up_item": null
+    },
+    {
+      "id": "metric-retention",
+      "session": "none (sink or host state)",
+      "sink": "Prometheus",
+      "query": "configured retention limit, from Prometheus",
+      "observed": "a finite limit is set",
+      "result": "pass",
+      "follow_up_item": null
+    },
+    {
+      "id": "fail-open-dead-backend",
+      "session": "one Claude and one Codex session",
+      "sink": "native harness",
+      "query": "session completes with the telemetry backend unreachable",
+      "observed": null,
+      "result": "not-run",
+      "follow_up_item": 2398,
+      "earlier_evidence": "docs/evidence/packets/native-harness-otel-20261020.json: both harnesses completed with a dead local backend. Versions have changed since.",
+      "limit": "Continuous export is off in the host source and on the host, so no native session reaches the sink. Needs the operator to approve bounded live sessions with export on; then query this sink."
+    }
+  ],
+  "canary_absence": {
+    "proved": false,
+    "reason": "Needs a positive session readback from each sink first."
+  }
+}

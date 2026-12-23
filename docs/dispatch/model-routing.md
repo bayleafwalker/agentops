@@ -110,7 +110,7 @@ does not integrate with Vuoro.
 | `frontier-review` | `claude-opus-5-5` | `gpt-5.6-sol` | Explicit high-consequence semantic validation; not the default review tier. |
 | `review-synthesis` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Verified: GPT-5.6 GA 2026-07-09; ID confirmed via OpenAI docs. |
 | `release-ops` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Strong general model within the calling provider family. |
-| `fast-build` | `claude-sonnet-5-5` | `gpt-6-luna` | Operator-selected implementation model; native route verified 2026-10-24. Long-running programmes carry explicit planning and realignment instructions. |
+| `fast-build` | `claude-sonnet-5-5` | `gpt-6-luna` | Also `opencode-go/deepseek-v4.1-flash` under provider `opencode-go`, public repositories only (2026-11-08). Operator-selected implementation model; native route verified 2026-10-24. Long-running programmes carry explicit planning and realignment instructions. |
 | `standard-build` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Implementation requiring repository discovery, contract inference, or interpretation of non-obvious failures. |
 | `hard-build` | `claude-sonnet-5-5` (fallback `claude-opus-5-5`) | `gpt-5.6-terra` | Semantically hard implementation after decisions are settled; unresolved architecture routes to `frontier-plan`. |
 
@@ -158,10 +158,11 @@ dispatcher must not guess from the harness name.
 including a `local_workstation` route onto `local3090`) for supervised hybrid
 dispatch mode. Hybrid dispatch retired with S2 item 6 (2026-09-17); see
 `docs/runbooks/hybrid-dispatch.md` for the historical record of its policy
-and driver. Per `docs/plans/2026-09-17-target-state.md` TS-2, model choice
-stays harness-native (Claude Code, Codex) and agentops keeps no OpenCode
-provider, worker route, or worker qualification data. `model-routing.json`
-no longer declares `worker_harness_providers` or `worker_routes`.
+and driver. `model-routing.json` no longer declares `worker_harness_providers`
+or `worker_routes`, and agentops keeps no worker qualification data. Per
+`docs/plans/2026-09-17-target-state.md` TS-2, model choice stays
+harness-native. OpenCode Go is used only through the explicit routes above and
+the data boundary below.
 
 ## Resolution
 
@@ -321,8 +322,8 @@ Validation does not have to use a more expensive model to be independent. Fresh 
 The `dispatch.route.decision` emitter is historical local-dispatch instrumentation, not an active
 native-session route recorder. Its producer is the saved `vuoro-dispatch-build` workflow
 (`agentops/.claude/workflows/vuoro-dispatch-build.js`, repo-relative) and
-`scripts/jev_shadow.py record`; `/projects/dev/AGENTS.md` marks the saved workflow as legacy and
-prohibits using it for new work until it is migrated. Do not revive that workflow to create
+`scripts/jev_shadow.py record`; this repository's `AGENTS.md`
+prohibits using the saved workflow for new work. Do not revive that workflow to create
 telemetry. The last workstation snapshot found 80 host-local events from September 28–30, 2026,
 none since October 1, and no run reference on those historical events; see
 [`docs/evidence/2026-11-03-routing-estate.md`](../evidence/2026-11-03-routing-estate.md) for the
