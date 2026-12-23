@@ -2977,10 +2977,12 @@ def test_v2_unresolved_launch_can_be_closed_by_an_operator(rig, fault):
     elif fault == "binding":
         transport.sessions[sid]["permissions"] = []
     else:
-        transport.sessions["ses_v2_other"] = dict(transport.sessions[sid])
+        def ambiguous(*_):  # what the client does on more than one match
+            raise RuntimeError("ambiguous session identity")
+        transport.find_sessions = ambiguous
     rig.now += 100_000
     rig.tick(3)
-    assert rig.rec()["state"] == (ha.S_AMBIGUOUS if fault == "duplicate" else ha.S_LAUNCH_INTENT)
+    assert rig.rec()["state"] == ha.S_LAUNCH_INTENT
     rig.adapter.resolve_abandon("msg_A")
     result = rig.owner.receipt_of("msg_A", "result-linked")
     assert result["outcome"] == "abandoned" and rig.rec()["closed"] and transport.creates == 1

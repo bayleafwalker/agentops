@@ -62,7 +62,9 @@ switch. On v2:
   with `run-timeout-abort-unconfirmed` and frees its place. While the server does
   not answer, or runs another version, the run stays open.
 - A command that the session moved to the background keeps the run open until its
-  result has arrived and the turn that follows has ended.
+  result has arrived and the turn that follows has ended. An interruption ends
+  the run at once. If the server restarts meanwhile, the result never arrives and
+  the run holds its place until its time limit, or until an operator abandons it.
 - A run whose prompt was not sent and may no longer be sent closes as
   `not-started`.
 - `resolve --abandon` also accepts a launched run, and requests an interruption,

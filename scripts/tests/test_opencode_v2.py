@@ -832,9 +832,21 @@ def sc_wrong_prompt_identity(m):
     assert observe(terminal_server([{**USER, "id": "msg_other"}, IDLE]), m)["status"] == "unknown"
 
 
-def sc_stale_idle(m):
+def test_an_idle_row_before_the_input_is_not_its_end(m=v2):
     old = {**IDLE, "id": "msg_old_idle", "time": {"created": 0}}
     assert observe(terminal_server([old, USER]), m)["status"] == "unknown"
+
+
+def sc_work_after_the_idle(m):
+    reply = {"id": "msg_a", "type": "assistant", "agent": "build", "content": [],
+             "model": ROW["model"], "time": {"created": 9}}
+    assert observe(terminal_server([USER, IDLE, reply]), m)["status"] == "unknown"
+
+
+def sc_work_before_the_input(m):
+    reply = {"id": "msg_a", "type": "assistant", "agent": "build", "content": [],
+             "model": ROW["model"], "time": {"created": 0}}
+    assert observe(terminal_server([reply, USER, IDLE]), m)["status"] == "unknown"
 
 
 def sc_no_idle_after_assistant(m):
@@ -878,8 +890,7 @@ def sc_terminal_cursor_cycle(m):
         observe(server, m)
 
 
-STAMP = ("or not idles or rows[0] is not users[0] or rows[-1] is not idles[-1]\n"
-         "                or not self._turns_continue(rows)")
+STAMP = "if interval_rows[-1] is not end or not self._turns_continue(interval_rows):"
 RETRY_CREATE = 'data = self._request("POST", "/api/session", body={"title": title, **binding}).get("data")'
 RETRY_PROMPT = ('data = self._request("POST", f"/api/session/{sid}/prompt",\n'
                 '                             body={"id": pid, "text": text}).get("data")')
@@ -909,7 +920,8 @@ CONTROLS = {
     "admission-digest": ("if any(hashlib.sha256(text.encode()).hexdigest() != text_sha256 for _, text in found):",
                          "if False:", sc_admission_digest, pytest.fail.Exception, "DID NOT RAISE"),
     "terminal-prompt-identity": ('or users[0].get("id") != pid', "", sc_wrong_prompt_identity, AssertionError, "terminal-observed"),
-    "terminal-stale-idle": (STAMP, "", sc_stale_idle, AssertionError, "terminal-observed"),
+    "terminal-stale-idle": (STAMP, "if False:", sc_work_after_the_idle, AssertionError, "terminal-observed"),
+    "terminal-input-first": (" or rows[0] is not users[0]", "", sc_work_before_the_input, AssertionError, "terminal-observed"),
     # idles[-1] on an empty list: the guard is what keeps a missing idle row from being read as an outcome
     "terminal-needs-idle": ("or not idles or", "or",
                             sc_no_idle_after_assistant, IndexError, "list index out of range"),
@@ -993,3 +1005,13 @@ def test_unexplained_synthetic_messages_are_refused(monkeypatch, operation, acti
 @pytest.mark.parametrize("kinds,status", [("ubwisw", "running"), ("ubsw", "running"), ("ubwi", "unknown"), ("ubwiw", "unknown")])
 def test_turn_after_a_background_result_stays_cancellable(monkeypatch, kinds, status):
     assert observe_background(monkeypatch, "inspect_cancellation_target", background_rows(kinds), True)["status"] == status
+
+
+@pytest.mark.parametrize("kinds", ["ubwi", "ubwis", "ubwiswi", "ubwiwi"])
+def test_an_interruption_is_the_end_whatever_arrives_later(monkeypatch, kinds):
+    rows = background_rows(kinds)
+    interrupted = next(row for row in rows if row["type"] == "idle")
+    interrupted["outcome"] = "interrupted"
+    result = observe_background(monkeypatch, "observe_terminal", rows, active=False)
+    assert (result["status"], result["outcome"]) == ("terminal-observed", "interrupted")
+    assert result["terminal_id"] == interrupted["id"]

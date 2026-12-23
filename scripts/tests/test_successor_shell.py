@@ -87,3 +87,8 @@ def test_other_ways_to_start_it_are_refused(argv, capsys):
 def test_help_explains_it_without_running_anything(capsys):
     assert shell.main(["--help"]) == 0
     assert "-c COMMAND" in capsys.readouterr().out
+
+
+def test_a_unit_can_use_the_file_as_its_shell():
+    # OpenCode spawns the configured shell itself; without the mode nothing runs.
+    assert os.access(SCRIPT, os.X_OK)

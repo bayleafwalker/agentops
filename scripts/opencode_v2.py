@@ -520,10 +520,15 @@ class OpenCodeV2:
         idles = [row for row in rows if row["type"] == "idle"]
         if (len(users) != 1 or users[0].get("id") != pid or not isinstance(users[0].get("text"), str)
                 or hashlib.sha256(users[0]["text"].encode()).hexdigest() != text_sha256
-                or not idles or rows[0] is not users[0] or rows[-1] is not idles[-1]
-                or not self._turns_continue(rows)):
+                or not idles or rows[0] is not users[0]):
             return {"status": "unknown"}
-        if self._open_background(rows):
+        # An interruption ends the run. A background command survives it, and its
+        # late result must not turn the run into a success.
+        end = next((row for row in idles if row["outcome"] == "interrupted"), idles[-1])
+        interval_rows = rows[:rows.index(end) + 1] if end["outcome"] == "interrupted" else rows
+        if interval_rows[-1] is not end or not self._turns_continue(interval_rows):
+            return {"status": "unknown"}
+        if self._open_background(rows) and end["outcome"] != "interrupted":
             return {"status": "active"}
         second = self._terminal_snapshot(sid, binding)
         if second["status"] != "inactive":
@@ -531,11 +536,11 @@ class OpenCodeV2:
         if rows != second["rows"]:
             return {"status": "unknown"}
         try:
-            interval = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+            interval = json.dumps(interval_rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
             interval_digest = hashlib.sha256(interval.encode()).hexdigest()
         except (TypeError, ValueError, UnicodeError):
             raise V2Error("invalid terminal interval") from None
-        return {"status": "terminal-observed", "outcome": idles[-1]["outcome"],
+        return {"status": "terminal-observed", "outcome": end["outcome"],
                 "session_id": sid, "prompt_id": pid, "text_sha256": text_sha256,
-                "terminal_id": idles[-1]["id"], "interval_sha256": interval_digest,
+                "terminal_id": end["id"], "interval_sha256": interval_digest,
                 "correlation": "single-input-two-snapshot", "atomicity": "not-established"}
