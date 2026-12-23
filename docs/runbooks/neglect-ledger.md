@@ -60,7 +60,13 @@ Exit status `0` means the command completed, **not** that the estate is healthy.
 `evaluate --require-complete` writes the report and returns `2` when coverage is
 incomplete. Invalid inputs or inaccessible output return `1` without copying
 private input contents into the error. A failed individual probe becomes an
-unknown observation, so the other obligations can still be evaluated.
+unknown observation, so the other obligations can still be evaluated. A malformed
+receipt is reported as `invalid_receipt` for its own entry only.
+
+JSON inputs (inventory, observations, receipts) must be regular files of at most
+1,000,000 bytes; devices and pipes are refused.
+
+`--version` prints the checkout revision; a bare invocation prints help.
 
 ## Inventory contract
 
@@ -76,7 +82,8 @@ these top-level fields:
 | `obligations` | Explicit denominator: every expected obligation, including currently unobservable prerequisites |
 
 Each obligation requires `id`, `kind`, `source_ref`, `max_age_seconds`, and
-`probe`. IDs are unique; every dependency and renewer must have its own entry.
+`probe`. IDs are unique; every dependency and renewer must have its own entry,
+and a renewer's entry must be of kind `renewal`.
 `source_ref` should identify the inspected contract at a revision, such as
 `repo@revision:path#section`. The collector does not fetch or interpret that
 reference. `max_age_seconds` is the maximum accepted runtime evidence age, from
@@ -186,6 +193,15 @@ the evidenced dependency declarations and explicitly does not prove a runtime
 deadlock. Remove evidence for either edge and that trace stops as unknown. Paths
 over 64 levels stop as unknown rather than exhausting the evaluator.
 
+A deadline at or before the cutoff never reads as available, whether it is
+observed, derived or configured, and dependency paths through that entry see it as
+`blocked` (`expiry_reached_at_cutoff` or `due_reached_at_cutoff`). The Markdown
+`Overdue` column shows it. An `expiry` needs an observed `due_at`; a `retention`
+needs an observed `due_at`, or `latest_recovery_point_at` with
+`retention_seconds`. Without one, an otherwise available entry is unknown
+(`expiry_boundary_unknown`, `retention_boundary_unknown`). A boundary that cannot
+be represented as a date is unknown (`deadline_out_of_range`).
+
 The report separates `expiry_boundary`, `retention_boundary`, `policy_deadline`,
 and `proof_obligation`. `due_basis` states whether its date is observed, derived,
 configured, or unknown. A date survives only when the evidence needed to support
@@ -195,7 +211,10 @@ The earliest known conditional limit uses only observed or derived expiry and
 retention boundaries whose renewal chain is not currently established as
 available. It carries its condition and `outage_prediction: false`. Working
 renewal means the current object's expiry does not become the predicted first
-failure. Unknown coverage leaves the global first failure unknown; even complete
+failure. When the renewal chain is `blocked` and no observed or derived boundary
+exists, `conditional_limits` and the Markdown still list the entry, with its
+configured date or `at: null` and its `due_basis`; it is never reported as the
+earliest known limit. Unknown coverage leaves the global first failure unknown; even complete
 coverage cannot predict future automation outcomes, so the evaluator never
 manufactures a global outage date by sorting raw expiries.
 

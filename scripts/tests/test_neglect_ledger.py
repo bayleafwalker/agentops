@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -274,6 +275,133 @@ class CollectionTests(LedgerFixtureCase):
             result = subprocess.run([sys.executable, str(SCRIPT), "collect", "--inventory", str(root / "inventory.json"), "--output", str(root / "public.crt")], capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)
             self.assertEqual((root / "public.crt").read_text(), "PUBLIC_CERTIFICATE_SENTINEL")
+
+
+class ReviewRegressionTests(LedgerFixtureCase):
+    """One or more cases per independent review finding on the first version."""
+
+    def retention(self, **receipt_facts):
+        item = self.inventory["obligations"][0]
+        item.update(kind="retention", retention_seconds=86400)
+        receipt = self.snapshot["observations"][0]
+        receipt.pop("due_at")
+        receipt.update(receipt_facts)
+        return item
+
+    def test_past_retention_boundary_never_reads_available(self):
+        self.retention(latest_recovery_point_at="2026-10-01T00:00:00Z")
+        del self.inventory["obligations"][0]["renewer_id"]
+        network = self.inventory["obligations"][2]
+        network["recovery_path"] = [{"id": "certificate", "basis": "source", "evidence_ref": "fixture:through"}]
+        report = self.evaluate()
+        row = self.row(report, "certificate")
+        self.assertEqual(row["observation"]["state"], "blocked")
+        self.assertEqual(row["observation"]["reason"], "due_reached_at_cutoff")
+        self.assertEqual(self.row(report, "network")["recovery"]["status"], "blocked")
+        self.assertIn("| 2026-10-02T00:00:00Z | yes |", ledger.markdown(report))
+
+    def test_past_due_blocks_renewal_paths_and_observed_or_configured_dates(self):
+        self.snapshot["observations"][1]["due_at"] = "2026-11-13T09:00:00Z"
+        self.inventory["obligations"][3]["due"]["at"] = "2026-11-12T00:00:00Z"
+        self.snapshot["observations"].append({"subject_id": "drill", "observed_at": ledger.iso(self.at), "evidence_ref": "fixture:drill", "basis": "runtime", "state": "available"})
+        report = self.evaluate()
+        self.assertEqual(self.row(report, "certificate")["renewal"]["status"], "blocked")
+        self.assertEqual(self.row(report, "drill")["observation"]["state"], "blocked")
+        del self.snapshot["observations"][-1]["state"]
+        self.snapshot["observations"][-1].update(state="available", due_at="2026-11-13T10:00:00Z")
+        del self.inventory["obligations"][3]["due"]
+        self.assertEqual(self.row(self.evaluate(), "drill")["observation"]["state"], "blocked")
+
+    def test_missing_boundary_is_unknown_and_blocked_renewer_keeps_the_limit(self):
+        self.snapshot["observations"][1].update(state="blocked", reason="timer_inactive")
+        for kind in ("expiry", "retention"):
+            with self.subTest(kind=kind):
+                self.inventory["obligations"][0]["kind"] = kind
+                self.snapshot["observations"][0].pop("due_at", None)
+                report = self.evaluate()
+                self.assertEqual(self.row(report, "certificate")["observation"]["reason"], f"{kind}_boundary_unknown")
+                self.assertIn("certificate", report["coverage"]["unknown_ids"])
+                self.assertEqual([(limit["subject_id"], limit["at"]) for limit in report["conditional_limits"]], [("certificate", None)])
+                self.assertIsNone(report["earliest_known_conditional_limit"])
+                self.assertIn("Renewal blocked for certificate, boundary date unknown", ledger.markdown(report))
+
+    def test_renewer_must_be_a_renewal_obligation(self):
+        self.inventory["obligations"][0]["renewer_id"] = "network"
+        with self.assertRaisesRegex(ledger.InvalidInput, "renewal obligation"):
+            ledger.validate_inventory(self.inventory)
+
+    def test_one_bad_receipt_does_not_abort_collection(self):
+        good = self.snapshot["observations"][2]
+        for bad in ({"state": []}, {"basis": {}}, {"observed_at": "0001-01-01T00:00:00+14:00"}, {"reason": "\ud800"}, None):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "bad.json").write_text("[" * 100000 if bad is None else json.dumps(self.snapshot["observations"][0] | bad))
+                (root / "good.json").write_text(json.dumps(good))
+                self.inventory["obligations"][0]["probe"] = {"kind": "receipt", "path": "bad.json"}
+                self.inventory["obligations"][2]["probe"] = {"kind": "receipt", "path": "good.json"}
+                observations = ledger.collect(self.inventory, root, self.at, "fixture-host")["observations"]
+                self.assertEqual((observations[0]["state"], observations[0]["reason"]), ("unknown", "invalid_receipt"))
+                self.assertEqual(observations[2]["state"], "available")
+
+    def test_deadline_overflow_makes_only_that_entry_unknown(self):
+        self.retention(latest_recovery_point_at="2026-11-13T09:00:00Z")["retention_seconds"] = 10**20
+        report = self.evaluate()
+        self.assertEqual(self.row(report, "certificate")["observation"]["reason"], "deadline_out_of_range")
+        self.assertEqual(self.row(report, "network")["observation"]["state"], "available")
+
+    def test_size_limit_and_regular_file_are_enforced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            large = Path(directory) / "large.json"
+            large.write_text("{}" + " " * ledger.MAX_JSON_BYTES)
+            with self.assertRaisesRegex(ledger.InvalidInput, "size limit"):
+                ledger.read_json(large)
+            fifo = Path(directory) / "fifo"
+            os.mkfifo(fifo)
+            for path in (fifo, Path("/dev/zero")):
+                with self.subTest(path=path), self.assertRaisesRegex(ledger.InvalidInput, "regular file"):
+                    ledger.read_json(path)
+
+    def test_null_reason_renders(self):
+        self.snapshot["observations"][0]["reason"] = None
+        report = self.evaluate()
+        self.assertEqual(self.row(report, "certificate")["observation"]["reason"], "observed_available")
+        self.assertIn("observed_available", ledger.markdown(report))
+
+    def test_stale_renewal_success_is_not_proven_renewal(self):
+        self.snapshot["observations"][1]["last_success_at"] = ledger.iso(self.at - timedelta(seconds=3601))
+        report = self.evaluate()
+        self.assertEqual(self.row(report, "renewal")["observation"]["reason"], "renewal_success_stale")
+        self.assertEqual(self.row(report, "certificate")["renewal"]["status"], "unknown")
+
+    def collect_timer(self, active, result="success", status="0"):
+        item = deepcopy(self.inventory["obligations"][1])
+        item["probe"] = {"kind": "systemd_timer", "unit": "fixture.timer", "service": "fixture.service", "scope": "user", "collect_on": "fixture-host"}
+        queue = [
+            subprocess.CompletedProcess([], 0, f"LoadState=loaded\nActiveState={active}\n", ""),
+            subprocess.CompletedProcess([], 0, f"Result={result}\nExecMainStatus={status}\nExecMainExitTimestamp=Fri 2026-11-13 09:55:00 UTC\n", ""),
+        ]
+        return ledger.collect_one(item, Path("/nonexistent-fixture-root"), self.at, "fixture-host", lambda argv, **kwargs: queue.pop(0))
+
+    def test_inactive_loaded_timer_is_blocked(self):
+        observed = self.collect_timer("inactive")
+        self.assertEqual((observed["state"], observed["reason"]), ("blocked", "timer_inactive"))
+
+    def test_failed_service_result_supplies_no_success(self):
+        self.assertNotIn("last_success_at", self.collect_timer("active", result="exit-code"))
+        self.assertNotIn("last_success_at", self.collect_timer("active", status="1"))
+
+    def test_unit_names_must_be_literal(self):
+        for key, value in (("unit", "-H.timer"), ("unit", "a b.timer"), ("unit", "*.timer"), ("unit", "fixture.service"), ("service", "--all.service")):
+            with self.subTest(value=value):
+                probe = {"kind": "systemd_timer", "unit": "fixture.timer", "scope": "user", "collect_on": "fixture-host", key: value}
+                self.inventory["obligations"][1]["probe"] = probe
+                with self.assertRaisesRegex(ledger.InvalidInput, "literal systemd unit"):
+                    ledger.validate_inventory(self.inventory)
+
+    def test_command_meets_operator_interface_contract(self):
+        checker = SCRIPT.with_name("cli_contract.py")
+        result = subprocess.run([sys.executable, str(checker), "--command", "collect", "--", sys.executable, str(SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
 
 
 if __name__ == "__main__":

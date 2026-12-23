@@ -3,24 +3,33 @@
 
 Inventory and receipts are private inputs. This command neither renews credentials
 nor repairs services, and a successful command is not a healthy-estate verdict.
+
+Examples:
+  agentops neglect-ledger collect --inventory inventory.json --output observations.json
+  agentops neglect-ledger evaluate --inventory inventory.json \\
+      --observations observations.json --output ledger.json --markdown ledger.md
 """
 
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import difflib
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 from typing import Any, Callable
 
 
 SCENARIO = "operator_absent_automation_continues"
+LIMIT_TYPES = {"expiry_boundary", "retention_boundary"}
+EVIDENCED_BASES = {"observed", "derived"}
 KINDS = {"expiry", "renewal", "retention", "drill", "manual_action", "prerequisite"}
 STATES = {"available", "blocked", "unknown"}
 RECEIPT_FIELDS = {
@@ -44,7 +53,10 @@ def timestamp(value: str) -> datetime:
         raise InvalidInput("invalid timestamp") from error
     if result.tzinfo is None or result.utcoffset() is None:
         raise InvalidInput("timestamp needs an explicit offset")
-    return result.astimezone(timezone.utc)
+    try:
+        return result.astimezone(timezone.utc)
+    except OverflowError as error:
+        raise InvalidInput("timestamp is out of range") from error
 
 
 def iso(value: datetime) -> str:
@@ -57,13 +69,23 @@ def digest(value: Any) -> str:
 
 
 def read_json(path: Path) -> Any:
-    if path.stat().st_size > MAX_JSON_BYTES:
+    # st_size is zero for devices and pipes, so require a regular file and bound
+    # the read itself. Non-blocking open keeps a FIFO without a writer from hanging.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise InvalidInput("JSON input must be a regular file")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            content = stream.read(MAX_JSON_BYTES + 1)
+    finally:
+        os.close(descriptor)
+    if len(content) > MAX_JSON_BYTES:
         raise InvalidInput("JSON input exceeds the size limit")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(content.decode("utf-8"))
 
 
 def text_field(value: Any, name: str) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > 2048:
+    if not isinstance(value, str) or not value.strip() or len(value) > 2048 or re.search("[\ud800-\udfff]", value):
         raise InvalidInput(f"{name} must be a nonempty bounded string")
     return value
 
@@ -145,12 +167,16 @@ def validate_inventory(inventory: Any) -> dict:
                     raise InvalidInput("dependency basis must be source, observed or unknown")
                 if edge.get("evidence_ref") is not None:
                     text_field(edge["evidence_ref"], "dependency evidence_ref")
+    kinds = {item["id"]: item["kind"] for item in obligations}
     for item in obligations:
         references = [edge["id"] for key in ("prerequisites", "recovery_path") for edge in item.get(key, [])]
-        if item.get("renewer_id"):
-            references.append(item["renewer_id"])
+        renewer = item.get("renewer_id")
+        if renewer is not None:
+            references.append(text_field(renewer, "renewer_id"))
         if any(reference not in identifiers for reference in references):
             raise InvalidInput("every dependency needs an inventory entry, including unknown prerequisites")
+        if renewer is not None and kinds[renewer] != "renewal":
+            raise InvalidInput("renewer_id must name a renewal obligation")
     return inventory
 
 
@@ -158,7 +184,8 @@ def validate_receipt(receipt: Any, subject_id: str) -> dict:
     fields(receipt, RECEIPT_FIELDS, "receipt")
     if receipt.get("subject_id") != subject_id:
         raise InvalidInput("receipt subject does not match its inventory entry")
-    if receipt.get("state") not in STATES or receipt.get("basis") not in {"runtime", "source"}:
+    state, basis = receipt.get("state"), receipt.get("basis")
+    if not isinstance(state, str) or state not in STATES or not isinstance(basis, str) or basis not in {"runtime", "source"}:
         raise InvalidInput("invalid receipt state or basis")
     for field in ("observed_at", "due_at", "last_success_at", "latest_recovery_point_at"):
         value = receipt.get(field)
@@ -259,8 +286,11 @@ def collect_one(item: dict, base: Path, now: datetime, host: str, runner: Callab
                 if success is not None:
                     receipt["last_success_at"] = success
         return receipt
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):
         return unknown(item, now, "probe_failed")
+    except (ValueError, TypeError, OverflowError, RuntimeError):
+        # Malformed input costs this entry its observation, never the collection.
+        return unknown(item, now, "invalid_receipt" if kind == "receipt" else "probe_failed")
 
 
 def collect(inventory: dict, base: Path, now: datetime, host: str | None = None, runner: Callable = subprocess.run) -> dict:
@@ -279,7 +309,7 @@ def normalise(item: dict, receipt: dict | None, at: datetime) -> dict:
     if receipt is None:
         return result
     result.update(receipt)
-    result["reason"] = receipt.get("reason", f"observed_{receipt['state']}")
+    result["reason"] = receipt.get("reason") or f"observed_{receipt['state']}"
     observed = timestamp(receipt["observed_at"]) if receipt.get("observed_at") else None
     if observed is None:
         result.update(state="unknown", reason="undated_receipt")
@@ -300,9 +330,34 @@ def normalise(item: dict, receipt: dict | None, at: datetime) -> dict:
     for field in ("last_success_at", "latest_recovery_point_at"):
         if observed and receipt.get(field) and timestamp(receipt[field]) > observed:
             result.update(state="unknown", reason="future_receipt_fact")
-    if result["state"] == "available" and item["kind"] == "expiry" and receipt.get("due_at") and timestamp(receipt["due_at"]) <= at:
-        result.update(state="blocked", reason="expiry_reached_at_cutoff")
     return result
+
+
+def deadline(item: dict, observation: dict) -> tuple[datetime | None, str, str | None]:
+    if observation["state"] != "unknown":
+        if observation.get("due_at"):
+            return timestamp(observation["due_at"]), "observed", observation["evidence_ref"]
+        if item["kind"] == "retention" and observation.get("latest_recovery_point_at") and item.get("retention_seconds"):
+            boundary = timestamp(observation["latest_recovery_point_at"]) + timedelta(seconds=item["retention_seconds"])
+            return boundary, "derived", observation["evidence_ref"]
+    if item.get("due"):
+        return timestamp(item["due"]["at"]), "configured", item["due"]["evidence_ref"]
+    return None, "unknown", None
+
+
+def apply_deadline(item: dict, observation: dict, at: datetime) -> tuple[datetime | None, str, str | None]:
+    """Downgrade an available observation that its deadline does not support."""
+    try:
+        due_at, basis, evidence_ref = deadline(item, observation)
+    except OverflowError:
+        observation.update(state="unknown", reason="deadline_out_of_range")
+        due_at, basis, evidence_ref = deadline(item, observation)
+    if observation["state"] == "available":
+        if due_at and due_at <= at:
+            observation.update(state="blocked", reason="expiry_reached_at_cutoff" if item["kind"] == "expiry" else "due_reached_at_cutoff")
+        elif item["kind"] in {"expiry", "retention"} and basis not in EVIDENCED_BASES:
+            observation.update(state="unknown", reason=f"{item['kind']}_boundary_unknown")
+    return due_at, basis, evidence_ref
 
 
 def evaluate(inventory: dict, snapshot: dict, at: datetime) -> dict:
@@ -317,11 +372,13 @@ def evaluate(inventory: dict, snapshot: dict, at: datetime) -> dict:
         raise InvalidInput("snapshot observations must be a list")
     indexed: dict[str, dict] = {}
     for receipt in receipts:
-        if not isinstance(receipt, dict) or receipt.get("subject_id") not in items or receipt["subject_id"] in indexed:
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("subject_id"), str) or receipt["subject_id"] not in items or receipt["subject_id"] in indexed:
             raise InvalidInput("receipt subjects must be unique inventory members")
         identifier = receipt["subject_id"]
         indexed[identifier] = validate_receipt(receipt, identifier)
     evidence = {identifier: normalise(item, indexed.get(identifier), at) for identifier, item in items.items()}
+    # Every deadline is applied before any dependency walk reads a state.
+    deadlines = {identifier: apply_deadline(item, evidence[identifier], at) for identifier, item in items.items()}
 
     def walk_edges(edges: list[dict], trail: list[str], edge_trace: list[dict] | None = None) -> dict:
         edge_trace = list(edge_trace or [])
@@ -350,25 +407,19 @@ def evaluate(inventory: dict, snapshot: dict, at: datetime) -> dict:
     conditional_limits: list[dict] = []
     for identifier, item in items.items():
         observation = evidence[identifier]
-        due_at = None
-        due_basis = "unknown"
-        due_evidence = None
-        if observation["state"] != "unknown" and observation.get("due_at"):
-            due_at, due_basis, due_evidence = iso(timestamp(observation["due_at"])), "observed", observation["evidence_ref"]
-        elif observation["state"] != "unknown" and item["kind"] == "retention" and observation.get("latest_recovery_point_at") and item.get("retention_seconds"):
-            due_at = iso(timestamp(observation["latest_recovery_point_at"]) + timedelta(seconds=item["retention_seconds"]))
-            due_basis, due_evidence = "derived", observation["evidence_ref"]
-        elif item.get("due"):
-            due_at, due_basis, due_evidence = iso(timestamp(item["due"]["at"])), "configured", item["due"]["evidence_ref"]
+        boundary, due_basis, due_evidence = deadlines[identifier]
+        due_at = iso(boundary) if boundary else None
         recovery = walk_edges(item["recovery_path"], [identifier]) if item.get("recovery_path") else {"status": "not_declared", "first_unresolved_prerequisite": None}
         prerequisites = walk_edges(item.get("prerequisites", []), [identifier])
         renewal = {"status": "not_declared", "first_unresolved_prerequisite": None}
         if item.get("renewer_id"):
             renewal = walk_edges([{"id": item["renewer_id"], "basis": "source", "evidence_ref": item["source_ref"]}], [identifier])
         deadline_type = {"drill": "proof_obligation", "manual_action": "policy_deadline", "expiry": "expiry_boundary", "retention": "retention_boundary"}.get(item["kind"], "none")
-        if deadline_type in {"expiry_boundary", "retention_boundary"} and due_basis in {"observed", "derived"} and renewal["status"] != "available":
+        # A blocked renewer is a limit even when the boundary date is not evidenced.
+        limited = renewal["status"] != "available" if due_basis in EVIDENCED_BASES else renewal["status"] == "blocked"
+        if deadline_type in LIMIT_TYPES and limited:
             conditional_limits.append({
-                "subject_id": identifier, "at": due_at, "kind": item["kind"],
+                "subject_id": identifier, "at": due_at, "due_basis": due_basis, "kind": item["kind"],
                 "condition": "no newer usable recovery point before this boundary and configured retention remains in effect" if item["kind"] == "retention" else "no successful renewal or replacement before this boundary",
                 "renewal_evidence": renewal["status"], "outage_prediction": False,
             })
@@ -376,11 +427,14 @@ def evaluate(inventory: dict, snapshot: dict, at: datetime) -> dict:
             "id": identifier, "kind": item["kind"], "source_ref": item["source_ref"],
             "observation": observation, "due_at": due_at, "due_basis": due_basis,
             "due_evidence_ref": due_evidence, "deadline_type": deadline_type,
-            "overdue": timestamp(due_at) <= at if due_at else None,
+            "overdue": boundary <= at if boundary else None,
             "prerequisites": prerequisites, "renewal": renewal, "recovery": recovery,
         })
     unknown_ids = [identifier for identifier, value in evidence.items() if value["state"] == "unknown"]
-    conditional_limits.sort(key=lambda limit: (timestamp(limit["at"]), limit["subject_id"]))
+    conditional_limits.sort(key=lambda limit: (
+        limit["due_basis"] not in EVIDENCED_BASES, limit["at"] is None,
+        timestamp(limit["at"]) if limit["at"] else at, limit["subject_id"],
+    ))
     return {
         "schema_version": 1, "inventory_id": inventory["inventory_id"], "scenario": SCENARIO,
         "evaluated_at": iso(at), "inventory_digest": digest(inventory), "observations_digest": digest(snapshot),
@@ -388,7 +442,7 @@ def evaluate(inventory: dict, snapshot: dict, at: datetime) -> dict:
         "coverage": {"expected": len(items), "observed": len(items) - len(unknown_ids), "unknown": len(unknown_ids), "unknown_ids": unknown_ids},
         "status": "incomplete" if unknown_ids else "observed",
         "first_failure": {"status": "unknown", "at": None, "reason": "incomplete_observation_coverage" if unknown_ids else "future_automation_outcomes_are_not_predictions"},
-        "earliest_known_conditional_limit": conditional_limits[0] if conditional_limits else None,
+        "earliest_known_conditional_limit": next((limit for limit in conditional_limits if limit["due_basis"] in EVIDENCED_BASES), None),
         "conditional_limits": conditional_limits, "obligations": rows,
     }
 
@@ -402,17 +456,21 @@ def markdown(report: dict) -> str:
         "Scenario: operator absent; existing automation continues.", "",
         f"Coverage: {coverage['observed']}/{coverage['expected']} observed; {coverage['unknown']} unknown.", "",
         "First failure: unknown. Expiry boundaries and overdue proofs are not outage predictions.", "",
-        "| Obligation | Evidence state | Deadline | Deadline meaning | Renewal | First unresolved recovery prerequisite |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Obligation | Evidence state | Deadline | Overdue | Deadline meaning | Renewal | First unresolved recovery prerequisite |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in report["obligations"]:
-        lines.append("| " + " | ".join(cell(value) for value in [row["id"], row["observation"]["state"] + ": " + row["observation"]["reason"], row["due_at"], row["deadline_type"] + " / " + row["due_basis"], row["renewal"]["status"], row["recovery"].get("first_unresolved_prerequisite")]) + " |")
+        lines.append("| " + " | ".join(cell(value) for value in [row["id"], row["observation"]["state"] + ": " + row["observation"]["reason"], row["due_at"], {True: "yes", False: "no", None: "unknown"}[row["overdue"]], row["deadline_type"] + " / " + row["due_basis"], row["renewal"]["status"], row["recovery"].get("first_unresolved_prerequisite")]) + " |")
     lines.extend(["", "## Earliest known conditional limit", ""])
     limit = report["earliest_known_conditional_limit"]
     if limit:
         lines.append(f"{limit['subject_id']} at {limit['at']}, conditional on {limit['condition']}.")
     else:
         lines.append("No conditional limit is established by this snapshot.")
+    for other in report["conditional_limits"]:
+        if other["due_basis"] not in EVIDENCED_BASES:
+            date = f"configured date {other['at']}" if other["at"] else "boundary date unknown"
+            lines.extend(["", f"Renewal blocked for {other['subject_id']}, {date} (not an observed boundary), conditional on {other['condition']}."])
     lines.extend(["", "The canonical JSON retains observation dates, evidence references, missing coverage, dependency paths, and source revisions.", ""])
     return "\n".join(lines)
 
@@ -429,9 +487,31 @@ def write_private(path: Path, content: str) -> None:
             os.unlink(temporary)
 
 
+def version() -> str:
+    root = Path(__file__).resolve().parent.parent
+    try:
+        done = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True, timeout=5, check=False)
+        sha = done.stdout.strip() if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        sha = ""
+    return f"agentops neglect-ledger {sha or 'unknown (not a git checkout)'}"
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        match = re.search(r"invalid choice: '([^']*)'", message)
+        close = difflib.get_close_matches(match.group(1), ["collect", "evaluate"], n=1) if match else []
+        super().error(message + (f"; did you mean '{close[0]}'?" if close else ""))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser = Parser(
+        prog="agentops neglect-ledger", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="store_true", help="print the version and exit")
+    commands = parser.add_subparsers(dest="command")
     for command in ("collect", "evaluate"):
         child = commands.add_parser(command)
         child.add_argument("--inventory", type=Path, required=True)
@@ -442,6 +522,12 @@ def main() -> int:
             child.add_argument("--markdown", type=Path)
             child.add_argument("--require-complete", action="store_true")
     args = parser.parse_args()
+    if args.version:
+        print(version())
+        return 0
+    if not args.command:
+        parser.print_help()
+        return 0
     try:
         inventory = validate_inventory(read_json(args.inventory))
         inputs = {args.inventory.resolve()}
