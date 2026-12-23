@@ -2,100 +2,20 @@
  "schema": "agentops-estate-interface-inventory/v1",
  "captured_at": "2026-12-23",
  "item": "agentops#2733",
- "statement": "Every machine interface the estate owns, who owns it, and what the contract rewrite does with it: migrate, adapt, retain or retire, as the [EC-00 decision](2026-10-21-ec00-contract-stack-adr.md) defines them. It answers EC-01 in the [rewrite plan](../plans/agentops/2026-10-18-estate-contract-rewrite.md) and claims every record of the October source extracts, which stay unchanged.",
+ "statement": "The machine interfaces of the estate's public GitHub repositories, who owns them, and what the contract rewrite does with them: migrate, adapt, retain or retire, as the [EC-00 decision](2026-10-21-ec00-contract-stack-adr.md) defines them. It answers EC-01 in the [rewrite plan](../plans/agentops/2026-10-18-estate-contract-rewrite.md) for those repositories and claims every record of the October source extracts, which stay unchanged. Private repositories, and what is running anywhere, are in a complete inventory kept outside this repository; here they are only counted.",
  "migration_rule": "Each migrating or adapted boundary names its one authoritative writer, the rule that keeps it the only one, how records are reconciled, how to go back when new records already exist, and when the old binding goes. The full text is in the `cutover` field. No fault injection has been run: EC-20 (acceptance-lab#2753) owes it, and no removal date is set.",
  "gaps": [
-  "Traffic was not measured. An observed boundary was seen present or answering, not counted.",
-  "Source search finds callers in source, not installed copies or people. Only a boundary marked `known` has a complete consumer population.",
+  "Traffic was not measured.",
+  "Source search finds callers in source, not local copies or people. Only a boundary marked `known` has a complete consumer population.",
+  "Consumers found in private source or on a live system are counted, not listed.",
   "No owner has signed a disposition. EC-01 assigns them from the plan and the EC-00 decision.",
-  "The hosted service cluster and the second devbox account were not readable on 2026-12-23.",
   "EC-16 (frontier-weave#2749), EC-17 (aligned-equity#2750) and EC-20 (acceptance-lab#2753) could not be read in the tracker from their repositories."
  ],
- "derived_checkouts": {
-  "_projects": "Derived project folders, never a store (TS-14).",
-  "_artifacts": "Artifact sets.",
-  "_wt": "Work trees of listed repositories.",
-  "archive": "Archived extracts and work trees.",
-  "_archive": "Archived legacy copies."
- },
  "withheld": {
-  "repositories": 7,
-  "reason": "Their names are not published in this repository."
- },
- "counts": {
-  "repositories_listed": 67,
-  "repositories_public": 47,
-  "repositories_private_named": 20,
-  "repositories_private_withheld": 7,
-  "boundaries": 118,
-  "family_members": 89,
-  "dispositions": {
-   "migrate": 24,
-   "adapt": 50,
-   "retain": 44,
-   "retire": 0
-  },
-  "consumer_population": {
-   "known": 3,
-   "source-search-only": 44,
-   "unknown": 71
-  },
-  "live_observation": {
-   "observed": 34,
-   "unknown": 67,
-   "recorded-privately": 17,
-   "not-applicable": 0
-  },
-  "retirement_candidates_blocked": 11,
-  "implementation_to_commission": 10,
-  "consumer_groups_to_commission": 21
- },
- "observations": {
-  "shared-catalog-20261223": {
-   "observed_at": "2026-12-23T14:28:20Z",
-   "method": "agentops estate status, GET handshake and operation catalog on vuoro-shared",
-   "result": "vuoro-service 0.1.118; client protocol 1 to 1; catalog revision 2059f7cbde94; 164 operations: work 138, audit 5, knowledge 21; all three domains compatible."
-  },
-  "host-clients-20261223": {
-   "observed_at": "2026-12-23T14:34:00Z",
-   "method": "agentops estate status, and command lookup on the workstation, the devbox agent account and the infra account",
-   "result": "sprintctl 0.33.0, auditctl 0.2.0, kctl 0.2.0 and credctl are installed on the workstation and the devbox agent account; both hosts pass the served sprintctl check. lanectl is installed on both. The infra account has none of them."
-  },
-  "hosted-discovery-20261223": {
-   "observed_at": "2026-12-23T14:28:20Z",
-   "method": "agentops estate status, public discovery and bootstrap manifest of the hosted service",
-   "result": "Discovery and client protocol 1 to 1 answered. The manifest names vuoro-service 0.1.111, sprintctl 0.31.2, auditctl 0.1.9, vuoro-client 0.1.2. The workspace catalog and the cluster were not read."
-  },
-  "work-consumers-20261215": {
-   "observed_at": "2026-12-15",
-   "method": "Authenticated read-only calls from the workstation and the devbox, tracker event 7257 on agentops#2733",
-   "result": "Both hosts read the same catalog and the same 41 item events. The host adapter ran on the devbox: 11 of its 14 owner operations matched the live descriptors, three delegation operations had drifted."
-  },
-  "catalog-parity-20261215": {
-   "observed_at": "2026-12-15T14:27:30Z",
-   "method": "Catalog reads from the shared and the hosted service, tracker event 7278 on agentops#2733",
-   "result": "All 157 operation descriptors were equal on both."
-  },
-  "actionq-census-20261215": {
-   "observed_at": "2026-12-15T12:25:04Z",
-   "method": "Read-only census of processes, units, cron and installed launchers on the workstation, both devbox accounts and infra, and of every workload in the operator cluster",
-   "result": "No ActionQ process, unit or cron entry on the four accounts. Launchers installed on two accounts, off PATH on the workstation. No workload that could run; one completed schema job refers to it. The database service still had one ready endpoint."
-  },
-  "retired-launchers-20261223": {
-   "observed_at": "2026-12-23T14:36:00Z",
-   "method": "Command, unit, cron and process lookup on the workstation, the devbox agent account and infra; the second devbox account was not readable",
-   "result": "outctl is installed nowhere looked at. dispatcher-once is installed on the devbox agent account from actionq-dispatcher 0.1.2, the release before the tombstone; no unit, cron entry or process uses it. actionctl is off PATH on the workstation."
-  },
-  "workstation-services-20261223": {
-   "observed_at": "2026-12-23T14:30:00Z",
-   "method": "User units, timers, harness settings and MCP configuration on the workstation",
-   "result": "The vuoro-workflow watcher runs. Timers collect and publish audit shards and run lanectl. Claude Code hooks call agentops hook scripts, and one MCP server is configured: agentops estate."
-  },
-  "cluster-deployments-20261223": {
-   "observed_at": "2026-12-23T14:34:00Z",
-   "method": "Read-only listing of deployments in the operator cluster",
-   "result": "vuoro-shared, cred-broker with its enrollment service, homelab-analytics, operator-projection 0.2.4 and the sovite control, worker, remote-worker and native-harness services were ready."
-  }
+  "repositories": 30,
+  "boundaries": 53,
+  "consumer_groups": 33,
+  "prior_records": 8
  },
  "repositories": [
   {
@@ -127,20 +47,12 @@
    "revision": "f15fc3cfb1ac22e6044e47fb28c2e09e2169005d"
   },
   {
-   "name": "cred-broker",
-   "owner": "cred-broker",
-   "visibility": "public",
-   "forge": "forgejo",
-   "revision": "fe6887f68fca80d3fbd92940e04475a7e7968356"
-  },
-  {
    "name": "cred-broker-public",
    "owner": "cred-broker",
    "visibility": "public",
    "forge": "github",
    "revision": "9bd9f547ed23fd4d67dbceeee2a72490f033010c",
-   "aliases": [],
-   "note": "GitHub bayleafwalker/cred-broker, the public extraction"
+   "forge_name": "cred-broker"
   },
   {
    "name": "kctl",
@@ -164,7 +76,8 @@
    "revision": "42649f136fdc97430bc2bfb562bdea22927148a0",
    "aliases": [
     "actionq-dispatch"
-   ]
+   ],
+   "forge_name": "actionq-dispatch"
   },
   {
    "name": "outctl",
@@ -356,21 +269,6 @@
    "revision": "d6ee58081b6b71e609bc927091bfc8a510ed1745"
   },
   {
-   "name": "worldwindow-kernel",
-   "owner": "worldwindow-kernel",
-   "visibility": "public",
-   "forge": "forgejo",
-   "revision": "c9505a8edcb57e78e00dedd63cac234c01c42a8c"
-  },
-  {
-   "name": "litany",
-   "owner": "litany",
-   "visibility": "public",
-   "forge": "forgejo",
-   "revision": "6170ea4b11179cfea29eeaf86747ef8f19c82c59",
-   "no_interface_reason": "Design notes only: six files, no program, schema or service."
-  },
-  {
    "name": "sprintctl-bootstrap-template",
    "owner": "sprintctl",
    "visibility": "public",
@@ -438,176 +336,6 @@
    "revision": null,
    "no_revision_reason": "The remote has no commit.",
    "no_interface_reason": "Frozen experiment with a recorded verdict; the remote is empty."
-  },
-  {
-   "name": "vuoro-cloud",
-   "owner": "vuoro-cloud",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-  },
-  {
-   "name": "appservice",
-   "owner": "appservice",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-  },
-  {
-   "name": "gitops-nixos",
-   "owner": "gitops-nixos",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-  },
-  {
-   "name": "datacluster",
-   "owner": "datacluster",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"
-  },
-  {
-   "name": "local-inference",
-   "owner": "local-inference",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"
-  },
-  {
-   "name": "frontier-weave",
-   "owner": "frontier-weave",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"
-  },
-  {
-   "name": "hostproto",
-   "owner": "hostproto",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/assessments/2026-09-19-dispatch-manifest-inputs.md"
-  },
-  {
-   "name": "render-fabric",
-   "owner": "render-fabric",
-   "visibility": "private",
-   "forge": "forgejo",
-   "revision": "recorded-privately",
-   "published_in": ".project/sources/20-portfolio-disposition.md"
-  },
-  {
-   "name": "knowledge-base",
-   "owner": "knowledge-base",
-   "visibility": "private",
-   "forge": "forgejo",
-   "revision": "recorded-privately",
-   "published_in": ".project/sources/20-portfolio-disposition.md"
-  },
-  {
-   "name": "audit-archive",
-   "owner": "auditctl",
-   "visibility": "private",
-   "forge": "forgejo",
-   "revision": "recorded-privately",
-   "published_in": "docs/runbooks/dev-environments.md"
-  },
-  {
-   "name": "rack-parts",
-   "owner": "rack-parts",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/architecture/2026-10-17-estate-roadmap-source-progress.md",
-   "no_interface_reason": "Physical part designs and a build guide; no machine interface to another component."
-  },
-  {
-   "name": "vuoro-e3-canary",
-   "owner": "vuoro",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/plans/2026-09-27-backlog-ideation.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
-  },
-  {
-   "name": "kotona-notes-private",
-   "owner": "kotona.app",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/dispatch/handoffs/2026-09-29-ra2-tiered-strategy.v1.md",
-   "no_interface_reason": "Prose notes; no machine interface."
-  },
-  {
-   "name": "china_traveling_2025",
-   "owner": "china_traveling_2025",
-   "visibility": "private",
-   "forge": "github",
-   "revision": "recorded-privately",
-   "published_in": "docs/plans/agentops/meta-narrative-plan-2026-08-29.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
-  },
-  {
-   "name": "charterfall",
-   "owner": "charterfall",
-   "visibility": "private",
-   "forge": "forgejo",
-   "revision": "recorded-privately",
-   "published_in": "docs/dispatch/handoffs/2026-10-04-charterfall-night-stop.v1.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
-  },
-  {
-   "name": "mars-founder",
-   "owner": "mars-founder",
-   "visibility": "private",
-   "forge": "forgejo",
-   "revision": "recorded-privately",
-   "published_in": "docs/dispatch/handoffs/2026-10-23-mars-founder-roadmap-m1.v1.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
-  },
-  {
-   "name": "wizard-valley-world-window",
-   "owner": "wizard-valley-world-window",
-   "visibility": "private",
-   "forge": "forgejo",
-   "revision": "recorded-privately",
-   "published_in": "docs/assessments/session-handoff-2026-08-29-cred-broker-identity-and-integrations.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
-  },
-  {
-   "name": "fsharp-the-world",
-   "owner": "fsharp-the-world",
-   "visibility": "private",
-   "forge": "none",
-   "revision": "recorded-privately",
-   "published_in": "docs/plans/agentops/meta-narrative-plan-2026-08-29.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
-  },
-  {
-   "name": "reverse-collapse",
-   "owner": "reverse-collapse",
-   "visibility": "private",
-   "forge": "none",
-   "revision": "recorded-privately",
-   "published_in": "docs/plans/agentops/meta-narrative-plan-2026-08-29.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
-  },
-  {
-   "name": "against-the-shape-of-the-world",
-   "owner": "against-the-shape-of-the-world",
-   "visibility": "private",
-   "forge": "none",
-   "revision": "recorded-privately",
-   "published_in": "docs/dispatch/handoffs/2026-10-23-mars-founder-roadmap-m1.v1.md",
-   "no_interface_reason": "Its interfaces are recorded in the private companion; nothing about them is published here."
   }
  ],
  "boundaries": [
@@ -630,31 +358,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "shared-catalog-20261223",
-     "work-consumers-20261215",
-     "catalog-parity-20261215"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "sprintctl",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
     "known": [
-     {
-      "name": "sprintctl CLI",
-      "kind": "observed",
-      "evidence": "host-clients-20261223",
-      "version": "0.33.0",
-      "migration_owner": "sprintctl#2738"
-     },
-     {
-      "name": "agentops host adapter",
-      "kind": "observed",
-      "evidence": "work-consumers-20261215",
-      "migration_owner": "agentops#2742"
-     },
      {
       "name": "vuoro-mcp-edge",
       "kind": "source",
@@ -689,26 +399,14 @@
       "migration_owner": "EC-19 (agentops#2752) must commission"
      },
      {
-      "name": "cred-broker protected intent source",
-      "kind": "source",
-      "evidence": "cred-broker:src/cred_broker/protected_intent_source.py",
-      "migration_owner": "cred-broker#2739"
-     },
-     {
       "name": "homelab-analytics agent server",
       "kind": "source",
       "evidence": "homelab-analytics:apps/agent/mcp_server.py",
       "migration_owner": "homelab-analytics#2747"
-     },
-     {
-      "name": "hosted workspaces",
-      "kind": "observed",
-      "evidence": "catalog-parity-20261215",
-      "migration_owner": "vuoro-cloud#2741"
      }
     ]
    },
-   "supported_versions": "sprintctl 0.33.0 clients observed; service adapter version as pinned by each vuoro-service release",
+   "supported_versions": "unknown",
    "contract": "JSON operation catalog, one input and result schema per operation; HTTP invoke through vuoro-service.",
    "authentication": "Bearer identity resolved by the Vuoro service; authority and repository scope are checked per operation.",
    "protected_target": "Repository-scoped work state",
@@ -716,7 +414,7 @@
    "data_class": "Work items, decisions, evidence references",
    "retention": "unknown",
    "delivery": "Idempotency key and expected revision per mutating operation; no automatic retry of an ambiguous mutation",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "The EC-00 decision names this path as the first contract to migrate.",
@@ -762,22 +460,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "host-clients-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "sprintctl",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
     "known": [
-     {
-      "name": "agentops hooks and skills",
-      "kind": "source",
-      "evidence": "agentops:hooks, agentops:skills",
-      "migration_owner": "agentops#2742"
-     },
      {
       "name": "lanectl",
       "kind": "source",
@@ -800,7 +489,7 @@
    "data_class": "Work items",
    "retention": "unknown",
    "delivery": "Exit status and structured errors",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "People, hooks and skills call it by name. Its machine output should be generated from the work contract.",
@@ -841,16 +530,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "host-clients-20261223"
-    ],
-    "note": "Installed on both hosts; no harness configuration on the workstation calls it."
+    "state": "recorded-privately"
    },
    "producer": "sprintctl",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "stdin and stdout JSON of the harness hook",
@@ -860,7 +546,7 @@
    "data_class": "Work item text",
    "retention": "unknown",
    "delivery": "Fails open for context, closed for a recognized status change that cannot be checked",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "The harness owns the hook protocol; the payload it carries is work context.",
@@ -905,7 +591,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "sprintctl",
    "consumers": {
@@ -967,16 +653,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "host-clients-20261223"
-    ],
-    "note": "A local store exists on the workstation; whether anything writes it was not measured."
+    "state": "recorded-privately"
    },
    "producer": "sprintctl",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "SQLite schema with versioned migrations",
@@ -986,7 +669,7 @@
    "data_class": "Work items",
    "retention": "unknown",
    "delivery": "The outbox is append-only and never treats a command as effective",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
    "disposition": "retain",
    "rationale": "Storage private to sprintctl. Other components go through its CLI or the served operations.",
@@ -1019,12 +702,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "sprintctl",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "PostgreSQL connection with sprintctl SQL",
@@ -1081,7 +765,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "sprintctl",
    "consumers": {
@@ -1149,12 +833,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "shared-catalog-20261223",
-     "hosted-discovery-20261223",
-     "cluster-deployments-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
@@ -1162,22 +841,10 @@
     "basis": "No complete consumer count exists.",
     "known": [
      {
-      "name": "vuoro-client",
-      "kind": "observed",
-      "evidence": "work-consumers-20261215",
-      "migration_owner": "vuoro#2737"
-     },
-     {
       "name": "hosted gateway",
       "kind": "source",
       "evidence": "agentops:docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md",
       "migration_owner": "vuoro-cloud#2741"
-     },
-     {
-      "name": "agentops estate status",
-      "kind": "observed",
-      "evidence": "shared-catalog-20261223",
-      "migration_owner": "agentops#2742"
      }
     ]
    },
@@ -1189,7 +856,7 @@
    "data_class": "Work, audit and knowledge records",
    "retention": "unknown",
    "delivery": "Catalog ETag; invocation carries request id and idempotency key",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "The EC-00 decision names this path as the first contract to migrate.",
@@ -1232,7 +899,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
@@ -1299,11 +966,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "catalog-parity-20261215"
-    ],
-    "note": "Package present in both runtimes; tool calls were not observed."
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
@@ -1318,7 +981,7 @@
      }
     ]
    },
-   "supported_versions": "vuoro-mcp-edge 0.1.10 observed 2026-12-15; MCP 2026-07-28",
+   "supported_versions": "MCP 2026-07-28",
    "contract": "MCP over HTTP; list_ready_work, describe_work and conditional toolsets",
    "authentication": "OAuth at the hosted gateway, then a short-lived identity assertion",
    "protected_target": "Workspace work state",
@@ -1326,7 +989,7 @@
    "data_class": "Work items",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "The EC-00 decision keeps MCP as the external protocol and makes the tool schemas projections of the contract.",
@@ -1372,10 +1035,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "work-consumers-20261215"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
@@ -1407,7 +1067,7 @@
       "name": "agentops delivery, currentness and authority scripts",
       "kind": "source",
       "evidence": "agentops:scripts/repository_delivery.py; agentops:scripts/repository_currentness.py; agentops:scripts/execution_authority.py; agentops:scripts/host_adapter.py; agentops:scripts/observe_owner_workload.py",
-      "version": "0.1.6 in repository_delivery; the others take the installed version",
+      "version": "0.1.6 in repository_delivery; not pinned in the others",
       "migration_owner": "agentops#2742"
      },
      {
@@ -1423,13 +1083,6 @@
       "evidence": "kctl:pyproject.toml",
       "version": "0.1.1",
       "migration_owner": "EC-19 (agentops#2752) must commission"
-     },
-     {
-      "name": "hosted command line",
-      "kind": "observed",
-      "evidence": "workstation tool refresh log, 2026-12-23",
-      "version": "0.1.5",
-      "migration_owner": "vuoro-cloud#2741"
      }
     ]
    },
@@ -1441,7 +1094,7 @@
    "data_class": "Transport",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "It becomes the generated client.",
@@ -1482,12 +1135,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "sprintctl",
@@ -1586,23 +1239,17 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "sovite",
       "kind": "source",
       "evidence": "sovite:pyproject.toml",
-      "version": "0.2.0"
-     },
-     {
-      "name": "hosted service",
-      "kind": "source",
-      "evidence": "workstation tool refresh log, 2026-12-23",
       "version": "0.2.0"
      },
      {
@@ -1650,7 +1297,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
@@ -1724,12 +1371,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "MCP 2026-07-28 and the earlier initialize handshake",
    "contract": "MCP over HTTP on a loopback address; eight tools; two protocol eras",
@@ -1781,12 +1429,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI that pulls accepted intents and opens pull requests",
@@ -1834,15 +1483,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "workstation-services-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI with --json, local records and a Codex delivery unit",
@@ -1852,7 +1499,7 @@
    "data_class": "CI run observations",
    "retention": "unknown",
    "delivery": "Durable local record, delivered to a session thread",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "It wakes native sessions; the provider protocols stay.",
@@ -1899,10 +1546,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "shared-catalog-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
@@ -1924,7 +1568,7 @@
      }
     ]
    },
-   "supported_versions": "knowledge-schema/v1; vuoro-workspace 0.1.1 deployed, 0.1.3 in source",
+   "supported_versions": "knowledge-schema/v1",
    "contract": "CLI vuoro-knowledge and vuoro-workspace, knowledge operations in the catalog, knowledge.toml",
    "authentication": "Bearer identity resolved by the Vuoro service; authority and repository scope are checked per operation.",
    "protected_target": "Workspace knowledge collections",
@@ -1932,7 +1576,7 @@
    "data_class": "Knowledge documents and artifacts",
    "retention": "unknown",
    "delivery": "Reviewed revisions",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "Internal context contract; source and permission stay with each knowledge owner.",
@@ -1974,12 +1618,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Python package with registered ingress adapters",
@@ -2032,12 +1677,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "2026-07-28",
    "contract": "MCP 2026-07-28 JSON Schema",
@@ -2073,11 +1719,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "shared-catalog-20261223",
-     "hosted-discovery-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "vuoro",
    "consumers": {
@@ -2087,20 +1729,8 @@
      {
       "name": "sprintctl, auditctl, sovite, kctl, actionq",
       "kind": "source",
-      "evidence": "the pyproject.toml of each",
+      "evidence": "sprintctl:pyproject.toml; auditctl:pyproject.toml; sovite:pyproject.toml; kctl:pyproject.toml; actionq:pyproject.toml",
       "migration_owner": "agentops#2736"
-     },
-     {
-      "name": "operator cluster",
-      "kind": "observed",
-      "evidence": "cluster-deployments-20261223",
-      "migration_owner": "appservice#2743"
-     },
-     {
-      "name": "hosted service",
-      "kind": "observed",
-      "evidence": "hosted-discovery-20261223",
-      "migration_owner": "vuoro-cloud#2741"
      },
      {
       "name": "host packages",
@@ -2118,7 +1748,7 @@
    "data_class": "Build artifacts",
    "retention": "unknown",
    "delivery": "Immutable once published",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "Every consumer pins these by version and digest.",
@@ -2162,10 +1792,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "workstation-services-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "auditctl",
    "consumers": {
@@ -2198,7 +1825,7 @@
      }
     ]
    },
-   "supported_versions": "auditctl 0.2.0 writers observed",
+   "supported_versions": "unknown",
    "contract": "NDJSON, one event a line, producer-observation envelope",
    "authentication": "File permissions; Git history",
    "protected_target": "Evidence history",
@@ -2206,7 +1833,7 @@
    "data_class": "Session, dispatch and command evidence",
    "retention": "Kept in Git; append-only",
    "delivery": "Append-only, rebuildable index",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "Several repositories read it. S4 moves the authoritative home.",
@@ -2244,10 +1871,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "host-clients-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "auditctl",
    "consumers": {
@@ -2270,7 +1894,7 @@
    "data_class": "Audit events",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "Hooks and people call it by name.",
@@ -2315,15 +1939,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "shared-catalog-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "auditctl",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "audit-schema/v1",
    "contract": "Vuoro operations, five in the live catalog; receipts",
@@ -2333,7 +1955,7 @@
    "data_class": "Audit events",
    "retention": "unknown",
    "delivery": "Original event id kept; duplicate ingest answered from the receipt",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "Served through the same catalog as work.",
@@ -2377,12 +1999,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "auditctl",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Git post-commit and post-merge",
@@ -2402,370 +2025,6 @@
    "implementation_item": "none needed: retained",
    "cutover": "not-applicable: retained",
    "prior_records": []
-  },
-  {
-   "id": "cred-broker:api",
-   "repository": "cred-broker",
-   "owner": "cred-broker",
-   "name": "Broker HTTPS API",
-   "source": {
-    "revision": "fe6887f68fca80d3fbd92940e04475a7e7968356",
-    "evidence": [
-     {
-      "path": "src/cred_broker/server.py",
-      "sha256": "0bbb98ed3211103b0b26f8f959ac0814da470110987b16c246e4d77439e684a1"
-     },
-     {
-      "path": "src/cred_broker/client.py",
-      "sha256": "8cab0569a39259291bff4b3c483cf6d27cc4dc1066d4acd04b206b4840f4fedf"
-     }
-    ],
-    "covers": [
-     "entry:cred-broker-server",
-     "src/cred_broker/server.py"
-    ]
-   },
-   "live_observation": {
-    "state": "observed",
-    "observations": [
-     "cluster-deployments-20261223"
-    ]
-   },
-   "producer": "cred-broker",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "credctl",
-      "kind": "observed",
-      "evidence": "host-clients-20261223",
-      "migration_owner": "cred-broker#2739"
-     }
-    ]
-   },
-   "supported_versions": "v1 routes",
-   "contract": "HTTPS/JSON: sessions, authorize, credentials, approvals",
-   "authentication": "Mutual TLS and a bearer session; the certificate fixes subject and policy",
-   "protected_target": "Provider credentials",
-   "authority_and_persistence": "cred-broker (PostgreSQL)",
-   "data_class": "Authorization decisions; credentials are never stored in results",
-   "retention": "unknown",
-   "delivery": "No automatic retry",
-   "traffic": "Presence observed, volume not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "Internal interface to adapt; identity, custody and policy stay with the broker.",
-   "target_package": "Domain package authored in TypeSpec (EC-02, vuoro#2735)",
-   "generated_projection": "JSON Schema 2020-12 for discovery, OpenAPI for HTTP, generated clients (EC-03, agentops#2736)",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "cred-broker#2739",
-   "cutover": {
-    "one_writer_rule": "cred-broker stays the only writer of grants, sessions and approvals. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of cred-broker and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "cred-broker",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": [
-    "ec01-cred-broker-http-and-client-v1",
-    "cli:cred-broker:cred-broker-server",
-    "package:cred-broker:cred-broker"
-   ]
-  },
-  {
-   "id": "cred-broker:credctl",
-   "repository": "cred-broker",
-   "owner": "cred-broker",
-   "name": "credctl command line",
-   "source": {
-    "revision": "fe6887f68fca80d3fbd92940e04475a7e7968356",
-    "evidence": [
-     {
-      "path": "src/cred_broker/cli.py",
-      "sha256": "7aaa5d1de6570c6ef13cf28e47696d9fd5218270f4587a970d9dbabd6ac2fb7c"
-     }
-    ],
-    "covers": [
-     "entry:credctl"
-    ]
-   },
-   "live_observation": {
-    "state": "observed",
-    "observations": [
-     "host-clients-20261223"
-    ]
-   },
-   "producer": "cred-broker",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "agentops credential hook, CI wait and shard publisher",
-      "kind": "source",
-      "evidence": "agentops:hooks/forge-credential.sh; agentops:scripts/ci_wake.py; agentops:scripts/commit_audit_shards.py",
-      "migration_owner": "agentops#2742"
-     },
-     {
-      "name": "lanectl publication",
-      "kind": "source",
-      "evidence": "lanectl:contrib/appservice-publication-executor.py",
-      "migration_owner": "EC-19 (agentops#2752) must commission"
-     },
-     {
-      "name": "host packages",
-      "kind": "source",
-      "evidence": "agentops:docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md",
-      "migration_owner": "gitops-nixos#2744"
-     }
-    ]
-   },
-   "supported_versions": "unknown",
-   "contract": "CLI: explain, exec, git-credential, merge, approve",
-   "authentication": "Host certificate",
-   "protected_target": "Provider credentials",
-   "authority_and_persistence": "cred-broker",
-   "data_class": "Authorization decisions",
-   "retention": "unknown",
-   "delivery": "Merge is bound to the full head SHA",
-   "traffic": "Presence observed, volume not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "Agents and merge scripts call it by name.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "cred-broker#2739",
-   "cutover": {
-    "one_writer_rule": "cred-broker stays the only writer of grants and receipts. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of cred-broker and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "cred-broker",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": [
-    "cli:cred-broker:credctl"
-   ]
-  },
-  {
-   "id": "cred-broker:enrollment",
-   "repository": "cred-broker",
-   "owner": "cred-broker",
-   "name": "Host enrollment service",
-   "source": {
-    "revision": "fe6887f68fca80d3fbd92940e04475a7e7968356",
-    "evidence": [
-     {
-      "path": "src/cred_broker/enrollment_server.py",
-      "sha256": "50db42383cb86e1f52072ed0a0e87bf08e981a941658dd113f896ee4f0175980"
-     }
-    ],
-    "covers": [
-     "entry:cred-broker-enroll",
-     "src/cred_broker/enrollment_server.py"
-    ]
-   },
-   "live_observation": {
-    "state": "observed",
-    "observations": [
-     "cluster-deployments-20261223"
-    ]
-   },
-   "producer": "cred-broker",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "HTTPS enrollment endpoint and CLI",
-   "authentication": "Enrollment ceremony",
-   "protected_target": "Host identities",
-   "authority_and_persistence": "cred-broker and its certificate authority",
-   "data_class": "Host identity",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "Issues host identities; the certificate protocol stays.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "cred-broker#2739",
-   "cutover": {
-    "one_writer_rule": "cred-broker stays the only writer of enrollments. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of cred-broker and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "cred-broker",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": [
-    "cli:cred-broker:cred-broker-enroll"
-   ]
-  },
-  {
-   "id": "cred-broker:protected-intent",
-   "repository": "cred-broker",
-   "owner": "cred-broker",
-   "name": "Protected intent and effect readout protocol",
-   "source": {
-    "revision": "fe6887f68fca80d3fbd92940e04475a7e7968356",
-    "evidence": [
-     {
-      "path": "src/cred_broker/protected_intent_protocol.py",
-      "sha256": "8046ab61354115a2bd526b20c79188f9cf944461f37f65cbf7eaf93409fa0b62"
-     },
-     {
-      "path": "src/cred_broker/protected_intent_readout_protocol.py",
-      "sha256": "a9537a2f17ed90e85d24274c6b5bbed85778758910eb54a877e9334a05609277"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "unknown"
-   },
-   "producer": "cred-broker",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "vuoro reconciler",
-      "kind": "source",
-      "evidence": "vuoro:packages/vuoro-reconciler/src/vuoro_reconciler/protected_copy_codec.py",
-      "migration_owner": "cred-broker#2739"
-     }
-    ]
-   },
-   "supported_versions": "unknown",
-   "contract": "HTTPS/JSON protected routes; intent digest and readout",
-   "authentication": "Private route, step-up approval",
-   "protected_target": "Protected effects",
-   "authority_and_persistence": "cred-broker; intents stay with sprintctl",
-   "data_class": "Effect intents",
-   "retention": "unknown",
-   "delivery": "An ambiguous POST is never retried",
-   "traffic": "Not measured.",
-   "required_outcome": "Consumers use a contract generated from the owner package.",
-   "disposition": "migrate",
-   "rationale": "Exact-operation binding has to be typed and versioned end to end.",
-   "target_package": "Domain package authored in TypeSpec (EC-02, vuoro#2735)",
-   "generated_projection": "JSON Schema 2020-12 for discovery, OpenAPI for HTTP, generated clients (EC-03, agentops#2736)",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "cred-broker#2739",
-   "cutover": {
-    "one_writer_rule": "cred-broker stays the only writer of acceptances. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of cred-broker and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "cred-broker",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": [
-    "ec01-cred-broker-protected-intent-readout-v1"
-   ]
-  },
-  {
-   "id": "cred-broker:identity-documents",
-   "repository": "cred-broker",
-   "owner": "cred-broker",
-   "name": "OpenID configuration and key set",
-   "source": {
-    "revision": "fe6887f68fca80d3fbd92940e04475a7e7968356",
-    "evidence": [
-     {
-      "path": "src/cred_broker/server.py",
-      "sha256": "0bbb98ed3211103b0b26f8f959ac0814da470110987b16c246e4d77439e684a1"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "unknown"
-   },
-   "producer": "cred-broker",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "OpenID Connect Discovery 1.0",
-   "contract": "OpenID Connect discovery and JWKS",
-   "authentication": "Public read",
-   "protected_target": "unknown",
-   "authority_and_persistence": "cred-broker",
-   "data_class": "Public keys",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "External standard read by forges.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": []
-  },
-  {
-   "id": "cred-broker:administration",
-   "repository": "cred-broker",
-   "owner": "cred-broker",
-   "name": "Session administration, revocation and migration commands",
-   "source": {
-    "revision": "fe6887f68fca80d3fbd92940e04475a7e7968356",
-    "evidence": [
-     {
-      "path": "pyproject.toml",
-      "sha256": "a30c5b2aed6899cb706bdd91668fc8ba884a249fedcd129d071ead60b99ede82"
-     }
-    ],
-    "covers": [
-     "entry:cred-broker-session-admin",
-     "entry:cred-broker-session-revoke",
-     "entry:cred-broker-migrate"
-    ]
-   },
-   "live_observation": {
-    "state": "unknown"
-   },
-   "producer": "cred-broker",
-   "consumers": {
-    "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
-   },
-   "supported_versions": "unknown",
-   "contract": "CLI",
-   "authentication": "Operator",
-   "protected_target": "unknown",
-   "authority_and_persistence": "cred-broker",
-   "data_class": "Session records",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "Used only by the broker operator inside its own release.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": [
-    "cli:cred-broker:cred-broker-session-admin",
-    "cli:cred-broker:cred-broker-migrate"
-   ]
   },
   {
    "id": "cred-broker-public:broker",
@@ -2790,16 +2049,17 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "cred-broker-public",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "HTTPS/JSON server and CLI",
-   "authentication": "As cred-broker",
+   "authentication": "unknown",
    "protected_target": "Provider credentials",
    "authority_and_persistence": "cred-broker",
    "data_class": "Authorization decisions",
@@ -2808,7 +2068,7 @@
    "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
-   "rationale": "The same contract as the maintained broker, at an older point; it must follow or say it does not.",
+   "rationale": "The public extraction of the broker. It follows the protected-operation contracts, or says it does not.",
    "target_package": "unknown",
    "generated_projection": "unknown",
    "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
@@ -2840,23 +2100,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "work-consumers-20261215"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
-    "population": "known",
-    "basis": "One installed service, observed 2026-12-23 on the devbox; the workstation and infra have no such unit.",
-    "known": [
-     {
-      "name": "devbox adapter service",
-      "kind": "observed",
-      "evidence": "work-consumers-20261215",
-      "migration_owner": "agentops#2742"
-     }
-    ]
+    "population": "unknown",
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "14 owner operations pinned",
    "contract": "Calls the work catalog; local HTTP to opencode serve; policy file and CLI",
@@ -2866,7 +2116,7 @@
    "data_class": "Agent messages and run records",
    "retention": "unknown",
    "delivery": "Every external act follows a committed record; a launch is never repeated",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "First consumer path in the EC-00 decision.",
@@ -2917,23 +2167,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "workstation-services-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "Claude Code on the workstation",
-      "kind": "observed",
-      "evidence": "workstation-services-20261223",
-      "migration_owner": "agentops#2742"
-     }
-    ]
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "MCP over stdio, tool estate_status; estate-status/v1 JSON",
@@ -2943,7 +2183,7 @@
    "data_class": "Deployment state",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "MCP stays; the tool schema becomes a projection of the report schema.",
@@ -2987,12 +2227,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "vuoro-client 0.1.9",
    "contract": "MCP over stdio and CLI over the work catalog",
@@ -3046,23 +2287,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "workstation-services-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "Claude Code and Codex sessions",
-      "kind": "observed",
-      "evidence": "workstation-services-20261223",
-      "migration_owner": "agentops#2742"
-     }
-    ]
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI: agentops TOPIC; JSON output on many topics",
@@ -3072,7 +2303,7 @@
    "data_class": "Mixed operational records",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Each topic reads and writes typed records from the owner contracts; help text and MCP schemas are generated where a topic is an agent tool.",
    "disposition": "adapt",
    "rationale": "One script per topic, called by people, skills, timers and other repositories.",
@@ -3111,12 +2342,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "actionq",
@@ -3147,12 +2378,6 @@
       "kind": "source",
       "evidence": "bindery-core:bindery-core.dispatch.json",
       "migration_owner": "EC-19 (agentops#2752) must commission"
-     },
-     {
-      "name": "cred-broker",
-      "kind": "source",
-      "evidence": "cred-broker:cred-broker.dispatch.json",
-      "migration_owner": "cred-broker#2739"
      },
      {
       "name": "homelab-analytics",
@@ -3195,12 +2420,6 @@
       "kind": "source",
       "evidence": "vuoro:.github/workflows/ci.yml",
       "migration_owner": "vuoro#2737"
-     },
-     {
-      "name": "three private repositories",
-      "kind": "source",
-      "evidence": "private companion",
-      "migration_owner": "agentops#2736"
      }
     ]
    },
@@ -3254,29 +2473,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "workstation-services-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "Claude Code on the workstation",
-      "kind": "observed",
-      "evidence": "workstation-services-20261223",
-      "migration_owner": "agentops#2742"
-     },
-     {
-      "name": "host packages",
-      "kind": "source",
-      "evidence": "gitops-nixos repository, private companion",
-      "migration_owner": "gitops-nixos#2744"
-     }
-    ]
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Harness hook JSON on stdin, exit status, stderr text",
@@ -3286,7 +2489,7 @@
    "data_class": "Session metadata",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "The harness owns the hook protocol; the scripts are adapters to work, audit and forge tools.",
@@ -3333,7 +2536,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
@@ -3343,7 +2546,7 @@
      {
       "name": "repositories with a skills copy",
       "kind": "source",
-      "evidence": "members of agentops:projected-skills",
+      "evidence": "agentops:scripts/sync_skills.py",
       "migration_owner": "agentops#2742"
      }
     ]
@@ -3394,7 +2597,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
@@ -3466,12 +2669,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "JSON Schema files; ids in docs/contracts/SCHEMA-CATALOG.md",
@@ -3520,20 +2724,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
-    "known": [
-     {
-      "name": "one private repository that carries a copy",
-      "kind": "source",
-      "evidence": "private companion",
-      "migration_owner": "EC-19 (agentops#2752) must commission"
-     }
-    ]
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "agentops-execution/v1",
    "contract": "agentops-execution/v1 JSON",
@@ -3586,17 +2783,15 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "cluster-deployments-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
-   "supported_versions": "0.2.4 observed",
+   "supported_versions": "unknown",
    "contract": "HTTP GET for the projection, /healthz and /freshz; released image",
    "authentication": "Private network",
    "protected_target": "unknown",
@@ -3604,7 +2799,7 @@
    "data_class": "Work and deployment summary",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "A derived view, never a record; its inputs become generated clients.",
@@ -3641,12 +2836,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Loopback HTTP and CLI",
@@ -3698,12 +2894,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Files, a systemd timer script and proposal schemas",
@@ -3755,12 +2952,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "JSON files and a CLI that publishes to kctl",
@@ -3809,12 +3007,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "GitHub Pages",
@@ -3854,12 +3053,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "artifact-set.json in each set",
@@ -3914,10 +3114,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "host-clients-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "kctl",
    "consumers": {
@@ -3947,12 +3144,6 @@
       "kind": "source",
       "evidence": "agentops:scripts/metanarrative.py",
       "migration_owner": "agentops#2742"
-     },
-     {
-      "name": "host tool refresh",
-      "kind": "source",
-      "evidence": "gitops-nixos repository, private companion",
-      "migration_owner": "gitops-nixos#2744"
      }
     ]
    },
@@ -3964,7 +3155,7 @@
    "data_class": "Reviewed knowledge",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "The target state retires it at S4, after its data is imported as evidence.",
@@ -3988,7 +3179,7 @@
    ],
    "retirement_candidate": {
     "wanted_by": "TS-13 and S4 in docs/plans/2026-09-17-target-state.md",
-    "blocked_by": "Four repositories and the host tool refresh still call it, and local stores on two hosts have not been imported."
+    "blocked_by": "Repositories still call it in source, and its local stores have not all been imported."
    }
   },
   {
@@ -4014,7 +3205,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "kctl",
    "consumers": {
@@ -4084,38 +3275,22 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "actionq-census-20261215",
-     "retired-launchers-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "actionq",
    "consumers": {
     "population": "unknown",
-    "basis": "A census of four host accounts and every cluster workload on 2026-12-15, repeated in part on 2026-12-23, and a source search found the callers listed. Writers that connect to the queue database directly were not counted.",
+    "basis": "No complete consumer count exists.",
     "known": [
-     {
-      "name": "installed launchers on the workstation and the devbox agent account",
-      "kind": "observed",
-      "evidence": "actionq-census-20261215",
-      "migration_owner": "agentops#2752"
-     },
      {
       "name": "deprecated sprintctl takeup option",
       "kind": "source",
       "evidence": "sprintctl:sprintctl/commands/lifecycle.py",
       "migration_owner": "sprintctl#2738"
-     },
-     {
-      "name": "completed cluster schema job",
-      "kind": "observed",
-      "evidence": "actionq-census-20261215",
-      "migration_owner": "appservice#2743"
      }
     ]
    },
-   "supported_versions": "0.1.28; runner 0.3.4 on one account",
+   "supported_versions": "unknown",
    "contract": "CLI commands",
    "authentication": "Database credential",
    "protected_target": "Queue schema",
@@ -4123,10 +3298,10 @@
    "data_class": "Historical queue records",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "No caller remains, and history stays readable.",
    "disposition": "adapt",
-   "rationale": "No execution host uses it, but actionctl can still enqueue, claim and settle. It is not retired while that write path exists and the callers of its database are unknown.",
+   "rationale": "actionctl can still enqueue, claim and settle. It is not retired while that write path exists and the callers of its database are unknown.",
    "target_package": "unknown",
    "generated_projection": "unknown",
    "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
@@ -4173,11 +3348,7 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "actionq-census-20261215"
-    ],
-    "note": "One ready database endpoint on 2026-12-15. The live service catalog has no execution domain."
+    "state": "recorded-privately"
    },
    "producer": "actionq",
    "consumers": {
@@ -4200,7 +3371,7 @@
    "data_class": "Historical queue records",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "A writable compatibility store until the database fence in its own plan.",
@@ -4245,25 +3416,15 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "retired-launchers-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "actionq-dispatcher",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "devbox agent account, 0.1.2 installed",
-      "kind": "observed",
-      "evidence": "retired-launchers-20261223",
-      "migration_owner": "gitops-nixos#2744"
-     }
-    ]
+    "known": []
    },
-   "supported_versions": "0.2.0 in source; 0.1.2 installed",
+   "supported_versions": "0.2.0 in source",
    "contract": "CLI that always fails with a message",
    "authentication": "Local user",
    "protected_target": "unknown",
@@ -4271,16 +3432,16 @@
    "data_class": "none",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
-   "rationale": "The 0.2.0 command only explains that it is retired. One host still has the release before it.",
+   "rationale": "The 0.2.0 command only explains that it is retired.",
    "target_package": "unknown",
    "generated_projection": "unknown",
    "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
    "implementation_item": "agentops#2752",
    "cutover": {
-    "one_writer_rule": "Nothing is written. The installed 0.1.2 must be replaced or removed before the repository goes, because it is not the tombstone.",
+    "one_writer_rule": "The 0.2.0 command writes nothing.",
     "reconciliation": "Read the same owner record through both forms and compare before a consumer switches.",
     "rollback": "Point the consumer back at the previous form. There are no new records to carry back.",
     "unsupported_old_clients": "Keep reading the previous form until the window closes, then get a named refusal.",
@@ -4292,7 +3453,7 @@
    "prior_records": [],
    "retirement_candidate": {
     "wanted_by": "Its own runbook and docs/plans/agentops/2026-12-22-smaller-project-reconciliation.md",
-    "blocked_by": "Release 0.1.2 is still installed on the devbox, and one devbox account could not be read."
+    "blocked_by": "Consumers are not known."
    }
   },
   {
@@ -4323,16 +3484,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "retired-launchers-20261223"
-    ],
-    "note": "Not installed where looked."
+    "state": "recorded-privately"
    },
    "producer": "outctl",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI outctl and outctl-native; 35 JSON Schemas",
@@ -4342,7 +3500,7 @@
    "data_class": "Command output",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
    "disposition": "retain",
    "rationale": "Frozen research result; the operator directed that small projects are retained for their concepts.",
@@ -4375,15 +3533,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "cluster-deployments-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "sovite",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "0.1.25 in source",
    "contract": "HTTP/JSON under /api, OpenAPI at /api/openapi.json; MCP mapping in the same module",
@@ -4393,7 +3549,7 @@
    "data_class": "Job inputs and results by data class",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "Internal HTTP API without a task in the plan; the plan predates it.",
@@ -4444,31 +3600,18 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "sovite",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "vuoro demo",
       "kind": "source",
       "evidence": "vuoro:packages/vuoro-demo/pyproject.toml",
       "version": "sovite-platform 0.1.16"
-     },
-     {
-      "name": "hosted service, repair contract and SDK",
-      "kind": "source",
-      "evidence": "source of the private vuoro-cloud repository",
-      "version": "sovite-platform 0.1.25",
-      "migration_owner": "none needed: retained"
-     },
-     {
-      "name": "host packages",
-      "kind": "source",
-      "evidence": "source of the private gitops-nixos repository",
-      "migration_owner": "none needed: retained"
      }
     ]
    },
@@ -4518,23 +3661,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "cluster-deployments-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "sovite",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "host packages",
-      "kind": "source",
-      "evidence": "private companion",
-      "migration_owner": "gitops-nixos#2744"
-     }
-    ]
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "HTTP/JSON and long-running commands",
@@ -4544,7 +3677,7 @@
    "data_class": "Job inputs and results",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "Runtime adapters around native inference and compute APIs.",
@@ -4587,20 +3720,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "sovite",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
-    "known": [
-     {
-      "name": "operator cluster",
-      "kind": "observed",
-      "evidence": "cluster-deployments-20261223",
-      "migration_owner": "appservice#2743"
-     }
-    ]
+    "known": []
    },
    "supported_versions": "platform v1alpha2",
    "contract": "YAML validated by JSON Schema; Helm values",
@@ -4652,23 +3778,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "host-clients-20261223",
-     "workstation-services-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "lanectl",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
     "known": [
-     {
-      "name": "workstation timer and session hook",
-      "kind": "observed",
-      "evidence": "workstation-services-20261223",
-      "migration_owner": "gitops-nixos#2744"
-     },
      {
       "name": "homelab-analytics lane deployment",
       "kind": "source",
@@ -4685,7 +3801,7 @@
    "data_class": "Work releases and run results",
    "retention": "unknown",
    "delivery": "The journal is recovery state; only the owner grants a lease",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "Runs implementation lanes; the plan has no task for it.",
@@ -4720,7 +3836,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "lanectl",
    "consumers": {
@@ -4790,20 +3906,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "lanectl",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
-    "known": [
-     {
-      "name": "scheduled cluster jobs",
-      "kind": "source",
-      "evidence": "manifests in the private appservice repository",
-      "migration_owner": "none needed: retained"
-     }
-    ]
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "OpenAI-compatible HTTP on loopback or a Unix socket",
@@ -4847,7 +3956,8 @@
    "producer": "lanectl",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Commands with JSON input and output",
@@ -4900,20 +4010,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "acceptance-lab",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
-    "known": [
-     {
-      "name": "one private repository",
-      "kind": "source",
-      "evidence": "private companion",
-      "migration_owner": "local-inference#2746"
-     }
-    ]
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI, five JSON Schemas, hash-chained SQLite event store",
@@ -4967,22 +4070,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "cluster-deployments-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "homelab-analytics",
    "consumers": {
     "population": "unknown",
     "basis": "No complete consumer count exists.",
     "known": [
-     {
-      "name": "web client",
-      "kind": "observed",
-      "evidence": "cluster-deployments-20261223",
-      "migration_owner": "homelab-analytics#2747"
-     },
      {
       "name": "agent MCP server",
       "kind": "source",
@@ -5005,7 +4099,7 @@
    "data_class": "Personal household data; stays local",
    "retention": "unknown",
    "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "Consumers use a contract generated from the owner package.",
    "disposition": "migrate",
    "rationale": "Commitment, publication and outcome references move to generated contracts.",
@@ -5048,12 +4142,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "homelab-analytics",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "MCP 2025-06-18",
    "contract": "MCP over stdio, JSON-RPC 2.0",
@@ -5102,15 +4197,13 @@
     ]
    },
    "live_observation": {
-    "state": "observed",
-    "observations": [
-     "cluster-deployments-20261223"
-    ]
+    "state": "recorded-privately"
    },
    "producer": "homelab-analytics",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI and a small HTTP operations endpoint",
@@ -5120,7 +4213,7 @@
    "data_class": "Personal household data",
    "retention": "unknown",
    "delivery": "Only a completed or failed dispatch can be retried",
-   "traffic": "Presence observed, volume not measured.",
+   "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
    "rationale": "Batch jobs over the same records.",
@@ -5166,24 +4259,18 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "scribectl",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "Obsidian quick-add script",
       "kind": "source",
       "evidence": "scribectl:ops/obsidian/quickadd/scripts/new-card.js",
       "migration_owner": "scribectl#2748"
-     },
-     {
-      "name": "one private repository",
-      "kind": "source",
-      "evidence": "private companion",
-      "migration_owner": "EC-19 (agentops#2752) must commission"
      }
     ]
    },
@@ -5246,12 +4333,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "aligned-equity",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "homelab-analytics registry entry",
@@ -5316,12 +4403,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "browser-workbench",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI; run-spec and result JSON; six JSON Schemas; local HTTP bridge",
@@ -5373,7 +4461,7 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "browser-workbench",
    "consumers": {
@@ -5426,12 +4514,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "browser-workbench",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "0.1.0",
    "contract": "JSON Schemas and corpus",
@@ -5474,12 +4563,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "bindery-core",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "game.engine.v1",
    "contract": "Protobuf game.engine.v1, four unary gRPC methods",
@@ -5526,12 +4616,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "bindery-core",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "bindery-ra2-adapter",
@@ -5578,12 +4668,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "bindery-core",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Custom resource definitions in the bindery.platform group",
@@ -5626,12 +4717,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "bindery-ra2-adapter",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Protobuf from ra2yrproto over WebSocket or HTTP",
@@ -5666,12 +4758,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "ra2yrcpp",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "bindery-ra2-adapter",
@@ -5713,12 +4805,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "ra2yrproto",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "bindery-ra2-adapter",
@@ -5771,12 +4863,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "hostproto-semantics",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "hostproto-mcp-playwright",
@@ -5847,12 +4939,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "hostproto-mcp-playwright",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "MCP 2026-07-28",
    "contract": "MCP 2026-07-28 over HTTP and stdio, six tools",
@@ -5894,12 +4987,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "hostproto-dap-core",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "hostproto-dap-debugpy",
@@ -5953,12 +5046,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "hostproto-dap-debugpy",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "MCP 2026-07-28",
    "contract": "MCP 2026-07-28; Debug Adapter Protocol",
@@ -6000,12 +5094,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "hostproto-dap-delve",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "MCP 2026-07-28",
    "contract": "MCP 2026-07-28; Debug Adapter Protocol",
@@ -6054,12 +5149,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "hostproto-a2a-worker",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "A2A 1.0",
    "contract": "A2A 1.0 JSON-RPC; work-order JSON Schema",
@@ -6106,7 +5202,8 @@
    "producer": "counterfactual-ops",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "HTTP/JSON under /api/v1; CLI cfo and cfo-web",
@@ -6163,12 +5260,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "flowlab",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI; two JSON Schemas; reads auditctl NDJSON",
@@ -6228,12 +5326,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "box",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "JSON Schema events and service contracts; CLI box-validate",
@@ -6282,12 +5381,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "cluster-rebootstrap",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Go CLI over files",
@@ -6332,12 +5432,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "cluster-alignment-mvp",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "manifest.json and a Python script",
@@ -6381,7 +5482,8 @@
    "producer": "cv-studio",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Local HTTP form application and exported files",
@@ -6431,7 +5533,8 @@
    "producer": "listening-room",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "MCP over HTTP at /mcp, WebSocket desktop link, MP3 streams",
@@ -6467,12 +5570,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "ha-elisa-kotiakku",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Home Assistant integration; vendor HTTPS API with an API key",
@@ -6518,12 +5622,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "kotona.app",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "HTML, atlas JSON and agent-skills index",
@@ -6558,12 +5663,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "mta-sts.kotona.app",
    "consumers": {
     "population": "unknown",
-    "basis": "No complete consumer count exists."
+    "basis": "No complete consumer count exists.",
+    "known": []
    },
    "supported_versions": "STSv1",
    "contract": "MTA-STS policy file over HTTPS",
@@ -6605,12 +5711,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "homelab-gitops-template",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Flux and Kubernetes YAML",
@@ -6657,12 +5764,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "datacluster-template",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "sparkoperator.k8s.io/v1beta2",
    "contract": "SparkApplication v1beta2, Terraform, Flux YAML",
@@ -6687,66 +5795,6 @@
    ]
   },
   {
-   "id": "worldwindow-kernel:command",
-   "repository": "worldwindow-kernel",
-   "owner": "worldwindow-kernel",
-   "name": "Scene kernel command and scene files",
-   "source": {
-    "revision": "c9505a8edcb57e78e00dedd63cac234c01c42a8c",
-    "evidence": [
-     {
-      "path": "pyproject.toml",
-      "sha256": "dd81a76aa82b534209cb96b9371fe28867204d3c4d29ac567f7a302f44938a06"
-     },
-     {
-      "path": "README.md",
-      "sha256": "dfe9e0159b87dc21417616fb6f645af2efce5cb031f2e20ad98c8144c3337cdc"
-     }
-    ],
-    "covers": [
-     "entry:worldwindow"
-    ]
-   },
-   "live_observation": {
-    "state": "unknown"
-   },
-   "producer": "worldwindow-kernel",
-   "consumers": {
-    "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
-    "known": [
-     {
-      "name": "listening-room scene import",
-      "kind": "source",
-      "evidence": "listening-room:src/scene_import.py"
-     },
-     {
-      "name": "one private repository",
-      "kind": "source",
-      "evidence": "private companion"
-     }
-    ]
-   },
-   "supported_versions": "unknown",
-   "contract": "CLI and scene package files",
-   "authentication": "Local user",
-   "protected_target": "unknown",
-   "authority_and_persistence": "worldwindow-kernel (Git files)",
-   "data_class": "Creative assets",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "Creative tool with its own file formats; no estate service calls it.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": []
-  },
-  {
    "id": "sprintctl-bootstrap-template:example",
    "repository": "sprintctl-bootstrap-template",
    "owner": "sprintctl",
@@ -6764,12 +5812,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "sprintctl-bootstrap-template",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Makefile",
@@ -6804,12 +5853,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "decimal-iron",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "CLI and a byte-stream terminal",
@@ -6831,765 +5881,6 @@
    "prior_records": []
   },
   {
-   "id": "vuoro-cloud:gateway-and-control",
-   "repository": "vuoro-cloud",
-   "owner": "vuoro-cloud",
-   "name": "Hosted gateway and control API",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "observed",
-    "observations": [
-     "hosted-discovery-20261223"
-    ]
-   },
-   "producer": "vuoro-cloud",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "HTTPS/JSON: /.well-known/vuoro, /api/control/v1, proxied service API",
-   "authentication": "Browser session, OAuth or token, then a short-lived signed assertion",
-   "protected_target": "Workspaces and grants",
-   "authority_and_persistence": "vuoro-cloud control database; domain records stay with their owners",
-   "data_class": "Tenant identity and grants",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
-   "required_outcome": "Consumers use a contract generated from the owner package.",
-   "disposition": "migrate",
-   "rationale": "Internal HTTP edge of the hosted service.",
-   "target_package": "Hosting control package",
-   "generated_projection": "JSON Schema 2020-12 for discovery, OpenAPI for HTTP, generated clients (EC-03, agentops#2736)",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "vuoro-cloud#2741",
-   "cutover": {
-    "one_writer_rule": "vuoro-cloud stays the only writer of workspaces and grants. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of vuoro-cloud and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "vuoro-cloud",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "vuoro-cloud:connector-mcp",
-   "repository": "vuoro-cloud",
-   "owner": "vuoro-cloud",
-   "name": "Hosted MCP connector and OAuth",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "vuoro-cloud",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "MCP over HTTP with OAuth 2.1",
-   "authentication": "OAuth 2.1",
-   "protected_target": "Workspace work state",
-   "authority_and_persistence": "sprintctl through the tenant runtime",
-   "data_class": "Work items",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "MCP and OAuth are external protocols; the tools are projections.",
-   "target_package": "unknown",
-   "generated_projection": "MCP tool schemas",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "vuoro-cloud#2741",
-   "cutover": {
-    "one_writer_rule": "sprintctl stays the only writer of work records. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of sprintctl and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "sprintctl",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "vuoro-cloud:tenant-runtime",
-   "repository": "vuoro-cloud",
-   "owner": "vuoro-cloud",
-   "name": "Tenant controller, runtime schema maps and release manifest",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "observed",
-    "observations": [
-     "hosted-discovery-20261223"
-    ]
-   },
-   "producer": "vuoro-cloud",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Kubernetes resources and JSON manifests",
-   "authentication": "Cluster identity",
-   "protected_target": "Tenant runtimes",
-   "authority_and_persistence": "vuoro-cloud controller",
-   "data_class": "Deployment state",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "Binds each workspace to one runtime version.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "vuoro-cloud#2741",
-   "cutover": {
-    "one_writer_rule": "The tenant controller stays the only writer of tenant runtimes. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of The tenant controller and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "The tenant controller",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "vuoro-cloud:operator-cli",
-   "repository": "vuoro-cloud",
-   "owner": "vuoro-cloud",
-   "name": "Hosted service command line",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "apps/operator-projection/RELEASE.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "vuoro-cloud",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "CLI over the control API",
-   "authentication": "Operator sign-in",
-   "protected_target": "Control API",
-   "authority_and_persistence": "vuoro-cloud",
-   "data_class": "Tenant administration",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "Consumers use a contract generated from the owner package.",
-   "disposition": "migrate",
-   "rationale": "A hand-written client of the control API.",
-   "target_package": "unknown",
-   "generated_projection": "Generated client",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "vuoro-cloud#2741",
-   "cutover": {
-    "one_writer_rule": "vuoro-cloud stays the only writer of workspaces and grants. The old and the new binding call the same owner transaction and keep no state of their own, so moving a consumer never moves the writer.",
-    "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Point the consumer back at the previous binding, which stays served through the compatibility window. Records written through the new binding stay in the store of vuoro-cloud and remain readable, because both bindings share it.",
-    "unsupported_old_clients": "Refused at the handshake or schema check with a named incompatibility; never answered with a guessed or partial result.",
-    "authoritative_writer": "vuoro-cloud",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "appservice:desired-state",
-   "repository": "appservice",
-   "owner": "appservice",
-   "name": "Cluster desired state",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "appservice",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Flux and Kubernetes YAML in Git",
-   "authentication": "Git and cluster identity",
-   "protected_target": "Operator cluster",
-   "authority_and_persistence": "The appservice Git repository",
-   "data_class": "Deployment configuration",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "Flux, Kubernetes and the platform products own these protocols.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": []
-  },
-  {
-   "id": "appservice:operational-bindings",
-   "repository": "appservice",
-   "owner": "appservice",
-   "name": "Service discovery, identity, telemetry, backup and restore bindings",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-     },
-     {
-      "document": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "appservice",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Kubernetes manifests, jobs and scripts",
-   "authentication": "Cluster identity",
-   "protected_target": "Estate services",
-   "authority_and_persistence": "appservice",
-   "data_class": "Operational state and backups",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "The bindings between estate services and native infrastructure.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "appservice#2743",
-   "cutover": {
-    "one_writer_rule": "appservice is the only producer of each binding, and one file is written in one format version. A file is never written by the old and the new producer together.",
-    "reconciliation": "Decode existing files with the new reader and compare identity and digest; the original bytes are kept.",
-    "rollback": "Return to the previous producer. Files already written in the new version keep their bytes and version id; the reader that understands them stays available, and they are not rewritten.",
-    "unsupported_old_clients": "A reader that does not know the version id refuses the file and says which version it saw.",
-    "authoritative_writer": "appservice",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "gitops-nixos:host-packages",
-   "repository": "gitops-nixos",
-   "owner": "gitops-nixos",
-   "name": "Host packages, services and client profiles",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "gitops-nixos",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Nix modules and packages; systemd units",
-   "authentication": "Host administrator",
-   "protected_target": "Workstation, devbox and infra",
-   "authority_and_persistence": "gitops-nixos",
-   "data_class": "Host configuration",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "Installs the clients, hooks and adapters that the other boundaries name.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "gitops-nixos#2744",
-   "cutover": {
-    "one_writer_rule": "gitops-nixos is the only producer of a host generation, and one file is written in one format version. A file is never written by the old and the new producer together.",
-    "reconciliation": "Decode existing files with the new reader and compare identity and digest; the original bytes are kept.",
-    "rollback": "Switch the host back to the previous generation. Service records written meanwhile stay with their owners.",
-    "unsupported_old_clients": "A reader that does not know the version id refuses the file and says which version it saw.",
-    "authoritative_writer": "gitops-nixos",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "gitops-nixos:evidence-jobs",
-   "repository": "gitops-nixos",
-   "owner": "gitops-nixos",
-   "name": "Audit shard collection and archive health jobs",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/runbooks/dev-environments.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "observed",
-    "observations": [
-     "workstation-services-20261223"
-    ]
-   },
-   "producer": "gitops-nixos",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "systemd timers and scripts",
-   "authentication": "Host user",
-   "protected_target": "Audit archive",
-   "authority_and_persistence": "auditctl for events; the archive repository for copies",
-   "data_class": "Audit events",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Presence observed, volume not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "Batch jobs that move the audit shards.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "auditctl#2740",
-   "cutover": {
-    "one_writer_rule": "The archive publisher is the only writer of archived shards until its records are reconciled; the writer then moves once, at a recorded point. Dual writing is refused, and shadow reads are not a second writer.",
-    "reconciliation": "Count and digest the records on both sides, keep original ids and bytes, and record every gap before the writer moves.",
-    "rollback": "Before the writer moves, stop the import and discard the copy. After it moves, make the new store read-only, export its new records with their original ids, and import them before the old writer is enabled again.",
-    "unsupported_old_clients": "An old writer is refused by the store itself, not by convention.",
-    "authoritative_writer": "The archive publisher",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "audit-archive:shards",
-   "repository": "audit-archive",
-   "owner": "auditctl",
-   "name": "Archived audit shards",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/runbooks/dev-environments.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "audit-archive",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "NDJSON files in Git",
-   "authentication": "Forge credential",
-   "protected_target": "unknown",
-   "authority_and_persistence": "The archive publisher",
-   "data_class": "Audit events",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "Original evidence bytes, never rewritten.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": []
-  },
-  {
-   "id": "datacluster:compute-observations",
-   "repository": "datacluster",
-   "owner": "datacluster",
-   "name": "Compute, cost and teardown observations",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "datacluster",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Kubernetes, Terraform and provider interfaces",
-   "authentication": "Provider credential",
-   "protected_target": "Compute resources",
-   "authority_and_persistence": "datacluster",
-   "data_class": "Cost and usage",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "The plan adapts observations and keeps the provider-native compute interfaces.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "datacluster#2745",
-   "cutover": {
-    "one_writer_rule": "No state is written through this boundary. The compute provider stays the only writer of what it shows; the old and new forms are projections of it.",
-    "reconciliation": "Read the same owner record through both forms and compare before a consumer switches.",
-    "rollback": "Point the consumer back at the previous form. There are no new records to carry back.",
-    "unsupported_old_clients": "Keep reading the previous form until the window closes, then get a named refusal.",
-    "authoritative_writer": "The compute provider",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "local-inference:model-endpoint",
-   "repository": "local-inference",
-   "owner": "local-inference",
-   "name": "Local model endpoint",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/runbooks/resident-execution-paths.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "local-inference",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "OpenAI-compatible HTTP on the workstation",
-   "authentication": "Loopback; a guarded peer for one other host",
-   "protected_target": "Local GPU",
-   "authority_and_persistence": "none",
-   "data_class": "Prompts; stay local",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "External OpenAI-compatible inference protocol.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": []
-  },
-  {
-   "id": "local-inference:serving-metadata",
-   "repository": "local-inference",
-   "owner": "local-inference",
-   "name": "Model, profile and routing metadata",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/runbooks/resident-execution-paths.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "local-inference",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "YAML configuration and benchmark records",
-   "authentication": "File read",
-   "protected_target": "unknown",
-   "authority_and_persistence": "local-inference",
-   "data_class": "Model metadata",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "Read by several clients as configuration.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "local-inference#2746",
-   "cutover": {
-    "one_writer_rule": "local-inference is the only producer of each profile, and one file is written in one format version. A file is never written by the old and the new producer together.",
-    "reconciliation": "Decode existing files with the new reader and compare identity and digest; the original bytes are kept.",
-    "rollback": "Return to the previous producer. Files already written in the new version keep their bytes and version id; the reader that understands them stays available, and they are not rewritten.",
-    "unsupported_old_clients": "A reader that does not know the version id refuses the file and says which version it saw.",
-    "authoritative_writer": "local-inference",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "frontier-weave:project-evidence",
-   "repository": "frontier-weave",
-   "owner": "frontier-weave",
-   "name": "Project evidence, work and attestation interfaces",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "frontier-weave",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "recorded privately",
-   "authentication": "unknown",
-   "protected_target": "unknown",
-   "authority_and_persistence": "frontier-weave",
-   "data_class": "Project evidence",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "The plan maps them to generated clients and keeps the domain decisions.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "frontier-weave#2749",
-   "cutover": {
-    "one_writer_rule": "frontier-weave is the only producer of project evidence, and one file is written in one format version. A file is never written by the old and the new producer together.",
-    "reconciliation": "Decode existing files with the new reader and compare identity and digest; the original bytes are kept.",
-    "rollback": "Return to the previous producer. Files already written in the new version keep their bytes and version id; the reader that understands them stays available, and they are not rewritten.",
-    "unsupported_old_clients": "A reader that does not know the version id refuses the file and says which version it saw.",
-    "authoritative_writer": "frontier-weave",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": []
-  },
-  {
-   "id": "hostproto:frozen-specification",
-   "repository": "hostproto",
-   "owner": "hostproto",
-   "name": "Frozen browser-host specification",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": ".project/sources/20-portfolio-disposition.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "hostproto",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Specification package with JSON Schemas",
-   "authentication": "unknown",
-   "protected_target": "unknown",
-   "authority_and_persistence": "hostproto",
-   "data_class": "Specification",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "Retired as a design study; kept as reference.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": []
-  },
-  {
-   "id": "render-fabric:batch-proof",
-   "repository": "render-fabric",
-   "owner": "render-fabric",
-   "name": "Bounded batch execution proof",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": ".project/sources/20-portfolio-disposition.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "render-fabric",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Typed requests over a local broker",
-   "authentication": "unknown",
-   "protected_target": "unknown",
-   "authority_and_persistence": "render-fabric (SQLite)",
-   "data_class": "Render jobs",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
-   "disposition": "retain",
-   "rationale": "The register marks it retired, but its consumers are not known, so it stays as it is.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "not-applicable: retained",
-   "implementation_item": "none needed: retained",
-   "cutover": "not-applicable: retained",
-   "prior_records": [],
-   "retirement_candidate": {
-    "wanted_by": "Disposition register, .project/sources/20-portfolio-disposition.md",
-    "blocked_by": "Consumers are not known."
-   }
-  },
-  {
-   "id": "knowledge-base:prose-store",
-   "repository": "knowledge-base",
-   "owner": "knowledge-base",
-   "name": "Rendered knowledge store",
-   "source": {
-    "revision": "recorded-privately",
-    "evidence": [
-     {
-      "document": ".project/sources/20-portfolio-disposition.md"
-     }
-    ]
-   },
-   "live_observation": {
-    "state": "recorded-privately"
-   },
-   "producer": "knowledge-base",
-   "consumers": {
-    "population": "unknown",
-    "basis": "No complete consumer count exists."
-   },
-   "supported_versions": "unknown",
-   "contract": "Markdown files with an index",
-   "authentication": "Forge credential",
-   "protected_target": "unknown",
-   "authority_and_persistence": "knowledge-base (Git files)",
-   "data_class": "Knowledge notes",
-   "retention": "unknown",
-   "delivery": "unknown",
-   "traffic": "Not measured.",
-   "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
-   "disposition": "adapt",
-   "rationale": "The register retires it, but the target state names no home for its text.",
-   "target_package": "unknown",
-   "generated_projection": "unknown",
-   "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
-   "implementation_item": "EC-19 (agentops#2752) must commission",
-   "cutover": {
-    "one_writer_rule": "knowledge-base is the only writer of its notes until its records are reconciled; the writer then moves once, at a recorded point. Dual writing is refused, and shadow reads are not a second writer.",
-    "reconciliation": "Count and digest the records on both sides, keep original ids and bytes, and record every gap before the writer moves.",
-    "rollback": "Before the writer moves, stop the import and discard the copy. After it moves, make the new store read-only, export its new records with their original ids, and import them before the old writer is enabled again.",
-    "unsupported_old_clients": "An old writer is refused by the store itself, not by convention.",
-    "authoritative_writer": "knowledge-base",
-    "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
-    "removal_evidence": "not yet: owed at removal",
-    "fault_injection": "not run: owed by EC-20 (acceptance-lab#2753)"
-   },
-   "prior_records": [],
-   "retirement_candidate": {
-    "wanted_by": "Disposition register, .project/sources/20-portfolio-disposition.md",
-    "blocked_by": "Readers are not known, and no successor home is named."
-   }
-  },
-  {
    "id": "agentops:repository-ci",
    "repository": "agentops",
    "owner": "agentops",
@@ -7603,12 +5894,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "known",
-    "basis": "A workflow is run only by the forge that hosts its repository."
+    "basis": "A workflow is run only by the forge that hosts its repository.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "GitHub and Forgejo Actions YAML",
@@ -7660,14 +5952,6 @@
       ".github/workflows/*"
      ],
      "count": 3
-    },
-    {
-     "repository": "cred-broker",
-     "owner": "cred-broker",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 1
     },
     {
      "repository": "cred-broker-public",
@@ -7884,14 +6168,6 @@
       ".github/workflows/*"
      ],
      "count": 1
-    },
-    {
-     "repository": "worldwindow-kernel",
-     "owner": "worldwindow-kernel",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 1
     }
    ]
   },
@@ -7913,12 +6189,12 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "agentops validators and skill sync",
@@ -7943,12 +6219,6 @@
       "kind": "source",
       "evidence": "outctl:verification/w0_baseline.py",
       "migration_owner": "agentops#2752"
-     },
-     {
-      "name": "one private repository",
-      "kind": "source",
-      "evidence": "private companion",
-      "migration_owner": "appservice#2743"
      },
      {
       "name": "lanectl resident module",
@@ -8033,14 +6303,6 @@
      "owner": "auditctl",
      "covers": [
       "auditctl.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "cred-broker",
-     "owner": "cred-broker",
-     "covers": [
-      "cred-broker.dispatch.json"
      ],
      "count": 1
     },
@@ -8187,14 +6449,6 @@
       "homelab-gitops-template.dispatch.json"
      ],
      "count": 1
-    },
-    {
-     "repository": "worldwindow-kernel",
-     "owner": "worldwindow-kernel",
-     "covers": [
-      "worldwindow-kernel.dispatch.json"
-     ],
-     "count": 1
     }
    ]
   },
@@ -8213,17 +6467,17 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Copies and callers elsewhere were not counted.",
     "known": [
      {
       "name": "native agent sessions in each repository",
       "kind": "source",
-      "evidence": "the member repositories",
+      "evidence": "agentops:scripts/sync_skills.py",
       "migration_owner": "agentops#2742"
      }
     ]
@@ -8271,14 +6525,6 @@
       ".agents/skills/*"
      ],
      "count": 16
-    },
-    {
-     "repository": "cred-broker",
-     "owner": "cred-broker",
-     "covers": [
-      ".agents/skills/*"
-     ],
-     "count": 1
     },
     {
      "repository": "actionq-dispatcher",
@@ -8353,12 +6599,13 @@
     ]
    },
    "live_observation": {
-    "state": "unknown"
+    "state": "recorded-privately"
    },
    "producer": "agentops",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched every listed repository for a path into another repository's scripts, 2026-12-23. Hits are separate boundaries."
+    "basis": "Searched every listed repository for a path into another repository's scripts, 2026-12-23. Hits are separate boundaries.",
+    "known": []
    },
    "supported_versions": "unknown",
    "contract": "Shell, Python and Node scripts",
@@ -8395,14 +6642,6 @@
       "scripts/*"
      ],
      "count": 8
-    },
-    {
-     "repository": "cred-broker",
-     "owner": "cred-broker",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 2
     },
     {
      "repository": "outctl",
@@ -8548,16 +6787,27 @@
       "scripts/*"
      ],
      "count": 5
-    },
-    {
-     "repository": "worldwindow-kernel",
-     "owner": "worldwindow-kernel",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 4
     }
    ]
   }
- ]
+ ],
+ "counts": {
+  "repositories_listed": 44,
+  "boundaries": 95,
+  "family_members": 82,
+  "dispositions": {
+   "migrate": 21,
+   "adapt": 38,
+   "retain": 36,
+   "retire": 0
+  },
+  "consumer_population": {
+   "known": 2,
+   "source-search-only": 42,
+   "unknown": 51
+  },
+  "retirement_candidates_blocked": 9,
+  "implementation_to_commission": 9,
+  "consumer_groups_to_commission": 18
+ }
 }

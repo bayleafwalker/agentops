@@ -47,7 +47,6 @@ def test_the_committed_inventory_and_summary_pass():
     (lambda b: b["source"]["evidence"][0].update(document="docs/gone.md"), "does not exist"),
     (lambda b: b.pop("retention"), "missing field retention"),
     (lambda b: b["source"].update(revision="0" * 40), "source revision differs"),
-    (lambda b: b.update(live_observation={"state": "observed"}), "must cite a recorded observation"),
     (lambda b: b["consumers"].update(population="probably"), "consumer population must be"),
     (lambda b: b.update(implementation_item="later"), "no implementation item"),
     (lambda b: b["consumers"]["known"][0].update(migration_owner="someone"), "has no migration owner item"),
@@ -76,8 +75,14 @@ def test_a_retained_boundary_needs_owner_and_rationale(data, field, expected):
 
 def test_a_repository_without_boundary_or_reason_is_refused(data):
     data["repositories"].append({"name": "new-tool", "owner": "new-tool", "visibility": "public",
-                                 "revision": "a" * 40})
+                                 "forge": "github", "revision": "a" * 40})
     assert refused(data, "new-tool: no boundary")
+
+
+def test_an_observed_state_must_cite_an_observation(data):
+    whole = complete_with(data)
+    whole["boundaries"][0]["live_observation"] = {"state": "observed"}
+    assert any("must cite a recorded observation" in line for line in inventory.check(whole, complete=True))
 
 
 def test_an_earlier_record_cannot_drop_out(data):
@@ -91,17 +96,115 @@ def test_stale_counts_are_refused(data):
     assert refused(data, "counts are stale")
 
 
-def test_private_repositories_carry_no_source_detail(data):
-    boundary = next(b for b in data["boundaries"] if b["source"]["revision"] == inventory.PRIVATELY)
-    boundary["source"]["evidence"].append({"path": "src/x.py", "sha256": "0" * 64})
-    assert refused(data, "belongs in the companion")
+def complete_with(data: dict, *repositories: dict) -> dict:
+    """A complete inventory: the committed public rows plus the given repositories."""
+    whole = copy.deepcopy(data)
+    whole.pop("withheld")
+    whole["observations"] = {}
+    template = pick(whole, "retain")
+    for repo in repositories:
+        whole["repositories"].append({"owner": repo["name"], "revision": "a" * 40, **repo})
+        row = copy.deepcopy(template)
+        row.update(id=f"{repo['name']}:api", repository=repo["name"], prior_records=[])
+        row["source"] = {"revision": "a" * 40, "evidence": [{"path": "src/api.py", "sha256": "0" * 64}]}
+        whole["boundaries"].append(row)
+    return whole
 
 
-def test_an_unpublished_private_name_is_refused(data):
-    data["repositories"].append({"name": "never-published-name", "owner": "x", "visibility": "private",
-                                 "revision": inventory.PRIVATELY, "published_in": "README.md",
-                                 "no_interface_reason": "none"})
-    assert refused(data, "does not already name it")
+def forge_of(data: dict) -> set[str]:
+    return {inventory.forge_name(r) for r in data["repositories"]}
+
+
+def test_publishing_withholds_everything_the_forge_does_not_confirm(data):
+    whole = complete_with(
+        data,
+        {"name": "declared-private", "visibility": "private", "forge": "github"},
+        {"name": "says-public", "visibility": "public", "forge": "github"},
+        {"name": "on-forgejo", "visibility": "public", "forge": "forgejo"},
+        {"name": "same-name", "visibility": "public", "forge": "forgejo"})
+    public = inventory.publish(whole, forge_of(data) | {"same-name"})
+    text = json.dumps(public) + inventory.render(public)
+    for name in ("declared-private", "says-public", "on-forgejo", "same-name"):
+        assert name not in text
+    assert public["withheld"]["repositories"] == 4
+    assert public["withheld"]["boundaries"] == 4
+
+
+def test_a_private_row_in_the_public_document_stops_the_write(data):
+    whole = complete_with(data, {"name": "hidden", "visibility": "private", "forge": "github"})
+    leaked = copy.deepcopy(data)
+    leaked["repositories"].append(whole["repositories"][-1])
+    leaked["boundaries"].append(whole["boundaries"][-1])
+    problems = inventory.guard(leaked, whole, forge_of(data))
+    assert any("hidden: the forge does not confirm it is public" in line for line in problems)
+    assert any("hidden:api" in line for line in problems)
+
+
+def test_publish_command_writes_nothing_when_refused(data, tmp_path, monkeypatch):
+    whole = complete_with(data, {"name": "hidden", "visibility": "private", "forge": "github"})
+    next(b for b in whole["boundaries"] if b["repository"] == "vuoro")["rationale"] = "Called by hidden."
+    source, target = tmp_path / "complete.json", tmp_path / "public.json"
+    source.write_text(json.dumps(whole))
+    target.write_text("before")
+    monkeypatch.setattr(inventory, "forge_public", lambda: forge_of(data))
+    assert inventory.main([str(target), "--complete", str(source), "--publish"]) == 1
+    assert target.read_text() == "before"
+    assert not target.with_suffix(".md").exists()
+
+
+def test_an_unreachable_forge_publishes_nothing(data, tmp_path, monkeypatch):
+    source, target = tmp_path / "complete.json", tmp_path / "public.json"
+    source.write_text(json.dumps(complete_with(data)))
+
+    def unreachable():
+        raise OSError("no route")
+    monkeypatch.setattr(inventory, "forge_public", unreachable)
+    assert inventory.main([str(target), "--complete", str(source), "--publish"]) == 1
+    assert not target.exists()
+
+
+def test_consumers_and_members_from_private_sources_are_dropped(data):
+    whole = complete_with(data, {"name": "hidden", "visibility": "private", "forge": "github"})
+    entry = pick(whole, "adapt")
+    kept = len(entry["consumers"]["known"])
+    entry["consumers"]["known"] += [
+        {"name": "x", "kind": "source", "evidence": "hidden:src/a.py", "migration_owner": "vuoro#1"},
+        {"name": "y", "kind": "observed", "evidence": "a-host-listing", "migration_owner": "vuoro#1"},
+        {"name": "z", "kind": "source", "evidence": "vuoro:a.py; hidden:b.py", "migration_owner": "vuoro#1"}]
+    family = next(b for b in whole["boundaries"] if b.get("members"))
+    members = len(family["members"])
+    family["members"].append({"repository": "hidden", "owner": "hidden", "covers": ["x/*"]})
+    public = inventory.publish(whole, forge_of(data))
+    published = {b["id"]: b for b in public["boundaries"]}
+    assert len(published[entry["id"]]["consumers"]["known"]) == kept
+    assert len(published[family["id"]]["members"]) == members
+    assert public["withheld"]["consumer_groups"] == 3
+
+
+@pytest.mark.parametrize("change, expected", [
+    (lambda d: d["repositories"][0].update(forge="forgejo"), "only public GitHub repositories"),
+    (lambda d: d["repositories"][0].update(visibility="private"), "only public GitHub repositories"),
+    (lambda d: d.update(observations={"x": {"result": "y"}}), "live observations belong in the complete"),
+    (lambda d: d["boundaries"][0].update(live_observation={"state": "observed"}), "live observations belong"),
+    (lambda d: d["boundaries"][0].update(supported_versions="1.2 on the devbox"), "describes what runs"),
+    (lambda d: pick(d, "adapt")["consumers"]["known"][0].update(kind="observed"), "consumer evidence must"),
+    (lambda d: pick(d, "adapt")["consumers"]["known"][0].update(evidence="gone:x.py"), "consumer evidence must"),
+    (lambda d: d.pop("withheld"), "must count what it withholds"),
+])
+def test_the_committed_document_refuses_private_detail_without_the_forge(data, change, expected):
+    change(data)
+    assert refused(data, expected)
+
+
+def test_overrides_replace_private_wording(data):
+    whole = complete_with(data)
+    entry = pick(whole, "retain")
+    entry["supported_versions"] = "3 on the workstation"
+    assert inventory.guard(inventory.publish(whole, forge_of(data)), whole, forge_of(data))
+    entry["public"] = {"supported_versions": "unknown"}
+    public = inventory.publish(whole, forge_of(data))
+    assert inventory.guard(public, whole, forge_of(data)) == []
+    assert "public" not in next(b for b in public["boundaries"] if b["id"] == entry["id"])
 
 
 def repository(path: Path, files: dict[str, str]) -> str:
@@ -122,11 +225,12 @@ def options(**given):
 
 
 def test_a_discovered_repository_must_be_listed(data, tmp_path):
+    data["derived_checkouts"] = {"_artifacts": "Artifact sets."}
     repository(tmp_path / "agentops", {"a": "1"})
-    assert inventory.compare(data, None, options(discover=tmp_path))[0] == []
+    assert inventory.compare(data, options(discover=tmp_path))[0] == []
     repository(tmp_path / "group" / "surprise", {"a": "1"})
     repository(tmp_path / "_artifacts" / "copy", {"a": "1"})
-    bad, _ = inventory.compare(data, None, options(discover=tmp_path))
+    bad, _ = inventory.compare(data, options(discover=tmp_path))
     assert len(bad) == 1 and "surprise is missing from the inventory" in bad[0]
 
 
@@ -134,7 +238,7 @@ def test_a_work_tree_counts_as_its_main_repository(data, tmp_path):
     repository(tmp_path / "agentops", {"a": "1"})
     subprocess.run(["git", "-C", str(tmp_path / "agentops"), "worktree", "add", "-q",
                     str(tmp_path / "odd-name")], check=True, capture_output=True)
-    assert inventory.compare(data, None, options(discover=tmp_path))[0] == []
+    assert inventory.compare(data, options(discover=tmp_path))[0] == []
 
 
 def test_the_forge_list_finds_missing_and_misfiled_repositories(data, tmp_path):
@@ -142,7 +246,7 @@ def test_the_forge_list_finds_missing_and_misfiled_repositories(data, tmp_path):
     listing.write_text(json.dumps([{"name": "agentops", "visibility": "PRIVATE"},
                                    {"name": "surprise", "visibility": "PUBLIC"},
                                    {"name": "vuoro", "visibility": "PUBLIC"}]))
-    bad, _ = inventory.compare(data, None, options(forge_list=listing))
+    bad, _ = inventory.compare(data, options(forge_list=listing))
     assert len(bad) == 2
     assert "agentops: recorded as public, the forge says private" in bad[0]
     assert "surprise is missing" in bad[1]
@@ -175,25 +279,3 @@ def test_source_must_match_and_every_interface_must_be_covered(tmp_path):
     boundary["source"]["covers"].pop()
     boundary["source"]["evidence"][0]["sha256"] = "0" * 64
     assert "does not match its recorded SHA-256" in problems()[0]
-
-
-def test_the_companion_must_match_the_withheld_count(data):
-    companion = {"schema": inventory.SCHEMA, "boundaries": [], "repositories": [
-        {"name": "hidden", "owner": "x", "visibility": "private", "revision": "a" * 40,
-         "no_interface_reason": "nothing"}]}
-    assert any("withholds" in line for line in inventory.check(data, companion=companion))
-
-
-def test_source_detail_about_a_private_repository_is_refused(data):
-    private = next(r["name"] for r in data["repositories"] if r["visibility"] == "private")
-    family = next(b for b in data["boundaries"] if b.get("members"))
-    family["members"].append({"repository": private, "owner": private, "covers": ["path:x/*"], "count": 1})
-    assert refused(data, "is private; record it in the companion")
-
-
-def test_a_private_name_inside_a_longer_name_is_not_published(data, tmp_path):
-    private = next(r for r in data["repositories"] if r["visibility"] == "private")
-    document = tmp_path / "names.md"
-    document.write_text(f"{private['name']}-template")
-    private["published_in"] = str(document)
-    assert refused(data, f"{private['name']}: private, and published_in does not already name it")
