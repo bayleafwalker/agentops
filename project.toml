@@ -33,7 +33,6 @@ repository = "https://github.com/bayleafwalker/agentops.git"
 default_ref = "refs/heads/main"
 path_notes = [
   "Home repo: hosts sprintctl backlog #380 and project render sources.",
-  "The agent-cockpit operator UI is apps/web in this repository, not a separate member.",
 ]
 
 [[members]]
