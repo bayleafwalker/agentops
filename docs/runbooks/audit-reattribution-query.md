@@ -73,9 +73,12 @@ The current source snapshots are:
 | September 29 | 1,357 | 507 |
 | September 30 | 864 | 443 |
 
-The remaining records keep their original source repository. Some come from sessions
-in other repositories (gitops-nixos, appservice, cred-broker and others), which
-#2592 does not cover, and some from temporary directories with no recorded origin.
+The remaining records keep their original source repository. #2592 attributes work in
+vuoro-cloud and Vuoro checkouts and worktrees, so two groups stay out: sessions in other
+repositories (gitops-nixos, appservice, cred-broker and others), and sessions in
+temporary directories. At least 20 of the latter did vuoro-cloud work without a checkout:
+September 28 line 325 (an unpacked CI artifact), and 19 between lines 4 and 28 of
+September 30 (reviews of vuoro-cloud pull requests).
 
 The exact full sorted, newline-terminated ID-set SHA256 is
 `1975c394fc040ab56329d59ab19d7e7533eb2c7f5264e540ddb4e4d256ddba7b`.

@@ -193,12 +193,13 @@ class ArgumentRefusalTests(unittest.TestCase):
     def refusal(self, arguments, *, before=None, after=None):
         """Fail argument validation (before sending) or the client call (possibly after)."""
         operation = requests.OPERATIONS["publish"]
-        client = Mock(invoke=Mock(side_effect=after))
+        client = Mock(invoke=Mock(side_effect=after),
+                      catalog=Mock(return_value={"operations": [{"name": operation, "input_schema": {}}]}))
         owner = requests.VuoroRequestOwner.__new__(requests.VuoroRequestOwner)
         owner._ensure = lambda: client
         owner._operations = {operation}
-        owner._validators = {operation: Mock(validate=Mock(side_effect=before))}
-        owner._loop = Mock()
+        owner._validator_type = lambda schema: Mock(validate=Mock(side_effect=before))
+        owner._loop = Mock(run_until_complete=lambda value: value)
         with self.assertRaises(requests.RequestClientError) as caught:
             owner.invoke("publish", "repo", arguments)
         self.assertEqual(client.invoke.called, before is None)
@@ -215,6 +216,28 @@ class ArgumentRefusalTests(unittest.TestCase):
         _, text = self.refusal(arguments, before=self.error(
             [], "required", {"required": ["request_id", "dependants"]}))
         self.assertIn("missing: request_id", text)
+
+    def test_a_schema_the_owner_widened_later_is_used(self):
+        # The MCP server keeps one owner for its lifetime.
+        operation = requests.OPERATIONS["publish"]
+        schema = {"allowed": ["old"]}
+
+        def validator(current):
+            def validate(arguments):
+                if set(arguments) - set(current["allowed"]):
+                    raise self.error([], "additionalProperties", {"properties": dict.fromkeys(current["allowed"])})
+            return Mock(validate=validate)
+
+        client = Mock(invoke=Mock(return_value="done"), catalog=Mock(
+            side_effect=lambda: {"operations": [{"name": operation, "input_schema": dict(schema)}]}))
+        owner = requests.VuoroRequestOwner.__new__(requests.VuoroRequestOwner)
+        owner._ensure = lambda: client
+        owner._operations, owner._validator_type = {operation}, validator
+        owner._loop = Mock(run_until_complete=lambda value: value)
+        with self.assertRaises(requests.RequestClientError):
+            owner.invoke("publish", "repo", {"new": 1})
+        schema["allowed"] = ["old", "new"]
+        self.assertEqual(owner.invoke("publish", "repo", {"new": 1}), "done")
 
     def test_a_schema_error_from_the_client_call_stays_uncertain(self):
         # The owner's result is validated after the write may have committed. The same small

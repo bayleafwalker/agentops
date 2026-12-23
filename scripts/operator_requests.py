@@ -641,7 +641,7 @@ def _profile_path(raw: str | None) -> Path:
 class VuoroRequestOwner:
     """Lazy transport adapter for the released transport-only Vuoro client."""
 
-    _validators: dict[str, Any] = {}
+    _validator_type: Any = None
 
     def __init__(self, profile_path: Path) -> None:
         self.profile_path = profile_path
@@ -670,11 +670,7 @@ class VuoroRequestOwner:
                 item["name"] for item in operations
                 if isinstance(item, dict) and isinstance(item.get("name"), str)
             }
-            self._validators = {
-                item["name"]: Draft202012Validator(item["input_schema"]) for item in operations
-                if isinstance(item, dict) and item.get("name") in self._operations
-                and isinstance(item.get("input_schema"), dict)
-            }
+            self._validator_type = Draft202012Validator
         except BaseException as exc:
             if client is not None and loop is not None:
                 try:
@@ -694,6 +690,24 @@ class VuoroRequestOwner:
         self._loop, self._client = loop, client
         return client
 
+    def _check_arguments(self, client: Any, operation: str, arguments: dict[str, Any]) -> None:
+        """Refuse arguments the owner's schema refuses, before anything is sent.
+
+        The client also validates the owner's result, after a write may have committed, so a
+        schema error from its call must stay owner-transport-failed. The catalog is read per
+        call, as the client does: a long-lived MCP server must not keep an old schema."""
+        if self._validator_type is None:
+            return
+        catalog = self._loop.run_until_complete(client.catalog())  # type: ignore[union-attr]
+        schema = next((item.get("input_schema") for item in catalog["operations"]
+                       if item["name"] == operation), None)
+        if schema is None:
+            return
+        try:
+            self._validator_type(schema).validate(arguments)
+        except Exception as exc:
+            raise RequestClientError("invalid-arguments", _describe_refusal(exc, arguments)) from None
+
     def invoke(self, suffix: str, repo_id: str, arguments: Any) -> Any:
         if suffix not in OPERATIONS:
             raise RequestClientError("operation-unsupported", "unknown operator-request operation")
@@ -711,18 +725,13 @@ class VuoroRequestOwner:
                 "owner-capability-unavailable",
                 "the selected Vuoro owner lacks a required operator-request capability",
             )
-        # Checked before anything is sent. The client also validates the owner's result, after a
-        # write may have committed, so its own schema errors must stay owner-transport-failed.
-        validator = self._validators.get(operation)
-        if validator is not None:
-            try:
-                validator.validate(arguments)
-            except Exception as exc:
-                raise RequestClientError("invalid-arguments", _describe_refusal(exc, arguments)) from None
         try:
+            self._check_arguments(client, operation, arguments)
             return self._loop.run_until_complete(
                 client.invoke(operation, arguments, repo_id=repo_id)  # type: ignore[union-attr]
             )
+        except RequestClientError:
+            raise
         except Exception as exc:
             code = getattr(exc, "code", None)
             if isinstance(code, str):
