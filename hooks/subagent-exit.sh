@@ -16,6 +16,16 @@
 # The loss predicate is then a join, not a heuristic: a dispatch with no exit record.
 set -euo pipefail
 
+# This record is bookkeeping. A nonzero exit reaches the agent as stop feedback and holds up
+# its report, so a failure to gather it costs the record, says so on stderr, and nothing
+# more. A publisher failure is dropped silently, at the end.
+_never_fail() {
+  local rc=$?
+  ((rc == 0)) || echo "subagent-exit: exit not recorded (status $rc)" >&2
+  exit 0
+}
+trap _never_fail EXIT
+
 # The publisher resolver lives beside this hook. Sourcing it is best-effort by design:
 # a hook shell can arrive with a PATH that has neither readlink nor dirname on it, and a
 # hook can be copied out of its directory without the helper. Neither may cost the session
@@ -49,7 +59,8 @@ SESSION="$(printf '%s' "$EVENT" | jq -r '.session_id // "unknown"')"
 TRANSCRIPT="$(printf '%s' "$EVENT" | jq -r '.transcript_path // ""')"
 AGENT_ID="$(printf '%s' "$EVENT" | jq -r '.agent_id // .agentId // empty')"
 HARNESS_AGENT_TRANSCRIPT="$(printf '%s' "$EVENT" | jq -r '.agent_transcript_path // empty')"
-PROJ="$(printf '%s' "$EVENT" | jq -r '.cwd // ""' | xargs basename 2>/dev/null || basename "$PWD")"
+EVENT_CWD="$(printf '%s' "$EVENT" | jq -r '.cwd // ""')"
+PROJ="$(basename -- "${EVENT_CWD:-$PWD}")"
 
 AUDIT_CWD="$(auditctl_event_cwd "$EVENT")"
 
@@ -120,7 +131,7 @@ if [[ -n "$READ_TRANSCRIPT" && -f "$READ_TRANSCRIPT" ]]; then
   # (file-history-snapshot, queue-operation, turn_duration summaries) can follow it, so
   # select by type rather than taking the literal last line.
   TERM="$(tail -n 12 -- "$READ_TRANSCRIPT" 2>/dev/null \
-    | jq -s -c '[.[] | select(.type == "assistant" or .type == "user")] | last // {}' 2>/dev/null || echo '{}')"
+    | jq -s -c '[.[] | select(.type == "assistant" or .type == "user")] | last // {}' 2>/dev/null)" || TERM="{}"
 
   if [[ "$(printf '%s' "$TERM" | jq -r '.isApiErrorMessage // false')" == "true" ]]; then
     STATUS="$(printf '%s' "$TERM" | jq -r '.apiErrorStatus // empty')"
@@ -173,8 +184,11 @@ CHILDREN="[]"
 if [[ -n "$TRANSCRIPT" ]]; then
   subdir="${TRANSCRIPT%.jsonl}/subagents"
   if [[ -d "$subdir" ]]; then
+    # jq takes the first 50. `head` would close the pipe on find, which pipefail reports as a
+    # failure after jq has printed; a fallback inside the substitution then appended a second
+    # JSON document, and the hook failed for sessions with many children.
     CHILDREN="$(find "$subdir" -maxdepth 1 -name 'agent-*.jsonl' -newermt '-6 hours' 2>/dev/null \
-      | head -n 50 | jq -R -s -c 'split("\n") | map(select(length > 0))' 2>/dev/null || echo '[]')"
+      | jq -R -s -c 'split("\n") | map(select(length > 0)) | .[:50]' 2>/dev/null)" || CHILDREN="[]"
   fi
 fi
 
