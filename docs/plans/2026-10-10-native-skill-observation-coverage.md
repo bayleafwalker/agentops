@@ -390,7 +390,9 @@ Measured on 517 local Claude Code main-session transcripts, counts and structure
   `preloaded` carries its guard only when the lint passed at SessionStart. Plugin-supplied and
   `--agents` definitions are outside the lint's directories.
 - **The scan runs from the hook scripts already registered** for Stop (`log-session-cost.sh`)
-  and SubagentStop (`subagent-exit.sh`). No registration changes.
+  and SubagentStop (`subagent-exit.sh`). No registration changes. The SubagentStop scan is
+  detached, so it cannot delay or fail the agent's report; a scan of a 208 MB transcript took
+  0.8 s.
 - A slash command file and an MCP prompt produce the same record pair as a skill and are
   recorded the same way, `unresolved` when no `SKILL.md` matches.
 

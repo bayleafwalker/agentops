@@ -58,8 +58,10 @@ fi
 
 # Slash-loaded skills emit no Skill tool event, so read them from the transcript. This runs
 # before any early exit below; without the sibling script coverage simply stays unknown.
+# It runs detached: a long parent transcript must not hold up the agent's report, and a scan
+# that is lost here is repeated by the next Stop.
 if [[ -x "${_hook_src%/*}/session-skill.sh" ]]; then
-  printf '%s' "$EVENT" | "${_hook_src%/*}/session-skill.sh" --scan-skills >/dev/null 2>&1 || true
+  (printf '%s' "$EVENT" | "${_hook_src%/*}/session-skill.sh" --scan-skills) </dev/null >/dev/null 2>&1 &
 fi
 
 SESSION="$(printf '%s' "$EVENT" | jq -r '.session_id // "unknown"')"
