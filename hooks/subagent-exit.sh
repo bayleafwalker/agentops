@@ -45,6 +45,13 @@ EVENT="$(cat)"
 if printf '%s' "$EVENT" | jq -e 'has("turn_id")' >/dev/null 2>&1; then
   exit 0
 fi
+
+# Slash-loaded skills emit no Skill tool event, so read them from the transcript. This runs
+# before any early exit below; without the sibling script coverage simply stays unknown.
+if [[ -x "${_hook_src%/*}/session-skill.sh" ]]; then
+  printf '%s' "$EVENT" | "${_hook_src%/*}/session-skill.sh" --scan-skills >/dev/null 2>&1 || true
+fi
+
 SESSION="$(printf '%s' "$EVENT" | jq -r '.session_id // "unknown"')"
 TRANSCRIPT="$(printf '%s' "$EVENT" | jq -r '.transcript_path // ""')"
 AGENT_ID="$(printf '%s' "$EVENT" | jq -r '.agent_id // .agentId // empty')"

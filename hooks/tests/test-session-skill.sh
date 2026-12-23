@@ -20,6 +20,23 @@ PATH="$task_tmp/path:$PATH" "$task_tmp/repo/hooks/session-skill.sh" < "$task_tmp
 printf 'session-binding\n--record-skill\n' > "$task_tmp/expected-args"
 cmp "$task_tmp/expected-args" "$TASK_ARGS"
 cmp "$task_tmp/input" "$TASK_EVENT"
+# The Stop and SubagentStop hooks hand the same bytes to the transcript scan. Neither may
+# fail or print when the scan fails, and a Codex event never starts one.
+printf 'session-binding\n--scan-skills\n' > "$task_tmp/expected-scan"
+for hook in log-session-cost.sh subagent-exit.sh; do
+  cp "$here/../$hook" "$task_tmp/repo/hooks/$hook"
+  rm -f "$TASK_ARGS" "$TASK_EVENT"
+  printf '{"session_id":"s","transcript_path":"%s/none.jsonl"}' "$task_tmp" > "$task_tmp/stop"
+  out="$(TASK_EXIT=17 PATH="$task_tmp/path:$PATH" AGENTOPS_COST_LOG="$task_tmp/cost" \
+    AGENTOPS_GATE_LOG_DIR="$task_tmp" "$task_tmp/repo/hooks/$hook" < "$task_tmp/stop")"
+  [[ -z "$out" ]]
+  cmp "$task_tmp/expected-scan" "$TASK_ARGS"
+  cmp "$task_tmp/stop" "$TASK_EVENT"
+  rm -f "$TASK_ARGS" "$TASK_EVENT"
+  printf '{"session_id":"","turn_id":"t"}' | PATH="$task_tmp/path:$PATH" \
+    AGENTOPS_COST_LOG="$task_tmp/cost" "$task_tmp/repo/hooks/$hook"
+  [[ ! -e "$TASK_ARGS" ]]
+done
 # A failed recorder remains observational.
 TASK_EXIT=17 PATH="$task_tmp/path:$PATH" "$task_tmp/repo/hooks/session-skill.sh" < "$task_tmp/input"
 # Isolate PATH while retaining the wrapper and stub's required system tools.

@@ -373,3 +373,56 @@ leaves the path `unknown`.
    The follow-up must record these target-state dispositions before retiring
    the associated policy. A named home is required only for retained
    functionality.
+
+## 7. Implementation record (2026-12-23)
+
+### 7.1 Differences from the contract above
+
+Measured on 517 local Claude Code main-session transcripts, counts and structure only.
+
+- **The expansion must be the command record's child** (`parentUuid`), not only the next
+  user record. Commands that load nothing, such as `/clear`, were followed by an unrelated
+  `isMeta` record 5 times, which §4.3's record test alone cannot tell from a load. All 4 real
+  slash expansions had the link.
+- **An expansion the scan cannot attribute leaves it incomplete**, so `unknown`: one with no
+  command, one of a harness-local command, or a transcript named for another session.
+- **`skill-tool` is `observed` only when a declared settings layer registers the hook**, and
+  `preloaded` carries its guard only when the lint passed at SessionStart. Plugin-supplied and
+  `--agents` definitions are outside the lint's directories.
+- **The scan runs from the hook scripts already registered** for Stop (`log-session-cost.sh`)
+  and SubagentStop (`subagent-exit.sh`). No registration changes.
+- A slash command file and an MCP prompt produce the same record pair as a skill and are
+  recorded the same way, `unresolved` when no `SKILL.md` matches.
+
+### 7.2 Remaining readers, by manifest section
+
+Counted across the repositories under `/projects/dev`. "Reader" means code or a prompt that
+uses the value; shape checks are listed separately.
+
+| Section | Readers | Shape checks | Disposition |
+|---|---|---|---|
+| `skills.selected` | `sync_skills.py` | both validators; `risk_surfaces[].skills` must be a subset | keep: distribution configuration |
+| `skills.overlays` | saved workflow prompts | both validators | keep |
+| `verification` | saved workflow prompts name its commands | `validate_verification_artifacts.py`, schema | removable once the prompts read `AGENTS.md` |
+| `risk_surfaces` | `jev_shadow.py`, saved workflow prompts, `AGENTS.md`; vuoro `scripts/verification_profile.py` | `validate_verification_artifacts.py`, which homelab-gitops-template CI runs from agentops `main` and vuoro CI runs pinned | live; move, never drop |
+| `hybrid.protected_paths` | `check_protected_paths.py`, `dispatch_publish_check.py`; vuoro `scripts/verification_profile.py` | schema | live safety check; move, never drop |
+| `hybrid.hand_pass_actors` | `check_protected_paths.py` | schema | moves with `protected_paths` |
+| `hybrid.enabled`, `worker_routes`, `commands` | none here; actionq tests read their own manifest | schema `required` | removable from this repository |
+| `hybrid` worktree, timeout, cost and token limits | none | schema | removable from this repository |
+
+`sync_skills.py`, `validate_dispatch_manifest.py` and the schema therefore all still have live
+readers and stay.
+
+### 7.3 New homes
+
+- **`protected_paths` and `hand_pass_actors`**: `.github/protected-paths.json` in each
+  repository, owned by that repository's `protected-paths` workflow and still read from the
+  base commit. `dispatch_publish_check.py` and vuoro's `verification_profile.py` must read the
+  new file before any manifest drops the old section, and the new file must list itself.
+- **`risk_surfaces`**: `verification/risk-surfaces.json` in each repository, owned by the
+  stateful verification contract, whose validator already owns `verification/`. The check of
+  `risk_surfaces[].skills` then uses that validator's own skill set instead of
+  `skills.selected`.
+
+Until those moves land in every repository that has the sections, the manifest remains their
+home.
