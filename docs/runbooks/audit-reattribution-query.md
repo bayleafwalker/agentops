@@ -13,13 +13,17 @@ creation commands and paired successful replies resolve 30 aliases, alongside
 two canonical checkouts. No attribution rule guesses from a project-name prefix.
 The private witnesses and full mapping stay on the capture host.
 
-The checked-in overlay selects **1,017 committed records**: 810 attributed to
-vuoro-cloud and 207 to Vuoro. It contains only event IDs, canonical repository
-names, byte fingerprints, line positions and recorded Git/source identifiers.
-It contains no paths, commands, session identifiers or private witness payloads.
-The remaining **382 records** belong to an uncommitted September 30 tail and are
-absent from this public overlay. Source commits/blobs name recorded provenance;
-the query verifies supplied bytes, not Git ancestry or signing authority.
+Use `2026-09-28-through-30.complete.json`. It selects all **1,399 records**: 1,082
+attributed to vuoro-cloud and 317 to Vuoro. It contains only event IDs, canonical
+repository names, byte fingerprints, line positions and recorded Git/source
+identifiers. It contains no paths, commands, session identifiers or private
+witness payloads. Source commits/blobs name recorded provenance; the query
+verifies supplied bytes, not Git ancestry or signing authority.
+
+`2026-09-28-through-30.committed.json` is the earlier revision, kept because its
+digest was recorded. It covers 1,017 of the records: the other 382 were in a
+September 30 tail that was not yet committed. That tail has since been committed
+unchanged (`53061cf`), so the complete overlay binds the whole shard.
 
 ## Ordinary consumer command
 
@@ -28,7 +32,7 @@ not locate stores, follow aliases or resolve host paths:
 
 ```sh
 python scripts/query_audit_attribution.py \
-  --overlay docs/evidence/audit-attribution/2026-09-28-through-30.committed.json \
+  --overlay docs/evidence/audit-attribution/2026-09-28-through-30.complete.json \
   --source agentops-2026-09-28-committed=_artifacts/agentops/audit/events-2026-09-28.ndjson \
   --source agentops-2026-09-29-committed=_artifacts/agentops/audit/events-2026-09-29.ndjson \
   --source agentops-2026-09-30-committed=_artifacts/agentops/audit/events-2026-09-30.ndjson
@@ -51,25 +55,21 @@ unknown fields, absent mappings, changed bytes and missing source copies refuse
 success. An overlay digest covers its entire canonical sorted JSON body except
 the digest field; it binds content, and is not a signature or authorization.
 
-The protected host overlay can be supplied as a second `--overlay`, together with
-its explicitly supplied source. It must bind the complete frozen tail snapshot,
-name the already supplied committed prefix, and begin at the following line.
-It cannot rewrite or replace that prefix. The full investigation result is
-**1,082 cloud and 317 Vuoro records**, only when that protected overlay is used.
-The public command truthfully reports `coverage=committed-only`.
+An overlay for an uncommitted tail can be supplied as a second `--overlay`,
+together with its explicitly supplied source. It must bind the complete frozen
+tail snapshot, name the already supplied committed prefix, and begin at the
+following line. It cannot rewrite or replace that prefix.
 
 ## Source and integration boundaries
 
 The current source snapshots are:
 
-| Day | Committed lines | Selected committed IDs | Selected protected-tail IDs |
-| --- | ---: | ---: | ---: |
-| September 28 | 925 | 491 | 0 |
-| September 29 | 1,357 | 465 | 0 |
-| September 30 | 173 | 61 | 382 |
+| Day | Lines | Attributed records |
+| --- | ---: | ---: |
+| September 28 | 925 | 491 |
+| September 29 | 1,357 | 465 |
+| September 30 | 864 | 443 |
 
-The frozen September 30 host snapshot has 864 lines; the 691 tail lines contain
-382 selected events. None of those raw tail bytes or IDs is committed here.
 The exact full sorted, newline-terminated ID-set SHA256 is
 `31140c79e271bef3e5f4fa7653b4bd614c8e621f77c61bbb13cede697255324a`.
 
@@ -81,9 +81,8 @@ SQLite and shard loci separately, so its producer-census semantics are unchanged
 shard corpus.
 
 Future S4 import must bind the same overlay revision and original source bytes in
-its explicit import manifest and proposed `source_binding`. Preserve committed
-blob provenance separately from frozen uncommitted-tail provenance; preserve
+its explicit import manifest and proposed `source_binding`, and preserve
 original digest domains and the historical producer namespace. The new native
 run-evidence carrier is not a legacy-import carrier. No actual legacy-import
-protocol, S4 import integration, import/rebuild or item #2592 acceptance is claimed
-by this query. This bounded source can support those later owner gates.
+protocol, S4 import integration or import/rebuild is claimed by this query; that
+belongs to agentops #2485.

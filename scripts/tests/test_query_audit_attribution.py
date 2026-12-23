@@ -142,19 +142,20 @@ def test_unknown_supplied_source_and_bad_cli_refuse_without_partial_output(tmp_p
     assert json.loads(result.stderr)['status']=='cannot-determine'
 
 
-def test_checked_in_committed_projection_is_paths_and_witnesses_free():
+@pytest.mark.parametrize('name,cloud,vuoro',[('committed',810,207),('complete',1082,317)])
+def test_checked_in_committed_projection_is_paths_and_witnesses_free(name,cloud,vuoro):
     root=SCRIPT.parents[1]
-    path=root/'docs/evidence/audit-attribution/2026-09-28-through-30.committed.json'
+    path=root/f'docs/evidence/audit-attribution/2026-09-28-through-30.{name}.json'
     overlay=module.load_overlay(path)
-    assert len(overlay['entries'])==1017 and overlay['scope']=='committed-only'
+    assert len(overlay['entries'])==cloud+vuoro and overlay['scope']=='committed-only'
     text=path.read_text()
     assert '/projects/' not in text and '/home/' not in text
     assert 'session' not in text and 'toolu_' not in text and 'command' not in text
     assert {source['kind'] for source in overlay['sources']}=={'committed-shard'}
     supplied={source['source_id']:[root/'_artifacts/agentops/audit'/('events-'+source['source_id'][9:19]+'.ndjson')] for source in overlay['sources']}
     result=module.query([overlay],supplied)
-    assert result['mapped_events']==1017
-    assert result['attributed_counts']=={'vuoro-cloud':810,'vuoro':207}
+    assert result['mapped_events']==cloud+vuoro
+    assert result['attributed_counts']=={'vuoro-cloud':cloud,'vuoro':vuoro}
     assert result['coverage']=='committed-only'
 
 
