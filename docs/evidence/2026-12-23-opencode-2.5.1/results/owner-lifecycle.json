@@ -1,7 +1,7 @@
 {
   "schema": "opencode-v2-owner-lifecycle-probe/v1",
   "opencode": "2.5.1",
-  "adapter_sha256": "6afad209462fa7560fd19f456b35a903d088ef7521845022e197ac29630bc9e9",
+  "adapter_sha256": "5a4603982b6c0c1b2b694d86679d8fc2a4c15ace664a6fdb376d8fe3d05a1f2c",
   "owner_service": "0.1.110",
   "cases": {
     "completed": {
@@ -180,6 +180,50 @@
       "last_error": null,
       "detail": null,
       "reason": null
+    },
+    "timed_out": {
+      "state": "finished",
+      "outcome": "failed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "failed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": "run-timeout"
+    },
+    "abandoned": {
+      "state": "finished",
+      "outcome": "abandoned",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "abandoned",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": true,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": "operator-abandoned"
     }
   },
   "successor": {
@@ -198,6 +242,7 @@
       "plain_command": "refused by OpenCode",
       "declared_payload_credential": "refused by the session shell",
       "declared_payload_file": "refused by the session shell",
+      "background_command": "moved to the background",
       "read_credential_tool": "tool not available",
       "write_tool": "tool not available"
     },

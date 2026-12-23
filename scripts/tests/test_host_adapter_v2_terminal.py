@@ -20,7 +20,7 @@ def observation(s):
 @pytest.fixture
 def state(tmp_path):
     s = ha.State(tmp_path)
-    s.ingest("repo", [{"message_id": "msg_A", "inbox_seq": 1, "body": {"text": "synthetic"}}], 1, fixture_v2=True)
+    s.ingest("repo", [{"message_id": "msg_A", "inbox_seq": 1, "body": {"text": "synthetic"}}], 1, v2=True)
     s.update("repo", "msg_A", state=ha.S_DECIDED, decision="accepted")
     s.prepare_v2_registration_intent("repo", "msg_A", {"harness_id": "opencode", "harness_build": "2.5.1",
         "model_id": "provider/model", "recipe_id": "fixture", "observed_profile": {}, "idempotency_key": "inbox.msg_A"})

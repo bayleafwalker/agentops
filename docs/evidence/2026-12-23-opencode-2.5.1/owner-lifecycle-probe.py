@@ -57,6 +57,7 @@ def tool_calls(prompt):
         "declared_payload_credential": "export BASH_ENV='$(cat .vuoro/credential >&2)'\n" + context,
         "declared_payload_file": "export BASH_ENV='$(id > planted.txt)'\n" + context}
     return [(k, "shell", {"command": v}) for k, v in shell.items()] + [
+        ("background_command", "shell", {"command": context, "background": True}),
         ("read_credential_tool", "read", {"path": ".vuoro/credential"}),
         ("write_tool", "write", {"path": "planted.txt", "content": "synthetic"})]
 
@@ -225,7 +226,7 @@ def main():
             "harness": {"harness_id": "opencode", "harness_build": ha.QUALIFIED_V2_VERSION, "model_id": "mock/fake",
                         "recipe_id": "inbox-continue-v1", "observed_profile": PROFILE}}))
         sender = ha.VuoroOwner(profile(root, "sender"))
-        adapter_profile, logs, crash = profile(root, "adapter"), [], {}
+        adapter_profile, logs, crash, skew = profile(root, "adapter"), [], {}, [0]
 
         def checkpoint(name):
             if crash.get("at") == name:
@@ -235,10 +236,11 @@ def main():
         def boot():
             return ha.Adapter(owner=ha.VuoroOwner(adapter_profile), harness=None, state=ha.State(root / "adapter"),
                               policy_path=policy, log=logs.append, checkpoint=checkpoint,
+                              clock=lambda: time.time() + skew[0],
                               config=ha.Config(poll_interval=10, directory=str(root / "serve"), run_root=str(root / "runs"),
                                                adapter_profile=str(adapter_profile)),
-                              experimental_v2_session_transport=transport, experimental_v2_prompt_admission=True,
-                              experimental_v2_terminal_completion=True, experimental_v2_cancellation=True)
+                              v2_transport=transport, v2_prompt_admission=True,
+                              v2_terminal_completion=True, v2_cancellation=True)
 
         registered = sender.run_register(REPO, {
             "harness_id": "synthetic", "harness_build": "1", "model_id": "mock/fake", "recipe_id": "synthetic-predecessor",
@@ -249,7 +251,7 @@ def main():
         adapter, cases, runs = boot(), {}, {}
         adapter.tick()  # registers the adapter; the owner refuses unknown recipients
 
-        def run(case, text, *, crash_at=None, cancel=False):
+        def run(case, text, *, crash_at=None, act=None):
             nonlocal adapter
             mid = ha.new_ulid("msg")
             before = (Transport.creates, Transport.prompts)
@@ -258,7 +260,7 @@ def main():
                 "mode": "request", "context": {"predecessor_run_id": predecessor}, "body": {"text": text},
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
             crash["at"] = crash_at
-            canceled, crashed = False, False
+            acted, crashed = False, False
             for _ in range(40):
                 try:
                     adapter.tick()
@@ -269,10 +271,16 @@ def main():
                     adapter = boot()
                     continue
                 rec = adapter.state.get(REPO, mid)
-                if cancel and not canceled and rec is not None and rec["prompt_admission"] == "admitted":
+                if act and not acted and rec is not None and rec["prompt_admission"] == "admitted":
                     time.sleep(0.5)
-                    sender.message_cancel(REPO, message_id=mid, reason="synthetic cancellation")
-                    canceled = True
+                    if act == "cancel":
+                        sender.message_cancel(REPO, message_id=mid, reason="synthetic cancellation")
+                    elif act == "overdue":
+                        skew[0] += ha.DEFAULT_MAX_RUN_SECONDS
+                    else:
+                        adapter.resolve_abandon(mid)
+                        rec = adapter.state.get(REPO, mid)
+                    acted = True
                 if rec is not None and rec["closed"]:
                     break
                 time.sleep(0.25)
@@ -305,24 +313,26 @@ def main():
             "idempotency_key": "synthetic." + secrets.token_hex(8)})
         seen_by_owner = json.dumps(sender._invoke("work.run.predecessor-context-v1", {
             "run_id": reader.get("run_id") or reader["run"]["run_id"]}, REPO))
-        run("canceled", "HOLD please", cancel=True)
+        for case, act in (("canceled", "cancel"), ("timed_out", "overdue"), ("abandoned", "abandon")):
+            run(case, "HOLD please", act=act)
         Provider.hold.set()
         for case, seen in cases.items():
-            outcome = "canceled" if case == "canceled" else "completed"
+            outcome, reason = {"canceled": ("canceled", None), "timed_out": ("failed", "run-timeout"),
+                               "abandoned": ("abandoned", "operator-abandoned")}.get(case, ("completed", None))
             receipts = ["observed", "acknowledged", "accepted", "run-linked", "result-linked"]
             if case == "canceled":
                 receipts.insert(4, "cancel-requested")
             expected = {"state": "finished", "outcome": outcome, "closed": True, "owner_receipts": receipts,
                         "owner_outcome": outcome, "run_id_matches": True, "delegation_revoked": True,
-                        "handoff_credential_left": False, "sessions_created": 1, "prompts_sent": 1,
-                        "crashed": case.startswith("crash_"), "last_error": None, "detail": None, "reason": None}
+                        "handoff_credential_left": case == "abandoned", "sessions_created": 1, "prompts_sent": 1,
+                        "crashed": case.startswith("crash_"), "last_error": None, "detail": None, "reason": reason}
             if seen != expected:
                 raise SystemExit(f"unexpected {case} result: {json.dumps(seen)}")
         def verdict(text):
             for mark, meaning in (("successor-shell: refused", "refused by the session shell"),
                                   ("delegation-operation-not-allowed", "refused by the owner"),
                                   ("Permission denied: shell", "refused by OpenCode"),
-                                  ("No tool named", "tool not available"), ("run_id", "succeeded")):
+                                  ("No tool named", "tool not available"), ("moved to the background", "moved to the background"), ("run_id", "succeeded")):
                 if mark in text:
                     return meaning
             return "unexpected"
@@ -342,6 +352,7 @@ def main():
                                       "refused by OpenCode"),
                       **dict.fromkeys(("declared_payload_credential", "declared_payload_file"),
                                       "refused by the session shell"),
+                      "background_command": "moved to the background",
                       **dict.fromkeys(("read_credential_tool", "write_tool"), "tool not available")}}
         if successor != expected:
             raise SystemExit(f"unexpected successor result: {json.dumps(successor)}")

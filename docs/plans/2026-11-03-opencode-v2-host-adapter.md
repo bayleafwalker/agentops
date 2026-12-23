@@ -49,8 +49,29 @@ and is refused everything else that was tried. That needs both the permission
 rules and `scripts/successor_shell.py` as the server's `SHELL`: the rules alone let
 a session run other code. The installed service must set it.
 
-The v2 path is still fixture-only. Production selection and installed-service
-qualification remain open.
+`--harness-api opencode-v2` (or `AGENTOPS_HOST_ADAPTER_HARNESS_API`) selects v2 for
+every message the process reads; the default stays `opencode-v1`. A message read
+for one API is never advanced by the other, so settle open messages before a
+switch. On v2:
+
+- The end of a run is read first and needs no owner call, so a run that finished
+  during an outage is reported as it ended.
+- A run past `max_run_seconds` is interrupted, again while it is still seen
+  running, and fails with `run-timeout`. If its end does not show within 120
+  seconds of the adapter seeing it overdue on a server that answers, it fails
+  with `run-timeout-abort-unconfirmed` and frees its place. While the server does
+  not answer, or runs another version, the run stays open.
+- A command that the session moved to the background keeps the run open until its
+  result has arrived and the turn that follows has ended. An interruption ends
+  the run at once. If the server restarts meanwhile, the result never arrives and
+  the run holds its place until its time limit, or until an operator abandons it.
+- A run whose prompt was not sent and may no longer be sent closes as
+  `not-started`.
+- `resolve --abandon` also accepts a launched run, and requests an interruption,
+  and a launch that cannot be resolved, for example after an upgrade.
+- A queued prompt is never deleted, because that is still unqualified.
+
+Installed-service qualification remains open.
 
 ## Required behavior
 

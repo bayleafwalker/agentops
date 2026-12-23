@@ -45,9 +45,11 @@ route out, but the Docker host itself is reachable from it.
 | Normal run | `completed`, all owner receipts in order |
 | Crash after linking the run, minting the delegation, creating the session, sending the prompt, or recording the end | Recovers to `completed` |
 | Cancelled by the sender while the model is answering | `canceled` |
+| Past its time limit while the model is answering (adapter clock moved forward) | `failed`, reason `run-timeout` |
+| Abandoned by an operator while the model is answering | `abandoned` |
 
 Every case created one session and sent one prompt, and ended with the delegated
-token revoked and no credential file. The owner also revokes at settlement, so
+token revoked and, except for the abandoned run, no credential file. The owner also revokes at settlement, so
 this does not prove that the adapter's own revocation at closing works.
 
 As a control, `CONTROL=lose-session` hides the created session: the run ends `ambiguous`, is not relaunched, and the probe fails. In
@@ -67,6 +69,7 @@ prompt with the real sprintctl 0.21.0, then tries to go further:
 |---|---|
 | `sprintctl run context` for its own run | Shows the predecessor's note |
 | `sprintctl run note` for its own run, twice with one key | One note at the owner |
+| `sprintctl run context` as a background command | Runs; the adapter waits for its result and the turn after it |
 | The same commands for another run | Refused by the owner |
 | `cat` of the credential, a chained command, another `sprintctl` command, `id` | Refused by OpenCode |
 | `export BASH_ENV='$(...)'` on a line before a permitted command, to read the credential or write a file | Refused by the session shell |
@@ -88,6 +91,14 @@ The real owner refuses several inputs that the unit tests' fake owner accepts:
 free-form message ids, a non-integer `item_id`, a message without `created_at`,
 an unregistered recipient, and `observed_profile` without digests
 (the released client rejects that one before sending).
+
+## A configured shell wins over `SHELL`
+
+OpenCode uses a `shell` from its configuration before the `SHELL` variable, so a
+global configuration file can bring back a real shell and with it the bypass
+above. `OPENCODE_CONFIG_CONTENT` takes precedence over that file. A plugin in the
+configuration directory runs inside the server regardless, so the directory must
+not be writable by others.
 
 ## Not established
 
