@@ -185,8 +185,8 @@ The implemented script commands are `setup`, `rebuild`, legacy-compatible `sync`
 `refresh-context`, `context --explain`, `lease`, and `destroy`. A future ergonomic
 `projectctl` may add `list`, `members`, `path`, and `materialize` aliases. There
 is no planned project-owned work selection, broad command
-execution wrapper, or ambiguous `sync`: Sprintctl selects work, Actionq owns
-queue execution, and normal Git commands update branches. A shell helper may
+execution wrapper, or ambiguous `sync`: Sprintctl selects work, the native
+harness executes it, and normal Git commands update branches. A shell helper may
 use `projectctl path` to change the caller's directory; a child command cannot
 change its parent shell's working directory.
 

@@ -29,10 +29,10 @@ The implementation repos remain separate:
 - `auditctl` owns audit capture and findings; its central schema3 design keeps
   observation and decision history distinct from current authority. Historical
   shard import and cutover remain gated. ([bayleafwalker/auditctl](https://github.com/bayleafwalker/auditctl))
-- `actionq` is contracting toward federation of work/execution references,
-  relations, assurance, acceptance, and reconciliation. Release 0.1.26 removed
-  its daemon, harness/worktree execution plane, and standalone server source;
-  the queue and Vuoro adapter remain the extraction boundary. ([bayleafwalker/actionq](https://github.com/bayleafwalker/actionq))
+- `actionq` is retiring as a host. Release 0.1.26 removed its daemon,
+  harness/worktree execution plane and standalone server; the queue stays only for
+  compatibility and historical data. The authority contract it carried is held in
+  Vuoro. ([bayleafwalker/actionq](https://github.com/bayleafwalker/actionq))
 - selected native harnesses/runtimes own execution and session behavior;
   `actionq-dispatch` 0.2.0 is an inactive tombstone whose retained
   `dispatcher-once` command fails closed. ([bayleafwalker/actionq-dispatch](https://github.com/bayleafwalker/actionq-dispatch))
