@@ -25,6 +25,11 @@ BINARY, VERSION = os.environ["OPENCODE_BINARY"], os.environ["OPENCODE_VERSION"]
 MODULE = pathlib.Path("/tmp/opencode_v2.py")
 DENY = [{"action": "*", "resource": "*", "effect": "deny"}]
 SUMMARY = "Synthetic reply."
+EXPECTED = {  # case: (message types, observer result, error on the idle message)
+    "succeeded": (["user", "assistant", "idle"], {"status": "terminal-observed", "outcome": "succeeded"}, None),
+    "interrupted": (["user", "assistant", "idle"], {"status": "terminal-observed", "outcome": "interrupted"}, None),
+    "compaction": (["user", "compaction", "idle"], {"status": "terminal-observed", "outcome": "failed"}, "compaction.failed"),
+}
 
 
 def free_port():
@@ -124,6 +129,10 @@ def main():
                            "idle": [{"outcome": row.get("outcome"), "error": (row.get("error") or {}).get("type")}
                                     for row in rows if row["type"] == "idle"]}
         Provider.release.set()
+        for case, (types, observer, error) in EXPECTED.items():
+            seen = cases[case]
+            if (seen["message_types"], seen["observer"], [row["error"] for row in seen["idle"]]) != (types, observer, [error]):
+                raise SystemExit(f"unexpected {case} result: {json.dumps(seen)}")
         print(json.dumps({"schema": "opencode-v2-terminal-observer-probe/v1", "version": VERSION, "cases": cases}, indent=2))
     finally:
         Provider.release.set()

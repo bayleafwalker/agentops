@@ -95,9 +95,10 @@ def main():
     parser.add_argument("version")
     parser.add_argument("outdir", type=pathlib.Path)
     parser.add_argument("--ssh", help="run the sandboxes on this host")
+    parser.add_argument("--client", type=pathlib.Path, default=CLIENT, help="client to test, such as an older one as a control")
     args = parser.parse_args()
     args.outdir.mkdir(parents=True, exist_ok=True)
-    client, failed = CLIENT.read_bytes(), []
+    client, failed = args.client.read_bytes(), []
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for name, result, error in pool.map(lambda n: run(n, args, client), PROBES):
             if result is None:

@@ -37,8 +37,8 @@ allow.
 
 ## Update 2026-12-23: requalified on 2.5.1
 
-Devbox now runs OpenCode 2.5.1. All retained probes pass there and match 2.0.32
-except for additive message fields; see the
+Devbox now runs OpenCode 2.5.1. All retained probes pass there. The only
+differences from 2.0.32 are message fields the client does not read; see the
 [2.5.1 record](../evidence/2026-12-23-opencode-2.5.1/README.md). The accepted
 version is `QUALIFIED_V2_VERSION` in `scripts/host_adapter.py`. Sections below
 that name 2.0.32 are the original observations.

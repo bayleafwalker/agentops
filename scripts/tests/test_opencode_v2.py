@@ -405,6 +405,7 @@ def test_terminal_observation_refuses_ambiguous_state(monkeypatch, mode):
 @pytest.mark.parametrize("status,model,accepted", [
     ("failed", None, True), ("completed", {"providerID": "local", "id": "model"}, True),
     ("running", None, False), (None, None, False), ("completed", {"providerID": "local", "id": "other"}, False),
+    ("completed", {"providerID": "other", "id": "model"}, False),
     ("completed", "local/model", False)])
 def test_terminal_observation_reads_finished_compactions_only(monkeypatch, status, model, accepted):
     c = client()

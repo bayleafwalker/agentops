@@ -18,7 +18,7 @@ All 11 probes pass. Results are in `results/`.
 | Prompt admission, queueing, wire format | Identical |
 | Tool, shell and restart permission controls | Identical |
 | MCP discovery | Identical, including its recorded limitation |
-| Message schemas | Additive: `time.firstToken`, `retryAfterMs`; `providerState` is now `native` |
+| Message schemas | Added `time.firstToken`, `retryAfterMs` and `native`; removed `providerState` and `providerResultState`. The client reads none of them |
 | Deny-all tool exposure | Same, but the old 4096-token fake model now triggers compaction, so the runner gives it 128000 |
 
 ## Compaction gap, present in both versions
@@ -29,7 +29,13 @@ not cancel it. It now accepts finished compactions when observing the end, and
 running ones when cancelling, only for the bound model. The live probe covers a
 failed compaction; completed and running ones are covered by unit tests only.
 
+As a control, the terminal probe fails when run with the client from before this
+fix (`--client`).
+
 ## Not established
+
+A database written while 2.0.32 was the accepted version is refused, not
+migrated. Only test fixtures can create such records.
 
 Everything here is synthetic. It does not qualify production selection, real
 owner RPC, the installed service, or general shell containment.
