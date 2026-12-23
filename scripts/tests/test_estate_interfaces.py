@@ -279,3 +279,94 @@ def test_source_must_match_and_every_interface_must_be_covered(tmp_path):
     boundary["source"]["covers"].pop()
     boundary["source"]["evidence"][0]["sha256"] = "0" * 64
     assert "does not match its recorded SHA-256" in problems()[0]
+
+
+HIDDEN = {"name": "hidden-thing", "visibility": "private", "forge": "github"}
+NAMED = {"name": "vuoro-cloud", "visibility": "private", "forge": "github", "aliases": ["cloud-alias"],
+         "forge_name": "cloud-forge-name",
+         "published_in": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"}
+
+
+@pytest.mark.parametrize("text", [
+    "hidden-thing", "bayleafwalker/hidden-thing", "https://github.com/bayleafwalker/hidden-thing",
+    "Hidden-Thing", "hidden-thing/src/a.py", "(hidden-thing)",
+    "vuoro-cloud:src/a.py", "bayleafwalker/vuoro-cloud/src/a.py", "Vuoro-Cloud/src", "called by vuoro-cloud",
+    "cloud-alias", "cloud-forge-name", "bayleafwalker/Cloud-Forge-Name",
+])
+@pytest.mark.parametrize("place", ["rationale", "statement", "gaps", "repository"])
+def test_no_form_of_a_private_name_is_published(data, text, place):
+    whole = complete_with(data, HIDDEN, NAMED)
+    if place == "rationale":
+        whole["boundaries"][0]["rationale"] = f"See {text}."
+    elif place == "statement":
+        whole["statement"] += f" See {text}."
+    elif place == "gaps":
+        whole["gaps"].append(f"See {text}.")
+    else:
+        whole["repositories"][0]["no_interface_reason"] = f"See {text}."
+    public = inventory.publish(whole, forge_of(data))
+    assert any("private repository" in line for line in inventory.guard(public, whole, forge_of(data)))
+
+
+def test_an_already_public_owner_name_may_stay_an_owner(data):
+    whole = complete_with(data, NAMED)
+    whole["boundaries"][0]["owner"] = "vuoro-cloud"
+    whole["boundaries"][0]["implementation_item"] = "vuoro-cloud#2741"
+    assert inventory.guard(inventory.publish(whole, forge_of(data)), whole, forge_of(data)) == []
+
+
+def test_published_in_must_name_the_repository(data):
+    whole = complete_with(data, {**NAMED, "published_in": "README.md", "name": "litany"})
+    assert any("published_in does not name it" in line for line in inventory.check(whole, complete=True))
+
+
+def test_one_forge_identity_cannot_have_two_rows(data):
+    impostor = {"name": "cred-broker", "visibility": "public", "forge": "github"}
+    whole = complete_with(data, impostor)
+    assert any("same forge repository" in line for line in inventory.check(whole, complete=True))
+    assert any("same forge repository" in line for line in inventory.check(whole))
+
+
+@pytest.mark.parametrize("text", ["on the devbox", "installed everywhere", "in the live catalog", "still running"])
+@pytest.mark.parametrize("place", [
+    lambda d, t: d.update(statement=t), lambda d, t: d["gaps"].append(t), lambda d, t: d.update(migration_rule=t),
+    lambda d, t: d["repositories"][0].update(no_interface_reason=t),
+    lambda d, t: d["boundaries"][0].update(contract=t),
+    lambda d, t: d["boundaries"][0]["source"]["evidence"][0].update(path=t),
+])
+def test_live_wording_is_refused_everywhere(data, place, text):
+    place(data, text)
+    assert refused(data, "describes what runs")
+
+
+@pytest.mark.parametrize("place", [
+    lambda d: d, lambda d: d["repositories"][0], lambda d: d["withheld"], lambda d: d["boundaries"][0],
+    lambda d: d["boundaries"][0]["source"], lambda d: d["boundaries"][0]["source"]["evidence"][0],
+    lambda d: d["boundaries"][0]["consumers"], lambda d: d["boundaries"][0]["consumers"]["known"][0],
+    lambda d: next(b for b in d["boundaries"] if b.get("members"))["members"][0],
+    lambda d: d["boundaries"][0]["cutover"],
+    lambda d: next(b for b in d["boundaries"] if "retirement_candidate" in b)["retirement_candidate"],
+])
+def test_an_unlisted_key_is_refused(data, place):
+    place(data)["remark"] = "anything"
+    assert refused(data, "unlisted key remark")
+
+
+@pytest.mark.parametrize("name", ["vuoro-cloud", "appservice", "gitops-nixos"])
+def test_known_private_names_are_refused_offline(data, name):
+    data["boundaries"][0]["rationale"] = f"Called by {name}."
+    assert refused(data, "private repository")
+
+
+def test_confirm_refuses_a_listed_repository_github_does_not_show(data, monkeypatch, capsys):
+    monkeypatch.setattr(inventory, "forge_public", lambda: forge_of(data) - {"flowlab"})
+    assert inventory.main(["--confirm"]) == 1
+    assert "flowlab: the forge does not confirm it is public" in capsys.readouterr().err
+
+
+def test_every_listed_repository_is_public_on_github_now(data):
+    try:
+        forge = inventory.forge_public()
+    except OSError as exc:
+        pytest.skip(f"GitHub not reachable: {exc}")
+    assert forge_of(data) <= forge

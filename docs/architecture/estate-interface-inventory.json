@@ -2,12 +2,12 @@
  "schema": "agentops-estate-interface-inventory/v1",
  "captured_at": "2026-12-23",
  "item": "agentops#2733",
- "statement": "The machine interfaces of the estate's public GitHub repositories, who owns them, and what the contract rewrite does with them: migrate, adapt, retain or retire, as the [EC-00 decision](2026-10-21-ec00-contract-stack-adr.md) defines them. It answers EC-01 in the [rewrite plan](../plans/agentops/2026-10-18-estate-contract-rewrite.md) for those repositories and claims every record of the October source extracts, which stay unchanged. Private repositories, and what is running anywhere, are in a complete inventory kept outside this repository; here they are only counted.",
+ "statement": "The machine interfaces of the estate's public GitHub repositories, who owns them, and what the contract rewrite does with them: migrate, adapt, retain or retire, as the [EC-00 decision](2026-10-21-ec00-contract-stack-adr.md) defines them. It answers EC-01 in the [rewrite plan](../plans/agentops/2026-10-18-estate-contract-rewrite.md) for those repositories and claims every record of the October source extracts, which stay unchanged. Private repositories, and anything seen outside source, are in a complete inventory kept elsewhere; here they are only counted.",
  "migration_rule": "Each migrating or adapted boundary names its one authoritative writer, the rule that keeps it the only one, how records are reconciled, how to go back when new records already exist, and when the old binding goes. The full text is in the `cutover` field. No fault injection has been run: EC-20 (acceptance-lab#2753) owes it, and no removal date is set.",
  "gaps": [
   "Traffic was not measured.",
   "Source search finds callers in source, not local copies or people. Only a boundary marked `known` has a complete consumer population.",
-  "Consumers found in private source or on a live system are counted, not listed.",
+  "Consumers found anywhere else than in public source are counted, not listed.",
   "No owner has signed a disposition. EC-01 assigns them from the plan and the EC-00 decision.",
   "EC-16 (frontier-weave#2749), EC-17 (aligned-equity#2750) and EC-20 (acceptance-lab#2753) could not be read in the tracker from their repositories."
  ],
@@ -325,7 +325,7 @@
    "visibility": "public",
    "forge": "github",
    "revision": null,
-   "no_revision_reason": "The remote has no commit; the local copy is not a Git repository.",
+   "no_revision_reason": "The remote has no commit.",
    "no_interface_reason": "Superseded prose specifications of four tools. The interfaces belong to the tools."
   },
   {
@@ -739,7 +739,7 @@
    "prior_records": [],
    "retirement_candidate": {
     "wanted_by": "TS-10 and S5 in docs/plans/2026-09-17-target-state.md",
-    "blocked_by": "Consumers are not known: no count of the database roles that still connect directly."
+    "blocked_by": "Consumers are not known."
    }
   },
   {
@@ -1948,7 +1948,7 @@
     "known": []
    },
    "supported_versions": "audit-schema/v1",
-   "contract": "Vuoro operations, five in the live catalog; receipts",
+   "contract": "Vuoro operations, five declared in auditctl/vuoro_adapter.py; receipts",
    "authentication": "Bearer identity resolved by the Vuoro service; authority and repository scope are checked per operation.",
    "protected_target": "Central evidence store",
    "authority_and_persistence": "auditctl (PostgreSQL audit schema)",
@@ -2743,7 +2743,7 @@
    "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
-   "rationale": "Used by local and hosted execution adapters; a copy lives in another repository.",
+   "rationale": "Used by execution adapters.",
    "target_package": "unknown",
    "generated_projection": "unknown",
    "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
@@ -2931,7 +2931,7 @@
    "prior_records": [],
    "retirement_candidate": {
     "wanted_by": "S4 in docs/plans/2026-09-17-target-state.md",
-    "blocked_by": "No count of the hosts and repositories that still schedule or validate capsules."
+    "blocked_by": "Consumers are not known."
    }
   },
   {
@@ -3179,7 +3179,7 @@
    ],
    "retirement_candidate": {
     "wanted_by": "TS-13 and S4 in docs/plans/2026-09-17-target-state.md",
-    "blocked_by": "Repositories still call it in source, and its local stores have not all been imported."
+    "blocked_by": "The consumers listed still call it in source."
    }
   },
   {
@@ -3309,8 +3309,8 @@
    "cutover": {
     "one_writer_rule": "No writer replaces it. Until the write commands are removed the queue database has one writer path, actionctl; after that the records are read-only history, and work is written only by sprintctl.",
     "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
-    "rollback": "Reinstall the retained wheel for reading history. It is not a route back to queue execution, and it gets no write role.",
-    "unsupported_old_clients": "Refused by the database once the old writer role is revoked at W5; that refusal has not been shown here.",
+    "rollback": "Install a wheel for reading history. It is not a route back to queue execution, and it gets no write role.",
+    "unsupported_old_clients": "Refused by the database once the old writer role is revoked at W5.",
     "authoritative_writer": "ActionQ",
     "shim_expiry": "The old binding goes when every consumer listed here has moved and one declared observation window shows no unexplained caller. No date is set; EC-21 (agentops#2754) holds the removal.",
     "removal_evidence": "not yet: owed at removal",
@@ -3392,7 +3392,7 @@
    "prior_records": [],
    "retirement_candidate": {
     "wanted_by": "Disposition register, .project/sources/20-portfolio-disposition.md",
-    "blocked_by": "Database clients are not known, and the dump and restore evidence is not recorded here."
+    "blocked_by": "Database clients are not known."
    }
   },
   {
@@ -4500,7 +4500,7 @@
    "id": "browser-workbench:frozen-baseline",
    "repository": "browser-workbench",
    "owner": "browser-workbench",
-   "name": "Frozen HostProto 0.1.0 baseline",
+   "name": "Frozen 0.1.0 protocol baseline",
    "source": {
     "revision": "c990df6aedb285852a2a7ba2e41cc99b7a3a7299",
     "evidence": [
@@ -4842,7 +4842,7 @@
    "id": "hostproto-semantics:vocabulary",
    "repository": "hostproto-semantics",
    "owner": "hostproto",
-   "name": "HostProto schemas",
+   "name": "Host observation schemas",
    "source": {
     "revision": "60e1e923dd020d5a62e5000d60126814cfc093d9",
     "evidence": [
@@ -5345,7 +5345,7 @@
    "traffic": "Not measured.",
    "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
    "disposition": "retain",
-   "rationale": "A scaffold without a running service or a consumer; the operator retains it.",
+   "rationale": "A scaffold without a consumer in source; the operator retains it.",
    "target_package": "unknown",
    "generated_projection": "unknown",
    "compatibility_window": "not-applicable: retained",
@@ -6271,7 +6271,7 @@
    ],
    "retirement_candidate": {
     "wanted_by": "TS-11 and S6 in docs/plans/2026-09-17-target-state.md",
-    "blocked_by": "Readers were searched for in source only, and tools in six repositories still read the files."
+    "blocked_by": "Readers were searched for in source only, and the five listed still read the files."
    },
    "members": [
     {

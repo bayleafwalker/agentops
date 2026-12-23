@@ -24,7 +24,9 @@ The complete inventory, with private repositories and live observations, is kept
 outside this repository. `--complete FILE` checks it, and with `--publish` writes
 the public document and its summary from it. Publishing asks GitHub, without
 credentials, which repositories are public. A repository GitHub does not confirm,
-and every repository on another forge, is private: only its count is published. If
+and every repository on another forge, is private: only its count is published. Read
+every sentence yourself first: no check can recognise a private fact that names no
+repository. `--confirm` asks GitHub about the committed document. If
 private detail is left in the result, or GitHub cannot be asked, nothing is written.
 
 With local checkouts these compare the inventory (the complete one when given)
@@ -72,7 +74,13 @@ OWNER = "bayleafwalker"
 FORGE = f"https://api.github.com/users/{OWNER}/repos?type=owner&per_page=100"
 # Words that say what runs or is installed somewhere. The public document has none.
 LIVE_WORDS = re.compile(
-    r"\b(workstation|devbox|infra|installed|deployed|observed|operator cluster|\d+\.\d+\.\d+\.\d+)\b", re.I)
+    r"\b(workstation|devbox|infra|installed|deployed|observed|operator cluster"
+    r"|(?<![/-])live|(?<!long-)running|\d+\.\d+\.\d+\.\d+)\b", re.I)
+# Private repositories this repository names elsewhere, for the check without the
+# complete inventory. Never add a name here that is not published already.
+NAMED_PRIVATE = ("vuoro-cloud", "appservice", "gitops-nixos", "datacluster", "local-inference", "frontier-weave")
+# Where a name that is already public may stand: as an owner, or in a tracker reference.
+OWNER_FIELDS = {"owner", "authority_and_persistence", "members.owner"}
 
 # Every field the plan's "EC-01 records for each boundary" list names. The value
 # may be the word "unknown"; the field may not be missing.
@@ -269,6 +277,87 @@ def names(repo: dict) -> set[str]:
     return {repo["name"], *repo.get("aliases", [])}
 
 
+# Every key the public document may hold. Anything else is refused, not copied.
+KEYS = {
+    "": {"schema", "captured_at", "item", "statement", "migration_rule", "gaps", "withheld", "counts",
+         "repositories", "boundaries"},
+    "withheld": {"repositories", "boundaries", "consumer_groups", "prior_records"},
+    "repositories": {"name", "owner", "visibility", "forge", "forge_name", "aliases", "revision",
+                     "no_revision_reason", "no_interface_reason", "not_interfaces"},
+    "repositories.not_interfaces": {"signal", "reason"},
+    "boundaries": {*FIELDS, "members", "retirement_candidate"},
+    "boundaries.source": {"revision", "evidence", "covers", "member_covers"},
+    "boundaries.source.evidence": {"path", "sha256", "document"},
+    "boundaries.live_observation": {"state"},
+    "boundaries.consumers": {"population", "basis", "known"},
+    "boundaries.consumers.known": {"name", "kind", "evidence", "version", "migration_owner"},
+    "boundaries.members": {"repository", "owner", "covers", "count"},
+    "boundaries.cutover": set(CUTOVER),
+    "boundaries.retirement_candidate": {"wanted_by", "blocked_by"},
+}
+
+
+def unlisted(value: object, path: str = ""):
+    """Keys the public document has no place for. `counts` is compared with the computed one."""
+    if isinstance(value, list):
+        for item in value:
+            yield from unlisted(item, path)
+    elif isinstance(value, dict) and path != "counts":
+        for key, item in value.items():
+            if key not in KEYS.get(path, set()):
+                yield f"{path or 'document'}: unlisted key {key}"
+            else:
+                yield from unlisted(item, f"{path}.{key}" if path else key)
+
+
+def mentions(document: dict, name: str, public_name: bool, shared: bool = False):
+    """Places that name a private repository.
+
+    An unpublished name may appear nowhere. A name this repository already
+    publishes may be an owner or a tracker reference, never a path into the
+    repository. `shared`: a public repository has the same name.
+    """
+    whole = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])", re.I)
+    inside = re.compile(rf"(?<![\w-]){re.escape(name)}(?=[:/])", re.I)
+    for part in ("statement", "migration_rule", "gaps", "repositories", "boundaries"):
+        for path, text in strings(document.get(part), part):
+            field = path.removeprefix("boundaries.").removeprefix("repositories.")
+            if field == "prior_records":
+                continue  # ids of the public October records, compared with those files
+            # A path in a listed public repository is public whatever it is called.
+            own_path = field in {"source.evidence.path", "source.covers", "members.covers", "source.member_covers"}
+            if not public_name:
+                found = whole.search(text)
+            elif own_path:
+                found = None
+            elif inside.search(text):
+                found = True
+            else:
+                found = not shared and field not in OWNER_FIELDS and whole.search(re.sub(r"[\w-]+#\d+", "", text))
+            if found:
+                yield f"{path}: names or quotes private repository {name}"
+
+
+def twins(repos: list[dict]) -> list[str]:
+    seen: dict[tuple, str] = {}
+    bad = []
+    for repo in repos:
+        if repo.get("forge") in (None, "none"):
+            continue
+        key = (repo["forge"], str(forge_name(repo)).lower())
+        if key in seen:
+            bad.append(f"{repo.get('name')}: same forge repository as {seen[key]}")
+        seen.setdefault(key, repo.get("name"))
+    return bad
+
+
+def published(name: str, repo: dict, root: Path = ROOT) -> bool:
+    """True when the document in `published_in` already names it in this repository."""
+    path = root / (repo.get("published_in") or "missing")
+    return path.is_file() and bool(re.search(
+        rf"(?<![\w-]){re.escape(name)}(?![\w-])", path.read_text(errors="replace")))
+
+
 def forge_name(repo: dict) -> str:
     return repo.get("forge_name", repo["name"])
 
@@ -293,7 +382,7 @@ def sourced(consumer: dict, public: set[str]) -> bool:
 
 def public_only(data: dict) -> list[str]:
     """What the public document may not say, as far as it can be judged offline."""
-    bad: list[str] = []
+    bad = list(unlisted(data))
     public = {repo.get("name") for repo in data.get("repositories", [])}
     for repo in data.get("repositories", []):
         if repo.get("visibility") != "public" or repo.get("forge") != "github":
@@ -310,9 +399,12 @@ def public_only(data: dict) -> list[str]:
         for consumer in (entry.get("consumers") or {}).get("known") or []:
             if not sourced(consumer, public):
                 bad.append(f"{entry.get('id')}: consumer evidence must be a path in a listed repository")
-        for path, text in strings({k: v for k, v in entry.items() if k not in ("source", "prior_records")}):
+    for part, value in data.items():
+        for path, text in strings(value, part):
             if LIVE_WORDS.search(text):
-                bad.append(f"{entry.get('id')}: {path} describes what runs or is installed somewhere")
+                bad.append(f"{path}: describes what runs or is installed somewhere: {text[:60]}")
+    for name in NAMED_PRIVATE:
+        bad += mentions(data, name, public_name=True)
     return bad
 
 
@@ -324,6 +416,7 @@ def check(data: dict, root: Path = ROOT, complete: bool = False) -> list[str]:
     repos = {repo.get("name"): repo for repo in data.get("repositories", [])}
     if len(repos) != len(data.get("repositories", [])):
         bad.append("a repository is listed twice")
+    bad += twins(data.get("repositories", []))
     for name, count in Counter(entry.get("id") for entry in entries).items():
         if count > 1:
             bad.append(f"{name}: listed {count} times")
@@ -334,6 +427,8 @@ def check(data: dict, root: Path = ROOT, complete: bool = False) -> list[str]:
             bad.append(f"{name}: repository has no owner")
         if repo.get("visibility") not in ("public", "private"):
             bad.append(f"{name}: visibility must be public or private")
+        if repo.get("published_in") and not published(name, repo, root):
+            bad.append(f"{name}: published_in does not name it")
         if name not in holders and unset(repo.get("no_interface_reason")):
             bad.append(f"{name}: no boundary, and no reason for having none")
         if not REVISION.match(repo.get("revision") or "") and unset(repo.get("no_revision_reason")):
@@ -445,20 +540,11 @@ def guard(document: dict, complete: dict, forge: set[str]) -> list[str]:
         for name in [entry["repository"], *(m["repository"] for m in entry.get("members", []))]:
             if name not in allowed:
                 bad.append(f"{entry['id']}: {name} is not a confirmed public repository")
-    # A name this repository already published may appear as an owner. A path or
-    # boundary inside a private repository, or an unpublished name, may not.
-    patterns = []
+    shared = {forge_name(repo).lower() for repo in rows.values()}
     for repo in complete["repositories"]:
         if not confirmed(repo, forge):
-            for name in names(repo):
-                inside = "(?=[:/])" if repo.get("published_in") else r"(?![\w-])"
-                patterns.append((name, re.compile(rf"(?<![\w/.:-]){re.escape(name)}{inside}")))
-    body = {key: value for key, value in document.items() if key != "withheld"}
-    body["boundaries"] = [{k: v for k, v in entry.items() if k != "prior_records"}
-                          for entry in document["boundaries"]]
-    for path, text in strings(body):
-        bad += [f"{path}: names or quotes private repository {name}"
-                for name, pattern in patterns if pattern.search(text)]
+            for name in sorted(names(repo) | {forge_name(repo)}):
+                bad += mentions(document, name, published(name, repo), name.lower() in shared)
     return bad
 
 
@@ -640,7 +726,8 @@ def render(data: dict) -> str:
         "agentops estate-interfaces --complete /path/to/complete.json --publish",
         "```",
         "",
-        "Publishing asks GitHub which repositories are public and withholds every other one.",
+        "Publishing asks GitHub which repositories are public and withholds every other one. Read the text before "
+        "publishing: a check cannot recognise a private fact that names no repository.",
         "",
     ]
     return "\n".join(lines)
@@ -652,6 +739,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--complete", type=Path, metavar="FILE", help="the private, complete inventory")
     parser.add_argument("--publish", action="store_true",
                         help="write the public inventory and summary from --complete")
+    parser.add_argument("--confirm", action="store_true",
+                        help="ask GitHub whether every listed repository is public now")
     parser.add_argument("--discover", type=Path, metavar="DIR")
     parser.add_argument("--forge-list", type=Path, metavar="FILE")
     parser.add_argument("--verify-source", type=Path, metavar="DIR")
@@ -679,6 +768,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.inventory.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
                 summary.write_text(render(data))
             bad += check(data)
+            if args.confirm:
+                forge = forge_public()
+                bad += [f"{repo['name']}: the forge does not confirm it is public"
+                        for repo in data["repositories"] if not confirmed(repo, forge)]
             if not bad and (not summary.is_file() or summary.read_text() != render(data)):
                 bad.append(f"{summary.name} is stale: run with --write-summary")
         else:
