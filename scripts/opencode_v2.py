@@ -45,6 +45,9 @@ class OpenCodeV2:
         self.timeout = timeout
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
+    def server_version(self):
+        return self._request("GET", "/api/info").get("version")
+
     def _request(self, method, path, query=None, body=None, *, empty_ok=False):
         url = self.origin + path
         if query:

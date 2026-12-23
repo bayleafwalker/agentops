@@ -1064,7 +1064,7 @@ def test_legacy_transport_does_not_prompt_or_observe_foreign_api_attempt(rig, ap
 @pytest.mark.parametrize("selection", ["fixture", "malformed"])
 def test_default_adapter_fences_fixture_or_unknown_execution_selection(rig, selection):
     rig.owner.send()
-    rig.adapter.state.ingest(REPO, [rig.owner.messages["msg_A"]], 1, fixture_v2=True)
+    rig.adapter.state.ingest(REPO, [rig.owner.messages["msg_A"]], 1, v2=True)
     if selection == "malformed":
         rig.adapter.state.update(REPO, "msg_A", execution_selection="{}")
     rig.tick(2)
@@ -1136,16 +1136,16 @@ class SyntheticV2SessionTransport:
         return {"status": "acknowledged", "interrupted": True}
 
 
-def use_fixture_v2(rig, transport):
+def use_v2(rig, transport):
     write_policy(rig.policy, harness={"harness_id": "opencode", "harness_build": "2.5.1",
                                     "model_id": "prov/model", "recipe_id": "inbox-continue-v1",
                                     "observed_profile": {"sandbox": "none"}})
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
 
 
 def test_fixture_v2_creates_once_and_stops_before_prompt(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(3)
     assert rig.rec()["state"] == ha.S_LAUNCHED and transport.creates == 1
@@ -1157,13 +1157,13 @@ def test_fixture_v2_creates_once_and_stops_before_prompt(rig):
 @pytest.mark.parametrize("checkpoint", ["v2_launch_binding_persisted", "session_created"])
 def test_fixture_v2_restart_never_duplicates_create(rig, checkpoint):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at(checkpoint)
     with pytest.raises(Crash):
         rig.tick()
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(3)
     assert rig.rec()["state"] == ha.S_LAUNCHED and transport.creates == 1
     assert rig.harness.prompts == []
@@ -1171,13 +1171,13 @@ def test_fixture_v2_restart_never_duplicates_create(rig, checkpoint):
 
 def test_fixture_v2_does_not_create_after_intent_with_no_session(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("launch_intent_persisted")
     with pytest.raises(Crash):
         rig.tick()
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_AMBIGUOUS and transport.creates == 0
 
@@ -1185,7 +1185,7 @@ def test_fixture_v2_does_not_create_after_intent_with_no_session(rig):
 def test_fixture_v2_version_mismatch_does_not_ingest(rig):
     transport = SyntheticV2SessionTransport()
     transport.version = "2.0.33"
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     assert rig.rec() is None and transport.creates == 0 and rig.owner.run_register_calls == 0
@@ -1193,7 +1193,7 @@ def test_fixture_v2_version_mismatch_does_not_ingest(rig):
 
 def test_fixture_v2_replays_frozen_registration_after_lost_response(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     original = rig.owner.run_register
     seen = []
     def lose_once(repo, arguments):
@@ -1208,7 +1208,7 @@ def test_fixture_v2_replays_frozen_registration_after_lost_response(rig):
     assert rig.rec()["state"] == ha.S_DECIDED and transport.creates == 0
     transport.version = "2.0.33"
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert len(seen) == 2 and seen[0] == seen[1] and len(rig.owner.runs) == 1
     assert rig.rec()["state"] == ha.S_RUN_REGISTERED and transport.creates == 0
@@ -1219,14 +1219,14 @@ def test_fixture_v2_replays_frozen_registration_after_lost_response(rig):
 
 def test_fixture_v2_binding_drift_cannot_be_adopted(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("session_created")
     with pytest.raises(Crash):
         rig.tick()
     next(iter(transport.sessions.values()))["model"] = "prov/other"
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCH_INTENT and transport.creates == 1
     assert rig.harness.prompts == [] and rig.owner.receipt_of("msg_A", "result-linked") is None
@@ -1234,14 +1234,14 @@ def test_fixture_v2_binding_drift_cannot_be_adopted(rig):
 
 def test_fixture_v2_recovery_never_replaces_persisted_session_id(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("session_created")
     with pytest.raises(Crash):
         rig.tick()
     rig.adapter.state.update(REPO, "msg_A", session_id="ses_other")
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCH_INTENT and rig.rec()["session_id"] == "ses_other"
     assert transport.creates == 1 and rig.harness.prompts == []
@@ -1249,14 +1249,14 @@ def test_fixture_v2_recovery_never_replaces_persisted_session_id(rig):
 
 def test_fixture_v2_duplicate_sessions_are_ambiguous(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("session_created")
     with pytest.raises(Crash):
         rig.tick()
     transport.sessions["ses_duplicate"] = dict(next(iter(transport.sessions.values())))
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_AMBIGUOUS and transport.creates == 1
     assert rig.harness.prompts == []
@@ -1264,14 +1264,14 @@ def test_fixture_v2_duplicate_sessions_are_ambiguous(rig):
 
 def test_fixture_v2_version_change_defers_recovery(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("session_created")
     with pytest.raises(Crash):
         rig.tick()
     transport.version = "2.0.33"
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCH_INTENT and transport.creates == 1
     transport.version = "2.5.1"
@@ -1281,7 +1281,7 @@ def test_fixture_v2_version_change_defers_recovery(rig):
 
 def test_fixture_v2_lost_create_response_adopts_without_recreate(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     original = transport.create_session
     def lose_response(*args):
         original(*args)
@@ -1291,7 +1291,7 @@ def test_fixture_v2_lost_create_response_adopts_without_recreate(rig):
     rig.tick()
     assert rig.rec()["state"] == ha.S_LAUNCH_INTENT and transport.creates == 1
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCHED and transport.creates == 1
     assert rig.harness.prompts == []
@@ -1299,14 +1299,14 @@ def test_fixture_v2_lost_create_response_adopts_without_recreate(rig):
 
 def test_fixture_v2_cancel_after_acceptance_prevents_create(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("accepted_sent")
     with pytest.raises(Crash):
         rig.tick()
     rig.owner.cancel("msg_A")
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["outcome"] == "not-started" and rig.rec()["closed"]
     assert transport.creates == 0 and rig.harness.prompts == []
@@ -1314,19 +1314,19 @@ def test_fixture_v2_cancel_after_acceptance_prevents_create(rig):
 
 def test_fixture_v2_policy_change_does_not_rewrite_registration(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("v2_registration_intent_persisted")
     with pytest.raises(Crash):
         rig.tick()
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     write_policy(rig.policy, harness={"harness_id": "opencode", "harness_build": "2.5.1",
                                      "model_id": "prov/changed", "recipe_id": "inbox-continue-v1",
                                      "observed_profile": {"sandbox": "none"}})
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_DECIDED and transport.creates == 0 and not rig.owner.runs
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCHED and transport.creates == 1
     stored = json.loads(next(iter(rig.owner.runs.values()))[0])
@@ -1335,7 +1335,7 @@ def test_fixture_v2_policy_change_does_not_rewrite_registration(rig):
 
 def test_fixture_v2_cancel_before_acceptance_refuses_even_if_server_unavailable(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("v2_registration_intent_persisted")
     with pytest.raises(Crash):
@@ -1343,7 +1343,7 @@ def test_fixture_v2_cancel_before_acceptance_refuses_even_if_server_unavailable(
     rig.owner.cancel("msg_A")
     transport.version = "2.0.33"
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["closed"] and rig.rec()["decision"] == "refused"
     assert "accepted" not in rig.owner.kinds("msg_A") and rig.owner.run_register_calls == 0
@@ -1351,14 +1351,14 @@ def test_fixture_v2_cancel_before_acceptance_refuses_even_if_server_unavailable(
 
 def test_fixture_v2_accepted_registration_recovers_during_server_outage(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.crash_at("accepted_sent")
     with pytest.raises(Crash):
         rig.tick()
     transport.version = "2.0.33"
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_RUN_REGISTERED and rig.owner.run_register_calls == 1
     assert transport.creates == 0 and not rig.rec()["closed"]
@@ -1366,14 +1366,14 @@ def test_fixture_v2_accepted_registration_recovers_during_server_outage(rig):
 
 def test_fixture_v2_expiry_before_acceptance_refuses(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send(not_after="2027-01-15T08:01:00Z")
     rig.crash_at("v2_registration_intent_persisted")
     with pytest.raises(Crash):
         rig.tick()
     rig.now += 120
     rig.boot()
-    rig.adapter._fixture_v2 = transport
+    rig.adapter._v2 = transport
     rig.tick(2)
     assert rig.rec()["closed"] and rig.rec()["decision"] == "refused"
     assert "accepted" not in rig.owner.kinds("msg_A") and transport.creates == 0
@@ -1381,11 +1381,11 @@ def test_fixture_v2_expiry_before_acceptance_refuses(rig):
 
 def test_fixture_v2_prompt_admission_is_explicit_and_one_time(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCHED and not transport.prompts
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2_prompt = True
     rig.tick(3)
     assert rig.rec()["prompt_admission"] == "admitted" and len(transport.prompts) == 1
     assert rig.owner.receipt_of("msg_A", "result-linked") is None and not rig.rec()["closed"]
@@ -1393,8 +1393,8 @@ def test_fixture_v2_prompt_admission_is_explicit_and_one_time(rig):
 
 def test_fixture_v2_prompt_lost_ack_reconciles_without_resend(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
     original = transport.submit_prompt
     def lose_response(*args):
         original(*args)
@@ -1404,8 +1404,8 @@ def test_fixture_v2_prompt_lost_ack_reconciles_without_resend(rig):
     rig.tick()
     assert rig.rec()["prompt_admission"] == "unknown" and len(transport.prompts) == 1
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert rig.rec()["prompt_admission"] == "admitted" and len(transport.prompts) == 1
     assert rig.owner.receipt_of("msg_A", "result-linked") is None
@@ -1413,8 +1413,8 @@ def test_fixture_v2_prompt_lost_ack_reconciles_without_resend(rig):
 
 def test_fixture_v2_lost_ack_reconciles_after_cancellation_and_policy_drift(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
     original = transport.submit_prompt
     def lose_response(*args):
         original(*args)
@@ -1426,8 +1426,8 @@ def test_fixture_v2_lost_ack_reconciles_after_cancellation_and_policy_drift(rig)
     rig.owner.cancel("msg_A")
     write_policy(rig.policy, launches_enabled=False)
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert rig.rec()["prompt_admission"] == "admitted" and len(transport.prompts) == 1
     assert rig.owner.receipt_of("msg_A", "result-linked") is None and not rig.rec()["closed"]
@@ -1435,15 +1435,15 @@ def test_fixture_v2_lost_ack_reconciles_after_cancellation_and_policy_drift(rig)
 
 def test_fixture_v2_unknown_before_send_never_retries(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
     rig.owner.send()
     rig.crash_at("v2_submission_unknown_persisted")
     with pytest.raises(Crash):
         rig.tick()
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert rig.rec()["prompt_admission"] == "unknown" and not transport.prompts
     assert rig.owner.receipt_of("msg_A", "result-linked") is None
@@ -1451,16 +1451,16 @@ def test_fixture_v2_unknown_before_send_never_retries(rig):
 
 def test_fixture_v2_cancel_after_unknown_neither_resends_nor_settles(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
     rig.owner.send()
     rig.crash_at("v2_submission_unknown_persisted")
     with pytest.raises(Crash):
         rig.tick()
     rig.owner.cancel("msg_A")
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert rig.rec()["prompt_admission"] == "unknown" and not transport.prompts
     assert rig.owner.receipt_of("msg_A", "result-linked") is None and not rig.rec()["closed"]
@@ -1468,38 +1468,38 @@ def test_fixture_v2_cancel_after_unknown_neither_resends_nor_settles(rig):
 
 def test_fixture_v2_prompt_intent_restart_sends_once(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
     rig.owner.send()
     rig.crash_at("v2_prompt_intent_persisted")
     with pytest.raises(Crash):
         rig.tick()
     assert rig.rec()["prompt_admission"] == "intent" and not transport.prompts
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert rig.rec()["prompt_admission"] == "admitted" and len(transport.prompts) == 1
 
 
 def test_fixture_v2_foreign_input_prevents_first_send(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     transport.prompts.append({"id": "msg_foreign", "session_id": rig.rec()["session_id"], "sha256": "0" * 64})
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert rig.rec()["prompt_admission"] is None and len(transport.prompts) == 1
 
 
 def test_fixture_v2_cancel_after_create_defers_without_owner_settlement(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     rig.owner.cancel("msg_A")
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert not rig.rec()["closed"] and rig.owner.receipt_of("msg_A", "result-linked") is None
     assert not transport.prompts and "canceled-by-sender" in rig.rec()["last_error"]
@@ -1507,12 +1507,12 @@ def test_fixture_v2_cancel_after_create_defers_without_owner_settlement(rig):
 
 def test_fixture_v2_corrupt_prompt_cannot_close_not_started(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     rig.adapter.state.update(REPO, "msg_A", prompt_nonce="partial")
     rig.owner.cancel("msg_A")
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert not rig.rec()["closed"] and rig.owner.receipt_of("msg_A", "result-linked") is None
     assert not transport.prompts
@@ -1520,39 +1520,39 @@ def test_fixture_v2_corrupt_prompt_cannot_close_not_started(rig):
 
 def test_fixture_v2_permission_drift_prevents_first_send(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     transport.sessions[rig.rec()["session_id"]]["permissions"] = []
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert rig.rec()["prompt_admission"] is None and not transport.prompts
 
 
 def test_fixture_v2_permission_change_during_scan_prevents_send(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     def mutate(sid):
         transport.sessions[sid]["permissions"] = []
         return True
     transport.empty_session_observed = mutate
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2_prompt = True
     rig.tick(2)
     assert not transport.prompts and rig.rec()["prompt_admission"] in (None, "intent")
 
 
 def test_fixture_v2_cancel_during_scan_prevents_send(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
+    use_v2(rig, transport)
     rig.owner.send()
     rig.tick(2)
     def cancel(sid):
         rig.owner.cancel("msg_A")
         return True
     transport.empty_session_observed = cancel
-    rig.adapter._fixture_v2_prompt = True
+    rig.adapter._v2_prompt = True
     rig.tick()
     assert not transport.prompts and rig.rec()["prompt_admission"] == "intent"
 
@@ -1562,9 +1562,9 @@ def test_fixture_v2_cancel_during_scan_prevents_send(rig):
 def test_fixture_v2_terminal_completion_uses_existing_owner_closeout(rig, native, outcome):
     transport = SyntheticV2SessionTransport()
     transport.terminal_outcome = native
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(3)
     assert rig.rec()["closed"] and rig.rec()["outcome"] == outcome and len(transport.prompts) == 1
@@ -1575,18 +1575,18 @@ def test_fixture_v2_terminal_completion_uses_existing_owner_closeout(rig, native
 def test_fixture_v2_terminal_checkpoint_recovers_during_server_outage(rig):
     transport = SyntheticV2SessionTransport()
     transport.terminal_outcome = "succeeded"
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.crash_at("v2_terminal_evidence_persisted")
     with pytest.raises(Crash):
         rig.tick()
     transport.version = "2.0.33"
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.tick(2)
     assert rig.rec()["closed"] and rig.rec()["outcome"] == "completed" and len(transport.prompts) == 1
     assert rig.owner.receipt_of("msg_A", "result-linked")["outcome"] == "completed"
@@ -1595,9 +1595,9 @@ def test_fixture_v2_terminal_checkpoint_recovers_during_server_outage(rig):
 def test_fixture_v2_terminal_checkpoint_closes_without_native_session_reads(rig):
     transport = SyntheticV2SessionTransport()
     transport.terminal_outcome = "succeeded"
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.crash_at("v2_terminal_evidence_persisted")
     with pytest.raises(Crash):
@@ -1606,33 +1606,36 @@ def test_fixture_v2_terminal_checkpoint_closes_without_native_session_reads(rig)
     transport.validate_session = lambda *a: pytest.fail("native session read after terminal checkpoint")
     transport.observe_terminal = lambda *a: pytest.fail("native terminal read after checkpoint")
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.tick(2)
     assert rig.rec()["closed"] and rig.rec()["outcome"] == "completed"
 
 
-def test_fixture_v2_timeout_intent_defers_terminal_mapping(rig):
+@pytest.mark.parametrize(("ended", "outcome", "reason"), [
+    ("interrupted", "failed", "run-timeout"), ("failed", "failed", "run-timeout"), ("succeeded", "completed", None)])
+def test_v2_timeout_intent_decides_the_outcome(rig, ended, outcome, reason):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
     rig.owner.send()
     rig.tick(2)
     rig.adapter.state.prepare_v2_cancellation(REPO, "msg_A", reason="timeout")
-    transport.terminal_outcome = "interrupted"
-    rig.adapter._fixture_v2_terminal = True
+    transport.terminal_outcome = ended
+    rig.adapter._v2_terminal = True
     rig.tick(2)
-    assert not rig.rec()["closed"] and rig.rec()["v2_terminal_evidence"] is not None
-    assert rig.owner.receipt_of("msg_A", "result-linked") is None
+    result = rig.owner.receipt_of("msg_A", "result-linked")
+    assert rig.rec()["closed"] and result["outcome"] == outcome
+    assert (result.get("reason") or {}).get("code") == reason
 
 
 def test_fixture_v2_disposition_corruption_cannot_reach_owner(rig):
     transport = SyntheticV2SessionTransport()
     transport.terminal_outcome = "succeeded"
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.crash_at("v2_terminal_disposition_persisted")
     with pytest.raises(Crash):
@@ -1646,9 +1649,9 @@ def test_fixture_v2_disposition_corruption_cannot_reach_owner(rig):
 def test_fixture_v2_missing_terminal_checkpoint_cannot_reach_owner(rig):
     transport = SyntheticV2SessionTransport()
     transport.terminal_outcome = "succeeded"
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.crash_at("v2_terminal_disposition_persisted")
     with pytest.raises(Crash):
@@ -1661,9 +1664,9 @@ def test_fixture_v2_missing_terminal_checkpoint_cannot_reach_owner(rig):
 
 def test_fixture_v2_cancel_racing_with_success_preserves_success(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(2)
     assert not rig.rec()["closed"] and rig.rec()["prompt_admission"] == "admitted"
@@ -1675,9 +1678,9 @@ def test_fixture_v2_cancel_racing_with_success_preserves_success(rig):
 
 def test_fixture_v2_unknown_terminal_remains_open(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(3)
     assert rig.rec()["prompt_admission"] == "admitted" and not rig.rec()["closed"]
@@ -1687,9 +1690,9 @@ def test_fixture_v2_unknown_terminal_remains_open(rig):
 @pytest.mark.parametrize("failure", ["revoke", "result"])
 def test_fixture_v2_owner_closeout_replays_without_inference(rig, failure):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(2)
     delegation_id = rig.rec()["delegation_id"]
@@ -1709,14 +1712,14 @@ def test_fixture_v2_owner_closeout_replays_without_inference(rig, failure):
 @pytest.mark.parametrize("state,action", [("running", "interrupt")])
 def test_fixture_v2_cancel_action_is_once_and_never_an_outcome(rig, state, action):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(2)
     rig.owner.cancel("msg_A")
     transport.cancel_state = state
-    rig.adapter._fixture_v2_cancellation = True
+    rig.adapter._v2_cancellation = True
     rig.tick(3)
     assert len(transport.cancel_actions) == 1 and transport.cancel_actions[0][0] == action
     assert rig.rec()[f"v2_{action}_state"] == "unknown" and not rig.rec()["closed"]
@@ -1725,14 +1728,14 @@ def test_fixture_v2_cancel_action_is_once_and_never_an_outcome(rig, state, actio
 
 def test_fixture_v2_unqualified_queued_deletion_is_deferred(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(2)
     rig.owner.cancel("msg_A")
     transport.cancel_state = "queued"
-    rig.adapter._fixture_v2_cancellation = True
+    rig.adapter._v2_cancellation = True
     rig.tick(2)
     assert not transport.cancel_actions and rig.rec()["v2_delete_state"] == "not_requested"
     assert "unqualified" in rig.rec()["last_error"] and not rig.rec()["closed"]
@@ -1740,22 +1743,22 @@ def test_fixture_v2_unqualified_queued_deletion_is_deferred(rig):
 
 def test_fixture_v2_cancel_uncertain_before_write_does_not_retry(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(2)
     rig.owner.cancel("msg_A")
     transport.cancel_state = "running"
-    rig.adapter._fixture_v2_cancellation = True
+    rig.adapter._v2_cancellation = True
     rig.crash_at("v2_interrupt_unknown_persisted")
     with pytest.raises(Crash):
         rig.tick()
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
-    rig.adapter._fixture_v2_cancellation = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
+    rig.adapter._v2_cancellation = True
     rig.tick(2)
     assert rig.rec()["v2_interrupt_state"] == "unknown" and not transport.cancel_actions
     assert not rig.rec()["closed"]
@@ -1763,15 +1766,15 @@ def test_fixture_v2_cancel_uncertain_before_write_does_not_retry(rig):
 
 def test_fixture_v2_changing_cancel_observation_prevents_action(rig):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(2)
     rig.owner.cancel("msg_A")
     observations = iter([{"status": "running"}, {"status": "unknown"}])
     transport.inspect_cancellation_target = lambda *args: next(observations)
-    rig.adapter._fixture_v2_cancellation = True
+    rig.adapter._v2_cancellation = True
     rig.tick()
     assert not transport.cancel_actions and rig.rec()["v2_interrupt_state"] == "not_requested"
 
@@ -1779,9 +1782,9 @@ def test_fixture_v2_changing_cancel_observation_prevents_action(rig):
 def test_fixture_v2_terminal_checkpoint_prevents_late_cancel_write(rig):
     transport = SyntheticV2SessionTransport()
     transport.terminal_outcome = "succeeded"
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.crash_at("v2_terminal_evidence_persisted")
     with pytest.raises(Crash):
@@ -1789,10 +1792,10 @@ def test_fixture_v2_terminal_checkpoint_prevents_late_cancel_write(rig):
     rig.owner.cancel("msg_A")
     transport.cancel_state = "running"
     rig.boot()
-    rig.adapter._fixture_v2 = transport
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
-    rig.adapter._fixture_v2_cancellation = True
+    rig.adapter._v2 = transport
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
+    rig.adapter._v2_cancellation = True
     rig.tick(2)
     assert rig.rec()["closed"] and rig.rec()["outcome"] == "completed" and not transport.cancel_actions
 
@@ -1800,9 +1803,9 @@ def test_fixture_v2_terminal_checkpoint_prevents_late_cancel_write(rig):
 @pytest.mark.parametrize("state,action", [("running", "interrupt")])
 def test_fixture_v2_lost_cancel_response_does_not_retry(rig, state, action):
     transport = SyntheticV2SessionTransport()
-    use_fixture_v2(rig, transport)
-    rig.adapter._fixture_v2_prompt = True
-    rig.adapter._fixture_v2_terminal = True
+    use_v2(rig, transport)
+    rig.adapter._v2_prompt = True
+    rig.adapter._v2_terminal = True
     rig.owner.send()
     rig.tick(2)
     rig.owner.cancel("msg_A")
@@ -1813,7 +1816,7 @@ def test_fixture_v2_lost_cancel_response_does_not_retry(rig, state, action):
         original(*args)
         raise RuntimeError("synthetic lost cancellation response")
     setattr(transport, name, lose_response)
-    rig.adapter._fixture_v2_cancellation = True
+    rig.adapter._v2_cancellation = True
     rig.tick(3)
     assert len(transport.cancel_actions) == 1 and transport.cancel_actions[0][0] == action
     assert rig.rec()[f"v2_{action}_state"] == "unknown" and not rig.rec()["closed"]
@@ -2847,3 +2850,168 @@ def test_v2_successor_rules_say_the_same_as_v1():
         ("shell", "sprintctl run note *", "allow"),
         *(("shell", f"*{c}*", "deny") for c in ha.SHELL_METACHARACTERS),
     ]
+
+
+def run_v2(rig, **policy):
+    """A v2 adapter with every phase on, as `main` builds it, and one message."""
+    transport = SyntheticV2SessionTransport()
+    use_v2(rig, transport)
+    if policy:
+        write_policy(rig.policy, harness=json.loads(rig.policy.read_text())["harness"], **policy)
+    rig.adapter._v2_prompt = rig.adapter._v2_terminal = rig.adapter._v2_cancellation = True
+    rig.owner.send()
+    return transport
+
+
+def test_v2_overdue_run_is_interrupted_once_and_fails(rig):
+    transport = run_v2(rig, max_run_seconds=60)
+    rig.tick(2)
+    transport.cancel_state = "running"
+    rig.now += 59
+    rig.tick()
+    assert transport.cancel_actions == [] and any(o["fact"] == "executing" for o in rig.owner.observations)
+    rig.now += 1
+    rig.tick(2)
+    assert [a[0] for a in transport.cancel_actions] == ["interrupt"] and not rig.rec()["closed"]
+    transport.terminal_outcome = "interrupted"
+    rig.tick()
+    result = rig.owner.receipt_of("msg_A", "result-linked")
+    assert result["outcome"] == "failed" and result["reason"]["code"] == "run-timeout"
+    assert rig.rec()["closed"] and not (rig.run_root / "msg_A/.vuoro/credential").exists()
+
+
+@pytest.mark.parametrize("fault", ["end-not-observed", "session-unreadable", "server-gone", "queued"])
+def test_v2_overdue_run_without_an_observed_end_frees_its_place(rig, fault):
+    transport = run_v2(rig, max_run_seconds=60)
+    rig.tick(2)
+    transport.cancel_state = "queued" if fault == "queued" else "running"
+    if fault == "session-unreadable":
+        transport.sessions.clear()
+    elif fault == "server-gone":
+        transport.version = None
+    rig.now += 60 + ha.V2_ABORT_GRACE_SECONDS - 1
+    rig.tick(2)
+    assert not rig.rec()["closed"]
+    rig.now += 1
+    rig.tick()
+    result = rig.owner.receipt_of("msg_A", "result-linked")
+    assert result["outcome"] == "failed" and result["reason"]["code"] == "run-timeout-abort-unconfirmed"
+    assert ("interruption requested" in result["reason"]["text"]) is (fault == "end-not-observed")
+    assert rig.rec()["closed"] and rig.adapter.state.open_records() == []
+
+
+def test_v2_end_seen_at_the_last_moment_beats_the_unconfirmed_timeout(rig):
+    transport = run_v2(rig, max_run_seconds=60)
+    rig.tick(2)
+    rig.now += 1000
+    transport.terminal_outcome = "succeeded"
+    rig.tick()
+    assert rig.owner.receipt_of("msg_A", "result-linked")["outcome"] == "completed"
+
+
+@pytest.mark.parametrize(("why", "code"), [("cancel", "canceled-by-sender"), ("sender", "sender-not-allowed"),
+                                           ("overdue", "run-timeout")])
+def test_v2_session_whose_prompt_may_not_be_sent_closes_unstarted(rig, why, code):
+    transport = run_v2(rig)
+    rig.crash_at("launched_persisted")
+    with pytest.raises(Crash):
+        rig.tick()
+    if why == "cancel":
+        rig.owner.cancel("msg_A")
+    elif why == "sender":
+        write_policy(rig.policy, harness=json.loads(rig.policy.read_text())["harness"], allowed_senders=["other"])
+    else:
+        rig.now += ha.DEFAULT_MAX_RUN_SECONDS
+    rig.tick()
+    result = rig.owner.receipt_of("msg_A", "result-linked")
+    assert result["outcome"] == "not-started" and result["reason"]["code"] == code
+    assert rig.rec()["closed"] and transport.prompts == []
+
+
+def test_v2_temporary_denial_before_the_prompt_waits(rig):
+    transport = run_v2(rig)
+    rig.crash_at("launched_persisted")
+    with pytest.raises(Crash):
+        rig.tick()
+    harness = json.loads(rig.policy.read_text())["harness"]
+    write_policy(rig.policy, harness=harness, launches_enabled=False)
+    rig.tick(2)
+    assert not rig.rec()["closed"] and transport.prompts == []
+    write_policy(rig.policy, harness=harness)
+    rig.tick()
+    assert len(transport.prompts) == 1
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_v2_launched_run_can_be_abandoned(rig, broken):
+    transport = run_v2(rig)
+    rig.tick(2)
+    sid = rig.rec()["session_id"]
+    if broken:
+        def refuse(_):
+            raise ha._opencode_v2().V2Error("server request failed")
+        transport.interrupt_session = refuse
+    rig.adapter.resolve_abandon("msg_A")
+    result = rig.owner.receipt_of("msg_A", "result-linked")
+    assert result["outcome"] == "abandoned" and rig.rec()["closed"] and rig.harness.aborts == []
+    assert broken or transport.cancel_actions == [("interrupt", sid)]
+    assert ("abort failed" in result["reason"]["text"]) is broken
+
+
+@pytest.mark.parametrize("first", ["v1", "v2"])
+def test_a_message_read_for_one_api_is_not_advanced_by_the_other(rig, first):
+    transport = SyntheticV2SessionTransport()
+    rig.harness.finish_on_poll = False
+    if first == "v2":
+        transport = run_v2(rig)
+        rig.tick(2)
+        rig.boot()
+    else:
+        rig.owner.send()
+        rig.tick(2)
+        use_v2(rig, transport)
+        rig.adapter._v2_prompt = rig.adapter._v2_terminal = rig.adapter._v2_cancellation = True
+    before = (transport.creates, len(transport.prompts), len(rig.harness.prompts))
+    rig.now += 100_000
+    rig.tick(3)
+    assert (transport.creates, len(transport.prompts), len(rig.harness.prompts)) == before
+    assert "unsupported execution selection" in rig.rec()["last_error"] and not rig.rec()["closed"]
+    with pytest.raises(SystemExit, match="unsupported harness API"):
+        rig.adapter.resolve_abandon("msg_A")
+    assert rig.harness.aborts == [] and transport.cancel_actions == []
+
+
+def test_v2_failure_is_recorded_on_the_message(rig):
+    transport = run_v2(rig)
+    rig.tick(2)
+    transport.sessions.clear()
+    rig.tick()
+    assert "KeyError" in rig.rec()["last_error"]
+
+
+@pytest.mark.parametrize(("args", "env", "api"), [
+    ([], None, None), ([], "opencode-v2", "v2"), (["--harness-api", "opencode-v2"], None, "v2"),
+    ([], "", None), ([], "opencode-v3", "refused")])
+def test_cli_selects_the_harness_api(tmp_path, monkeypatch, args, env, api):
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "synthetic")
+    monkeypatch.delenv("OPENCODE_SERVER_PASSWORD_FILE", raising=False)
+    monkeypatch.delenv("AGENTOPS_HOST_ADAPTER_HARNESS_API", raising=False)
+    if env is not None:
+        monkeypatch.setenv("AGENTOPS_HOST_ADAPTER_HARNESS_API", env)
+    owner = FakeOwner()
+    owner.close = lambda: None
+    monkeypatch.setattr(ha, "VuoroOwner", lambda profile: owner)
+    built = []
+    monkeypatch.setattr(ha.Adapter, "tick", lambda self: built.append(self))
+    code = ha.main(["--state-dir", str(tmp_path / "state"), "--profile", "p.json", *args, "run", "--once"])
+    if api == "refused":
+        assert code == 3 and built == [] and not (tmp_path / "state").exists()
+        return
+    assert code == 0
+    adapter = built[0]
+    if api is None:
+        assert adapter._v2 is None and not adapter._v2_prompt
+    else:
+        assert isinstance(adapter._v2, ha._opencode_v2().OpenCodeV2)
+        assert adapter._v2.permissions == ha.SUCCESSOR_PERMISSION_V2
+        assert adapter._v2_prompt and adapter._v2_terminal and adapter._v2_cancellation

@@ -1,7 +1,7 @@
 {
   "schema": "opencode-v2-owner-lifecycle-probe/v1",
   "opencode": "2.5.1",
-  "adapter_sha256": "6afad209462fa7560fd19f456b35a903d088ef7521845022e197ac29630bc9e9",
+  "adapter_sha256": "2f333bcb7bc67eabe53e1d3eb7e96910ad2c53ed41aa3050d87896ed9d6019ea",
   "owner_service": "0.1.110",
   "cases": {
     "completed": {
@@ -180,6 +180,50 @@
       "last_error": null,
       "detail": null,
       "reason": null
+    },
+    "timed_out": {
+      "state": "finished",
+      "outcome": "failed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "failed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": "run-timeout"
+    },
+    "abandoned": {
+      "state": "finished",
+      "outcome": "abandoned",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "abandoned",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": true,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": "operator-abandoned"
     }
   },
   "successor": {

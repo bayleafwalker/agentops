@@ -12,7 +12,7 @@ import host_adapter as ha  # noqa: E402
 @pytest.fixture
 def state(tmp_path):
     s = ha.State(tmp_path)
-    s.ingest("repo", [{"message_id": "msg_A", "inbox_seq": 1, "body": {"text": "synthetic"}}], 1, fixture_v2=True)
+    s.ingest("repo", [{"message_id": "msg_A", "inbox_seq": 1, "body": {"text": "synthetic"}}], 1, v2=True)
     s.update("repo", "msg_A", state=ha.S_RUN_REGISTERED, run_id="run_A", model_id="provider/model")
     s.prepare_v2_launch_binding("repo", "msg_A", directory="/work/run", title="test",
                                 permissions=[{"action": "*", "resource": "*", "effect": "deny"}],

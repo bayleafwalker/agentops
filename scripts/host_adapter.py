@@ -79,7 +79,7 @@ from typing import Any, Callable, Protocol
 VERSION = "0.1.0"
 ADAPTER_NAME = "agentops-host-adapter"
 CHANNEL = "opencode-serve"
-# The only OpenCode v2 release the fixture-only v2 path accepts. Change it only
+# The only OpenCode v2 release the v2 path accepts. Change it only
 # with a passing docs/evidence/2026-12-23-opencode-2.5.1/run-probes.py run.
 QUALIFIED_V2_VERSION = "2.5.1"
 TITLE_PREFIX = "vuoro-msg:"
@@ -110,6 +110,8 @@ SUCCESSOR_PERMISSION_V2 = [
     {"action": "shell" if rule["permission"] == "bash" else rule["permission"],
      "resource": rule["pattern"], "effect": rule["action"]} for rule in SUCCESSOR_PERMISSION]
 DEFAULT_MAX_RUN_SECONDS = 3600
+# How long an overdue v2 run may take to show its end after the interruption.
+V2_ABORT_GRACE_SECONDS = 120
 MAX_DELEGATION_TTL_SECONDS = 4 * 60 * 60
 DELEGATION_TOKEN_RE = re.compile(r"vrd_[A-Z2-7]{52}\Z")
 DELEGATED_RUN_OPERATIONS = (
@@ -153,6 +155,12 @@ def new_ulid(prefix: str, now_ms: int | None = None) -> str:
 
 def canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+# Stored with each message this adapter reads while it drives OpenCode v2. The
+# other transport never advances such a message.
+V2_SELECTION = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
+                          "source": "adapter-configuration"})
 
 
 def _parse_time(value: Any) -> float | None:
@@ -778,12 +786,24 @@ LAUNCH_OPERATION = "agentops.host-adapter.launch-successor-v1"
 
 def _authority_validator():
     """`validate_vuoro_profiles` beside this script (also under `python -I`, which drops the script dir)."""
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
+    _allow_sibling_imports()
     import validate_vuoro_profiles  # noqa: PLC0415
 
     return validate_vuoro_profiles
+
+
+def _allow_sibling_imports() -> None:
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+
+
+def _opencode_v2():
+    """`opencode_v2` beside this script (also under `python -I`)."""
+    _allow_sibling_imports()
+    import opencode_v2  # noqa: PLC0415
+
+    return opencode_v2
 
 
 def untrusted_config(path: str | Path) -> str | None:
@@ -1032,18 +1052,17 @@ class State:
         row = self.db.execute("SELECT next_after_seq FROM cursors WHERE repo_id=?", (repo_id,)).fetchone()
         return row[0] if row else 0
 
-    def ingest(self, repo_id: str, messages: list[dict], next_after_seq: int, *, fixture_v2: bool = False) -> int:
+    def ingest(self, repo_id: str, messages: list[dict], next_after_seq: int, *, v2: bool = False) -> int:
         """Persist new records and the cursor in one transaction. Returns records created.
 
-        The fixture marker is trusted caller input, not proof that a service or
-        owner is synthetic. No production caller enables it.
+        The v2 marker is trusted caller input, not proof that a service or
+        owner accepted it.
         """
         created = 0
         now = self.clock()
-        if not isinstance(fixture_v2, bool):
-            raise ValueError("invalid fixture selection")
-        selection = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
-                               "source": "synthetic-fixture"}) if fixture_v2 else None
+        if not isinstance(v2, bool):
+            raise ValueError("invalid v2 selection")
+        selection = V2_SELECTION if v2 else None
         with self.tx():
             for msg in messages:
                 cur = self.db.execute(
@@ -1084,9 +1103,8 @@ class State:
             raise PromptIntentError("invalid v2 registration arguments")
 
     def prepare_v2_registration_intent(self, repo_id: str, message_id: str, arguments: dict) -> dict:
-        """Freeze fixture-selected owner arguments before a future registration call."""
-        selection = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
-                               "source": "synthetic-fixture"})
+        """Freeze v2 owner arguments before a future registration call."""
+        selection = V2_SELECTION
         self._validate_v2_registration_arguments(message_id, arguments)
         snapshot = {"schema": "adapter-v2-registration-intent/v1", "repo_id": repo_id,
                     "message_id": message_id, "arguments": arguments}
@@ -1121,8 +1139,7 @@ class State:
     def load_v2_registration_intent(self, repo_id: str, message_id: str) -> dict:
         """Read frozen owner arguments without consulting mutable policy."""
         row = self.get(repo_id, message_id)
-        selection = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
-                               "source": "synthetic-fixture"})
+        selection = V2_SELECTION
         if row is None or row["execution_selection"] != selection:
             raise PromptIntentError("v2 registration selection is incomplete")
         raw, digest = row["v2_registration_intent"], row["v2_registration_intent_sha256"]
@@ -1288,7 +1305,7 @@ class State:
             return evidence
 
     def prepare_v2_cancellation(self, repo_id: str, message_id: str, *, reason: str) -> dict:
-        """Freeze a fixture cancellation identity; it does not establish an outcome.
+        """Freeze a v2 cancellation identity; it does not establish an outcome.
 
         A caller-supplied reason is not proof of an owner request or of session
         ownership. Both require separate observation before any native action.
@@ -1298,8 +1315,7 @@ class State:
         with self.tx():
             prompt = self._v2_prompt_locked(repo_id, message_id, create=False, allowed=("unknown", "admitted"))
             row = self.get(repo_id, message_id)
-            selection = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
-                                   "source": "synthetic-fixture"})
+            selection = V2_SELECTION
             if row["execution_selection"] != selection:
                 raise PromptIntentError("v2 cancellation selection is incomplete")
             snapshot = {"schema": "adapter-v2-cancellation-intent/v1", "repo_id": repo_id,
@@ -1364,8 +1380,7 @@ class State:
         prompt = self._v2_prompt_locked(repo_id, message_id, create=False, allowed=("unknown", "admitted"),
                                         allowed_states=(S_LAUNCHED, S_FINISHED) if allow_finished else (S_LAUNCHED,),
                                         allow_closed=allow_finished)
-        selection = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
-                               "source": "synthetic-fixture"})
+        selection = V2_SELECTION
         expected = {"schema": "adapter-v2-cancellation-intent/v1", "repo_id": repo_id,
                     "message_id": message_id, "run_id": row["run_id"], "session_id": row["session_id"],
                     "prompt_id": prompt["id"], "prompt_sha256": prompt["sha256"],
@@ -1382,8 +1397,7 @@ class State:
         prompt = self._v2_prompt_locked(repo_id, message_id, create=False, allowed=("admitted",),
                                         allowed_states=(S_LAUNCHED, S_FINISHED), allow_closed=True)
         row = self.get(repo_id, message_id)
-        selection = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
-                               "source": "synthetic-fixture"})
+        selection = V2_SELECTION
         if row["execution_selection"] != selection:
             raise PromptIntentError("v2 terminal selection is incomplete")
         registration = self.load_v2_registration_intent(repo_id, message_id)["arguments"]
@@ -1401,7 +1415,7 @@ class State:
         return row, prompt, binding
 
     def record_v2_terminal(self, repo_id: str, message_id: str, observation: dict) -> dict:
-        """Record a trusted fixture observation; it is not owner settlement."""
+        """Record a transport observation; it is not owner settlement."""
         fields = {"status", "outcome", "terminal_id", "interval_sha256", "correlation", "atomicity",
                   "session_id", "prompt_id", "text_sha256"}
         if (not isinstance(observation, dict) or set(observation) != fields
@@ -1455,28 +1469,30 @@ class State:
             row, prompt, binding = self._v2_terminal_context_locked(repo_id, message_id)
             return self._load_v2_terminal_locked(row, prompt, binding)
 
-    def finish_fixture_v2_terminal(self, repo_id: str, message_id: str) -> None:
-        """Freeze fixture disposition from prior terminal evidence; no owner write."""
+    def finish_v2_terminal(self, repo_id: str, message_id: str) -> None:
+        """Freeze the disposition from prior terminal evidence; no owner write."""
         with self.tx():
             row, prompt, binding = self._v2_terminal_context_locked(repo_id, message_id)
             evidence = self._load_v2_terminal_locked(row, prompt, binding)
             outcome = {"succeeded": "completed", "failed": "failed", "interrupted": "canceled"}[evidence["outcome"]]
-            refs = canonical([{"kind": "run", "ref": row["run_id"]},
-                              {"kind": "harness-session", "ref": row["session_id"]}])
-            summary = f"fixture v2 terminal observed: {evidence['outcome']}"
-            if row["state"] == S_FINISHED:
-                if row["outcome"] != outcome or row["summary"] != summary or row["evidence"] != refs:
-                    raise PromptIntentError("fixture terminal disposition conflict")
-                return
             cancel_reason = None
             if row["v2_cancel_intent"] is not None:
                 cancel_reason = json.loads(row["v2_cancel_intent"])["reason"]
-            if (row["state"] != S_LAUNCHED or row["closed"] or cancel_reason == "timeout"
-                    or (row["reason_code"] or "").startswith("run-timeout")):
-                raise PromptIntentError("fixture terminal disposition unavailable")
-            self.db.execute("UPDATE messages SET state=?,outcome=?,summary=?,evidence=?,updated_at=? "
-                            "WHERE repo_id=? AND message_id=?",
-                            (S_FINISHED, outcome, summary, refs, self.clock(), repo_id, message_id))
+            code = text = None
+            if cancel_reason == "timeout" and outcome != "completed":
+                outcome, code, text = "failed", "run-timeout", "run exceeded its time limit"
+            refs = canonical([{"kind": "run", "ref": row["run_id"]},
+                              {"kind": "harness-session", "ref": row["session_id"]}])
+            summary = f"OpenCode session ended: {evidence['outcome']}"
+            if row["state"] == S_FINISHED:
+                if row["outcome"] != outcome or row["summary"] != summary or row["evidence"] != refs:
+                    raise PromptIntentError("v2 terminal disposition conflict")
+                return
+            if row["state"] != S_LAUNCHED or row["closed"] or row["reason_code"] is not None:
+                raise PromptIntentError("v2 terminal disposition unavailable")
+            self.db.execute("UPDATE messages SET state=?,outcome=?,reason_code=?,reason_text=?,summary=?,evidence=?,"
+                            "updated_at=? WHERE repo_id=? AND message_id=?",
+                            (S_FINISHED, outcome, code, text, summary, refs, self.clock(), repo_id, message_id))
 
     @staticmethod
     def _load_v2_terminal_locked(row, prompt: dict, binding: dict) -> dict:
@@ -1640,24 +1656,24 @@ class Adapter:
                  config: Config | None = None, clock: Callable[[], float] = time.time,
                  checkpoint: Callable[[str], None] | None = None,
                  log: Callable[[str], None] | None = None,
-                 experimental_v2_session_transport=None, experimental_v2_prompt_admission: bool = False,
-                 experimental_v2_terminal_completion: bool = False, experimental_v2_cancellation: bool = False) -> None:
+                 v2_transport=None, v2_prompt_admission: bool = False,
+                 v2_terminal_completion: bool = False, v2_cancellation: bool = False) -> None:
         self.owner = owner
         self.harness = harness
-        # Constructor injection is reserved for synthetic fixtures. No CLI or
-        # production configuration selects this incomplete path.
-        self._fixture_v2 = experimental_v2_session_transport
-        if not isinstance(experimental_v2_prompt_admission, bool) or (experimental_v2_prompt_admission and self._fixture_v2 is None):
-            raise ValueError("fixture prompt admission requires a fixture transport")
-        self._fixture_v2_prompt = experimental_v2_prompt_admission
-        if (not isinstance(experimental_v2_terminal_completion, bool)
-                or (experimental_v2_terminal_completion and not self._fixture_v2_prompt)):
-            raise ValueError("fixture terminal completion requires fixture prompt admission")
-        self._fixture_v2_terminal = experimental_v2_terminal_completion
-        if (not isinstance(experimental_v2_cancellation, bool)
-                or (experimental_v2_cancellation and not self._fixture_v2_terminal)):
-            raise ValueError("fixture cancellation requires fixture terminal completion")
-        self._fixture_v2_cancellation = experimental_v2_cancellation
+        # `v2_transport` selects OpenCode v2 for every message this process reads.
+        # `main` enables all three phases; tests stop at each of them.
+        self._v2 = v2_transport
+        if not isinstance(v2_prompt_admission, bool) or (v2_prompt_admission and self._v2 is None):
+            raise ValueError("v2 prompt admission requires a v2 transport")
+        self._v2_prompt = v2_prompt_admission
+        if (not isinstance(v2_terminal_completion, bool)
+                or (v2_terminal_completion and not self._v2_prompt)):
+            raise ValueError("v2 terminal completion requires v2 prompt admission")
+        self._v2_terminal = v2_terminal_completion
+        if (not isinstance(v2_cancellation, bool)
+                or (v2_cancellation and not self._v2_terminal)):
+            raise ValueError("v2 cancellation requires v2 terminal completion")
+        self._v2_cancellation = v2_cancellation
         self.state = state
         self.policy_path = Path(policy_path)
         self.config = config or Config()
@@ -1671,7 +1687,7 @@ class Adapter:
 
     def tick(self) -> None:
         policy = load_policy(self.policy_path, trusted=self.config.trusted_config)
-        healthy = self._fixture_v2_ready() if self._fixture_v2 is not None else self.harness.health()
+        healthy = self._v2_ready() if self._v2 is not None else self.harness.health()
         for repo in policy.allowed_repos:
             self._guarded(self._register, repo, policy)
             self._observe(repo, "observed")
@@ -1686,8 +1702,13 @@ class Adapter:
         for rec in self.state.open_records():
             self._guarded(self._advance, rec["repo_id"], rec["message_id"])
         for rec in self.state.open_records():
-            if (rec["execution_selection"] is None and rec["harness_api"] in (None, "opencode-v1") and rec["run_id"]
-                    and rec["state"] in (S_LAUNCH_INTENT, S_LAUNCHED)):
+            if rec["execution_selection"] is None:
+                executing = (self._v2 is None and rec["harness_api"] in (None, "opencode-v1") and rec["run_id"]
+                             and rec["state"] in (S_LAUNCH_INTENT, S_LAUNCHED))
+            else:
+                executing = (self._v2 is not None and rec["state"] == S_LAUNCHED
+                             and rec["prompt_admission"] == "admitted")
+            if executing:
                 self._observe(rec["repo_id"], "executing", run_id=rec["run_id"])
 
     def _guarded(self, fn: Callable, *args: Any) -> None:
@@ -1733,7 +1754,7 @@ class Adapter:
                                            instance_id=self.instance_id)
             messages = page.get("messages") or []
             nxt = int(page.get("next_after_seq", after))
-            self.state.ingest(repo, messages, nxt, fixture_v2=self._fixture_v2 is not None)
+            self.state.ingest(repo, messages, nxt, v2=self._v2 is not None)
             self._checkpoint("ingested")
             if len(messages) < self.config.read_limit or nxt <= after:
                 return
@@ -1746,6 +1767,11 @@ class Adapter:
             S_RUN_REGISTERED: self._on_run_registered, S_LAUNCH_INTENT: self._on_launch_intent,
             S_LAUNCHED: self._on_launched, S_FINISHED: self._on_closing, S_NOT_STARTED: self._on_closing,
         }
+        if self._v2 is not None:
+            handlers |= {
+                S_DECIDED: self._on_v2_decided, S_RUN_REGISTERED: self._on_v2_run_registered,
+                S_LAUNCH_INTENT: self._on_v2_launch_intent, S_LAUNCHED: self._on_v2_launched,
+            }
         while True:
             rec = self.state.get(repo, mid)
             if rec["closed"] or rec["state"] == S_LOST:
@@ -1756,48 +1782,19 @@ class Adapter:
             if rec["state"] == S_AMBIGUOUS:
                 self._flush_ambiguous(rec)
                 return
-            if rec["execution_selection"] is not None and self._fixture_v2 is not None:
-                expected = canonical({"schema": "adapter-execution-selection/v1", "api": "opencode-v2",
-                                      "source": "synthetic-fixture"})
-                if rec["execution_selection"] != expected:
-                    self.state.update(repo, mid, last_error="unsupported execution selection for this transport")
-                    return
-                if rec["state"] == S_RECEIVED:
-                    if self._on_received(rec):
-                        continue
-                elif rec["state"] == S_DECIDED:
-                    if self._on_fixture_v2_decided(rec):
-                        continue
-                elif rec["state"] == S_RUN_REGISTERED:
-                    if self._on_run_registered(rec, fixture_v2=True):
-                        continue
-                elif rec["state"] == S_LAUNCH_INTENT:
-                    if self._on_fixture_v2_launch_intent(rec):
-                        continue
-                elif rec["state"] == S_LAUNCHED and self._fixture_v2_prompt:
-                    if not (self._fixture_v2_terminal and (rec["v2_terminal_evidence"] is not None
-                            or rec["v2_terminal_evidence_sha256"] is not None)):
-                        self._on_fixture_v2_admission(rec)
-                        rec = self.state.get(repo, mid)
-                        if self._fixture_v2_cancellation and rec["state"] == S_LAUNCHED:
-                            self._on_fixture_v2_cancellation(rec)
-                            rec = self.state.get(repo, mid)
-                    if self._fixture_v2_terminal and rec["state"] == S_LAUNCHED and self._on_fixture_v2_terminal(rec):
-                        continue
-                elif rec["state"] in (S_FINISHED, S_NOT_STARTED):
-                    if self._on_closing(rec):
-                        continue
-                # Later work proceeds only when its explicit fixture phase is enabled.
-                return
-            if rec["execution_selection"] is not None and rec["state"] not in (S_FINISHED, S_NOT_STARTED):
+            on_v2 = self._v2 is not None
+            if on_v2 and rec["execution_selection"] is not None and rec["execution_selection"] != V2_SELECTION:
                 self.state.update(repo, mid, last_error="unsupported execution selection for this transport")
                 return
-            # Fence every nonterminal state, including received/decided: an
-            # unfamiliar binding must not be interpreted by this transport.
-            if (rec["harness_api"] not in (None, "opencode-v1")
-                    and rec["state"] not in (S_FINISHED, S_NOT_STARTED)):
-                self.state.update(repo, mid, last_error="unsupported harness API for this transport")
-                return
+            # Fence every nonterminal state, including received/decided: a message
+            # read for the other transport must not be interpreted by this one.
+            if rec["state"] not in (S_FINISHED, S_NOT_STARTED):
+                if on_v2 != (rec["execution_selection"] is not None):
+                    self.state.update(repo, mid, last_error="unsupported execution selection for this transport")
+                    return
+                if not on_v2 and rec["harness_api"] not in (None, "opencode-v1"):
+                    self.state.update(repo, mid, last_error="unsupported harness API for this transport")
+                    return
             try:
                 if not handlers[rec["state"]](rec):
                     return
@@ -2223,13 +2220,13 @@ class Adapter:
         return self.owner.message_receipt(rec["repo_id"], message_id=rec["message_id"],
                                           instance_id=self.instance_id, kind=kind, **fields)
 
-    def _fixture_v2_ready(self) -> bool:
+    def _v2_ready(self) -> bool:
         try:
-            return self._fixture_v2 is not None and self._fixture_v2.server_version() == QUALIFIED_V2_VERSION
+            return self._v2 is not None and self._v2.server_version() == QUALIFIED_V2_VERSION
         except Exception:  # noqa: BLE001 - unavailable is never a fallback
             return False
 
-    def _on_fixture_v2_decided(self, rec) -> bool:
+    def _on_v2_decided(self, rec) -> bool:
         if rec["decision"] == "refused":
             return self._on_decided(rec)
         key = (rec["repo_id"], rec["message_id"])
@@ -2249,12 +2246,12 @@ class Adapter:
             if denial:
                 self.state.update(*key, decision="refused", reason_code=denial[0], reason_text=denial[1])
                 return self._on_decided(self.state.get(*key))
-            if not self._fixture_v2_ready():
-                self.state.update(*key, last_error="fixture v2 unavailable or version mismatch")
+            if not self._v2_ready():
+                self.state.update(*key, last_error="OpenCode v2 unavailable or version mismatch")
                 return False
         if rec["v2_registration_intent"] is None and rec["v2_registration_intent_sha256"] is None:
             if accepted:
-                self.state.update(*key, last_error="accepted fixture lacks registration intent")
+                self.state.update(*key, last_error="accepted v2 message lacks registration intent")
                 return False
             policy = load_policy(self.policy_path, trusted=self.config.trusted_config)
             env = json.loads(rec["envelope"])
@@ -2370,7 +2367,10 @@ class Adapter:
         self._checkpoint("not_started_persisted")
         self._on_closing(self.state.get(*key))
 
-    def _on_run_registered(self, rec, *, fixture_v2: bool = False) -> bool:
+    def _on_v2_run_registered(self, rec) -> bool:
+        return self._on_run_registered(rec, v2=True)
+
+    def _on_run_registered(self, rec, *, v2: bool = False) -> bool:
         key = (rec["repo_id"], rec["message_id"])
         try:
             self._receipt(rec, "run-linked", run_id=rec["run_id"])
@@ -2396,7 +2396,7 @@ class Adapter:
             return False
         live = sum(1 for r in self.state.open_records()
                    if r["state"] in (S_LAUNCH_INTENT, S_LAUNCHED) or (r["state"] == S_AMBIGUOUS and r["run_id"]))
-        if live >= policy.max_concurrent or not (self._fixture_v2_ready() if fixture_v2 else self.harness.health()):
+        if live >= policy.max_concurrent or not (self._v2_ready() if v2 else self.harness.health()):
             return False  # deferred; the next tick retries
         handoff_denial = self._prepare_run_handoff(rec, policy)
         if handoff_denial:
@@ -2421,22 +2421,22 @@ class Adapter:
                 or latest.max_run_seconds != policy.max_run_seconds):
             self._rotate_delegation(self.state.get(*key), "policy-changed-before-launch")
             return False
-        if fixture_v2:
+        if v2:
             snapshot = self.state.load_v2_registration_intent(*key)
             if any(latest.harness.get(k) != snapshot["arguments"][k] for k in _HARNESS_KEYS):
                 return False
-            if not self._fixture_v2_ready():
+            if not self._v2_ready():
                 return False
             directory = self.run_directory(rec, create=True)
             binding = self.state.prepare_v2_launch_binding(
                 *key, directory=directory, title=TITLE_PREFIX + rec["message_id"],
-                permissions=self._fixture_v2.permissions, server_version=QUALIFIED_V2_VERSION)
+                permissions=self._v2.permissions, server_version=QUALIFIED_V2_VERSION)
             self._checkpoint("v2_launch_binding_persisted")
         self.state.update(*key, state=S_LAUNCH_INTENT)
         self._checkpoint("launch_intent_persisted")
-        if fixture_v2:
-            sid = self._fixture_v2.create_session(binding["title"], binding["directory"], binding["model_id"], binding["permissions"])
-            self._fixture_v2.validate_session(sid, binding["directory"], binding["model_id"], binding["permissions"])
+        if v2:
+            sid = self._v2.create_session(binding["title"], binding["directory"], binding["model_id"], binding["permissions"])
+            self._v2.validate_session(sid, binding["directory"], binding["model_id"], binding["permissions"])
         else:
             sid = self.harness.create_session(TITLE_PREFIX + rec["message_id"], self.run_directory(rec, create=True))
         self._checkpoint("session_created")
@@ -2444,21 +2444,67 @@ class Adapter:
         self._checkpoint("launched_persisted")
         return True
 
-    def _on_fixture_v2_launch_intent(self, rec) -> bool:
-        """Recover a fixture session without ever issuing a second create."""
-        if not self._fixture_v2_ready():
+    def _v2_overdue(self, rec, grace: float = 0) -> bool:
+        policy = load_policy(self.policy_path, trusted=self.config.trusted_config)
+        return (rec["launched_at"] is not None
+                and self.clock() - rec["launched_at"] >= policy.max_run_seconds + grace)
+
+    def _on_v2_launched(self, rec) -> bool:
+        """Send the prompt, cancel or time out, and observe the end; True once the run has one."""
+        if not self._v2_prompt:
+            return False
+        key = (rec["repo_id"], rec["message_id"])
+        try:
+            if not (self._v2_terminal and (rec["v2_terminal_evidence"] is not None
+                    or rec["v2_terminal_evidence_sha256"] is not None)):
+                self._on_v2_admission(rec)
+                rec = self.state.get(*key)
+                if self._v2_cancellation and rec["state"] == S_LAUNCHED:
+                    self._on_v2_cancellation(rec)
+                    rec = self.state.get(*key)
+            if self._v2_terminal and rec["state"] == S_LAUNCHED and self._on_v2_terminal(rec):
+                return True
+        except Exception as exc:
+            # A session that can no longer be read must not hold its place forever.
+            if self._on_v2_abort_unconfirmed(self.state.get(*key)):
+                self.log(f"{rec['message_id']}: {type(exc).__name__}: {exc}")
+                return True
+            raise
+        return self._on_v2_abort_unconfirmed(self.state.get(*key))
+
+    def _on_v2_abort_unconfirmed(self, rec) -> bool:
+        """As on v1: past the deadline and a grace period, without an observed end, say so and close."""
+        if (not self._v2_cancellation or rec["state"] != S_LAUNCHED
+                or rec["prompt_admission"] not in ("unknown", "admitted")
+                or rec["v2_terminal_evidence"] is not None or rec["v2_terminal_evidence_sha256"] is not None
+                or not self._v2_overdue(rec, V2_ABORT_GRACE_SECONDS)):
+            return False
+        requested = "requested" if rec["v2_interrupt_state"] == "unknown" else "not possible"
+        text = f"run exceeded its time limit; interruption {requested}, end not observed"
+        self.state.update(
+            rec["repo_id"], rec["message_id"], state=S_FINISHED, outcome="failed",
+            reason_code="run-timeout-abort-unconfirmed", reason_text=text,
+            summary=f"session {rec['session_id']}: {text}",
+            evidence=canonical([{"kind": "run", "ref": rec["run_id"]},
+                                {"kind": "harness-session", "ref": rec["session_id"]}]))
+        self._checkpoint("finished_persisted")
+        return True
+
+    def _on_v2_launch_intent(self, rec) -> bool:
+        """Recover a v2 session without ever issuing a second create."""
+        if not self._v2_ready():
             return False
         key = (rec["repo_id"], rec["message_id"])
         binding = self.state.load_v2_launch_binding(*key)
         registration = self.state.load_v2_registration_intent(*key)["arguments"]
         if (registration["harness_build"] != binding["server_version"]
                 or registration["model_id"] != binding["model_id"]):
-            raise HarnessError("fixture registration binding mismatch")
-        found = self._fixture_v2.find_sessions(binding["title"], binding["directory"])
+            raise HarnessError("v2 registration binding mismatch")
+        found = self._v2.find_sessions(binding["title"], binding["directory"])
         if len(found) == 1:
             if rec["session_id"] is not None and rec["session_id"] != found[0]:
-                raise HarnessError("fixture persisted session identity mismatch")
-            self._fixture_v2.validate_session(found[0], binding["directory"], binding["model_id"], binding["permissions"])
+                raise HarnessError("v2 persisted session identity mismatch")
+            self._v2.validate_session(found[0], binding["directory"], binding["model_id"], binding["permissions"])
             self.state.update(*key, state=S_LAUNCHED, session_id=found[0], launched_at=self.clock())
             self._checkpoint("adopted_persisted")
             return True
@@ -2467,24 +2513,28 @@ class Adapter:
         self._checkpoint("ambiguous_persisted")
         return True
 
-    def _on_fixture_v2_admission(self, rec) -> None:
-        """Synthetic admission only; post-creation cancellation remains unresolved."""
+    def _on_v2_admission(self, rec) -> None:
+        """Submit the prompt once, or close a session whose prompt may no longer be sent."""
         key = (rec["repo_id"], rec["message_id"])
-        if not self._fixture_v2_ready():
+        if (self._v2_cancellation and rec["prompt_admission"] in (None, "intent")
+                and self._v2_overdue(rec)):
+            self._close_not_started(rec, "run-timeout", "the prompt was not sent within the run's time limit")
+            return
+        if not self._v2_ready():
             return
         binding = self.state.load_v2_launch_binding(*key)
         registration = self.state.load_v2_registration_intent(*key)["arguments"]
         if (registration["harness_build"] != binding["server_version"]
                 or registration["model_id"] != binding["model_id"] or not rec["session_id"]):
-            raise HarnessError("fixture registration binding mismatch")
-        self._fixture_v2.validate_session(rec["session_id"], binding["directory"], binding["model_id"], binding["permissions"])
+            raise HarnessError("v2 registration binding mismatch")
+        self._v2.validate_session(rec["session_id"], binding["directory"], binding["model_id"], binding["permissions"])
         admission = rec["prompt_admission"]
         if admission == "admitted":
             self.state.load_v2_prompt(*key)
             return
         if admission == "unknown":
             prompt = self.state.load_v2_prompt(*key)
-            observed = self._fixture_v2.observe_admission(rec["session_id"], prompt["id"], prompt["sha256"])
+            observed = self._v2.observe_admission(rec["session_id"], prompt["id"], prompt["sha256"])
             if observed.get("status") == "observed":
                 self.state.record_v2_admission(*key, {**observed, "server_version": QUALIFIED_V2_VERSION,
                     "prompt_binding_sha256": rec["prompt_binding_sha256"]})
@@ -2495,9 +2545,9 @@ class Adapter:
         elif admission is None:
             if any(rec[k] is not None for k in ("prompt_id", "prompt_nonce", "prompt_sha256",
                    "prompt_binding_sha256", "prompt_launch_binding_sha256", "prompt_admission_evidence")):
-                raise PromptIntentError("partial fixture prompt intent")
+                raise PromptIntentError("partial v2 prompt intent")
         else:
-            raise PromptIntentError("invalid fixture admission state")
+            raise PromptIntentError("invalid v2 admission state")
         status = self.owner.message_status(rec["repo_id"], message_id=rec["message_id"])
         receipts = status.get("receipts") or (status.get("message") or {}).get("receipts") or []
         policy = load_policy(self.policy_path, trusted=self.config.trusted_config)
@@ -2508,11 +2558,14 @@ class Adapter:
         if denial is None:
             denial = not_after_denial(env.get("not_after"), self.clock())
         if denial:
-            self.state.update(*key, last_error=f"fixture admission deferred: {denial[0]}")
+            if self._v2_cancellation and denial[0] not in TEMPORARY_DENIALS:
+                self._close_not_started(rec, *denial)  # the prompt was never submitted
+                return
+            self.state.update(*key, last_error=f"v2 admission deferred: {denial[0]}")
             return
         if any(policy.harness.get(k) != registration[k] for k in _HARNESS_KEYS):
             return
-        if not self._fixture_v2.empty_session_observed(rec["session_id"]):
+        if not self._v2.empty_session_observed(rec["session_id"]):
             return
         prompt = self.state.prepare_v2_prompt(*key)
         self._checkpoint("v2_prompt_intent_persisted")
@@ -2522,13 +2575,13 @@ class Adapter:
         if (policy_denial(latest, rec["repo_id"], env) or _has_cancel(receipts)
                 or not_after_denial(env.get("not_after"), self.clock())
                 or any(latest.harness.get(k) != registration[k] for k in _HARNESS_KEYS)
-                or not self._fixture_v2_ready()):
+                or not self._v2_ready()):
             return
-        self._fixture_v2.validate_session(rec["session_id"], binding["directory"], binding["model_id"], binding["permissions"])
-        if not self._fixture_v2.empty_session_observed(rec["session_id"]):
+        self._v2.validate_session(rec["session_id"], binding["directory"], binding["model_id"], binding["permissions"])
+        if not self._v2.empty_session_observed(rec["session_id"]):
             return
-        self._fixture_v2.validate_session(rec["session_id"], binding["directory"], binding["model_id"], binding["permissions"])
-        if not self._fixture_v2_ready():
+        self._v2.validate_session(rec["session_id"], binding["directory"], binding["model_id"], binding["permissions"])
+        if not self._v2_ready():
             return
         status = self.owner.message_status(rec["repo_id"], message_id=rec["message_id"])
         receipts = status.get("receipts") or (status.get("message") or {}).get("receipts") or []
@@ -2539,23 +2592,23 @@ class Adapter:
             return
         prompt = self.state.begin_v2_submission(*key)
         self._checkpoint("v2_submission_unknown_persisted")
-        acknowledged = self._fixture_v2.submit_prompt(rec["session_id"], prompt["id"], prompt["text"])
+        acknowledged = self._v2.submit_prompt(rec["session_id"], prompt["id"], prompt["text"])
         self._checkpoint("v2_prompt_acknowledged")
         self.state.record_v2_admission(*key, {"status": "observed", **acknowledged, "sources": ["ack"],
             "server_version": QUALIFIED_V2_VERSION, "prompt_binding_sha256": self.state.get(*key)["prompt_binding_sha256"]})
         self._checkpoint("v2_admission_persisted")
 
-    def _on_fixture_v2_terminal(self, rec) -> bool:
-        """Synthetic terminal observation; cancellation requests are not issued here."""
+    def _on_v2_terminal(self, rec) -> bool:
+        """Record how the session ended; cancellation requests are not issued here."""
         if rec["prompt_admission"] != "admitted":
             return False
         key = (rec["repo_id"], rec["message_id"])
         if rec["v2_terminal_evidence"] is None and rec["v2_terminal_evidence_sha256"] is None:
-            if not self._fixture_v2_ready():
+            if not self._v2_ready():
                 return False
             prompt = self.state.load_v2_prompt(*key)
             binding = self.state.load_v2_launch_binding(*key)
-            observed = self._fixture_v2.observe_terminal(rec["session_id"], prompt["id"], prompt["sha256"],
+            observed = self._v2.observe_terminal(rec["session_id"], prompt["id"], prompt["sha256"],
                 binding["directory"], binding["model_id"], binding["permissions"])
             if observed.get("status") != "terminal-observed":
                 return False
@@ -2563,49 +2616,53 @@ class Adapter:
             self._checkpoint("v2_terminal_evidence_persisted")
         else:
             self.state.load_v2_terminal(*key)
-        self.state.finish_fixture_v2_terminal(*key)
+        self.state.finish_v2_terminal(*key)
         self._checkpoint("v2_terminal_disposition_persisted")
         return True
 
-    def _on_fixture_v2_cancellation(self, rec) -> None:
-        """Synthetic cancellation requests; fixture must control all session writers."""
+    def _on_v2_cancellation(self, rec) -> None:
+        """Interrupt a running prompt once: the sender cancelled, or the run is overdue."""
         if rec["prompt_admission"] not in ("unknown", "admitted"):
             return
         key = (rec["repo_id"], rec["message_id"])
         status = self.owner.message_status(rec["repo_id"], message_id=rec["message_id"])
         receipts = status.get("receipts") or (status.get("message") or {}).get("receipts") or []
-        if not _has_cancel(receipts):
-            return
-        self.state.prepare_v2_cancellation(*key, reason="cancel-requested")
+        if rec["v2_cancel_intent"] is None and rec["v2_cancel_intent_sha256"] is None:
+            if not _has_cancel(receipts) and not self._v2_overdue(rec):
+                return
+            self.state.prepare_v2_cancellation(
+                *key, reason="cancel-requested" if _has_cancel(receipts) else "timeout")
         cancel = self.state.load_v2_cancellation(*key)
-        if not self._fixture_v2_ready():
+        if not self._v2_ready():
             return
         prompt = self.state.load_v2_prompt(*key)
         binding = self.state.load_v2_launch_binding(*key)
         registration = self.state.load_v2_registration_intent(*key)["arguments"]
         if (registration["harness_build"] != binding["server_version"]
                 or registration["model_id"] != binding["model_id"]):
-            raise HarnessError("fixture registration binding mismatch")
+            raise HarnessError("v2 registration binding mismatch")
         args = (rec["session_id"], prompt["id"], prompt["sha256"], binding["directory"], binding["model_id"], binding["permissions"])
-        observed = self._fixture_v2.inspect_cancellation_target(*args)
+        observed = self._v2.inspect_cancellation_target(*args)
         action = {"queued": "delete", "running": "interrupt"}.get(observed.get("status"))
         if action == "delete":
-            self.state.update(*key, last_error="fixture queued deletion is unqualified")
+            self.state.update(*key, last_error="v2 queued deletion is unqualified")
             return
         if action is None or cancel[f"{action}_state"] != "not_requested":
             return
-        if self._fixture_v2.inspect_cancellation_target(*args).get("status") != observed["status"]:
+        if self._v2.inspect_cancellation_target(*args).get("status") != observed["status"]:
             return
         status = self.owner.message_status(rec["repo_id"], message_id=rec["message_id"])
         receipts = status.get("receipts") or (status.get("message") or {}).get("receipts") or []
-        if not _has_cancel(receipts) or not self._fixture_v2_ready():
+        if cancel["intent"]["reason"] == "cancel-requested" and not _has_cancel(receipts):
+            return
+        if not self._v2_ready():
             return
         self.state.begin_v2_cancellation_action(*key, action=action)
         self._checkpoint(f"v2_{action}_unknown_persisted")
         if action == "delete":
-            self._fixture_v2.request_pending_deletion(rec["session_id"], prompt["id"])
+            self._v2.request_pending_deletion(rec["session_id"], prompt["id"])
         else:
-            self._fixture_v2.interrupt_session(rec["session_id"])
+            self._v2.interrupt_session(rec["session_id"])
         self._checkpoint(f"v2_{action}_acknowledged")
 
     def _on_launch_intent(self, rec) -> bool:
@@ -2717,10 +2774,11 @@ class Adapter:
 
     def _on_closing(self, rec) -> bool:
         if (rec["execution_selection"] is not None and rec["state"] == S_FINISHED
+                and rec["reason_code"] != "run-timeout-abort-unconfirmed"
                 and rec["v2_terminal_evidence"] is None and rec["v2_terminal_evidence_sha256"] is None):
-            raise PromptIntentError("fixture terminal evidence is missing")
+            raise PromptIntentError("v2 terminal evidence is missing")
         if rec["v2_terminal_evidence"] is not None or rec["v2_terminal_evidence_sha256"] is not None:
-            self.state.finish_fixture_v2_terminal(rec["repo_id"], rec["message_id"])
+            self.state.finish_v2_terminal(rec["repo_id"], rec["message_id"])
             rec = self.state.get(rec["repo_id"], rec["message_id"])
         # Revoke before publishing settlement. The owner's settlement handler
         # also revokes independently, so either path closes the credential.
@@ -2786,8 +2844,9 @@ class Adapter:
         if rec["state"] not in (S_AMBIGUOUS, S_LAUNCHED) or rec["closed"]:
             raise SystemExit(f"host-adapter: {message_id} is {rec['state']}, not ambiguous or launched")
         if self._abandon_intent(rec) is None:
-            if (rec["state"] == S_LAUNCHED and (rec["execution_selection"] is not None
-                    or rec["harness_api"] not in (None, "opencode-v1"))):
+            on_v2 = rec["execution_selection"] is not None or rec["harness_api"] not in (None, "opencode-v1")
+            if rec["state"] == S_LAUNCHED and (on_v2 != (self._v2 is not None)
+                    or (on_v2 and rec["execution_selection"] != V2_SELECTION)):
                 raise SystemExit("host-adapter: unsupported harness API for this transport")
             evidence = [{"kind": "run", "ref": rec["run_id"]}] if rec["run_id"] else []
             what = "an ambiguous launch"
@@ -2795,9 +2854,13 @@ class Adapter:
                 # A stuck run: stop the session before fixing the owner result fields.
                 evidence.append({"kind": "harness-session", "ref": rec["session_id"]})
                 try:
-                    self.harness.abort(rec["session_id"], self.run_directory(rec))
-                    what = "a launched run (session aborted)"
-                except HarnessError as exc:
+                    if on_v2:
+                        self._v2.interrupt_session(rec["session_id"])
+                        what = "a launched run (session interruption requested)"
+                    else:
+                        self.harness.abort(rec["session_id"], self.run_directory(rec))
+                        what = "a launched run (session aborted)"
+                except (HarnessError, _opencode_v2().V2Error) as exc:
                     what = f"a launched run (abort failed: {exc})"[:300]
             summary = f"{what} abandoned by an explicit operator act"
             reason_text = f"an operator abandoned {what}"
@@ -2844,6 +2907,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", default=os.environ.get("AGENTOPS_HOST_ADAPTER_PROFILE"),
                         help="vuoro client profile (env AGENTOPS_HOST_ADAPTER_PROFILE)")
     parser.add_argument("--serve-url", default=os.environ.get("OPENCODE_SERVE_URL", "http://127.0.0.1:4096"))
+    parser.add_argument("--harness-api", default=os.environ.get("AGENTOPS_HOST_ADAPTER_HARNESS_API") or "opencode-v1",
+                        help="opencode-v1 (default) or opencode-v2, which accepts only server version "
+                             f"{QUALIFIED_V2_VERSION} (env AGENTOPS_HOST_ADAPTER_HARNESS_API)")
     parser.add_argument("--directory", default=os.environ.get("AGENTOPS_HOST_ADAPTER_DIRECTORY", os.getcwd()))
     parser.add_argument("--run-root", default=os.environ.get("AGENTOPS_HOST_ADAPTER_RUN_ROOT") or None,
                         help="per-run session directories under this root (env AGENTOPS_HOST_ADAPTER_RUN_ROOT)")
@@ -2910,6 +2976,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.profile:
         print("host-adapter: --profile or AGENTOPS_HOST_ADAPTER_PROFILE is required", file=sys.stderr)
         return 2
+    if args.harness_api not in ("opencode-v1", "opencode-v2"):
+        print("host-adapter: the harness API must be opencode-v1 or opencode-v2", file=sys.stderr)
+        return 3
     try:
         password = _serve_password()
     except (OSError, UnicodeError) as exc:
@@ -2929,10 +2998,16 @@ def main(argv: list[str] | None = None) -> int:
     owner = VuoroOwner(args.profile)
     config = Config(poll_interval=args.poll_interval, directory=args.directory, host_class=args.host_class,
                     trusted_config=args.trusted_config, run_root=args.run_root, adapter_profile=args.profile)
-    harness = OpenCodeServe(args.serve_url, password=password,
-                            username=os.environ.get("OPENCODE_SERVER_USERNAME") or "opencode")
+    username = os.environ.get("OPENCODE_SERVER_USERNAME") or "opencode"
+    harness = OpenCodeServe(args.serve_url, password=password, username=username)
+    selected = {}
+    if args.harness_api == "opencode-v2":
+        transport = _opencode_v2().OpenCodeV2(args.serve_url, username, password, timeout=10)
+        transport.permissions = SUCCESSOR_PERMISSION_V2
+        selected = {"v2_transport": transport, "v2_prompt_admission": True,
+                    "v2_terminal_completion": True, "v2_cancellation": True}
     adapter = Adapter(owner=owner, harness=harness, state=state,
-                      policy_path=args.policy, config=config)
+                      policy_path=args.policy, config=config, **selected)
     try:
         if args.command == "resolve":
             adapter.resolve_abandon(args.message_id, args.repo)

@@ -45,9 +45,11 @@ route out, but the Docker host itself is reachable from it.
 | Normal run | `completed`, all owner receipts in order |
 | Crash after linking the run, minting the delegation, creating the session, sending the prompt, or recording the end | Recovers to `completed` |
 | Cancelled by the sender while the model is answering | `canceled` |
+| Past its time limit while the model is answering (adapter clock moved forward) | `failed`, reason `run-timeout` |
+| Abandoned by an operator while the model is answering | `abandoned` |
 
 Every case created one session and sent one prompt, and ended with the delegated
-token revoked and no credential file. The owner also revokes at settlement, so
+token revoked and, except for the abandoned run, no credential file. The owner also revokes at settlement, so
 this does not prove that the adapter's own revocation at closing works.
 
 As a control, `CONTROL=lose-session` hides the created session: the run ends `ambiguous`, is not relaunched, and the probe fails. In
