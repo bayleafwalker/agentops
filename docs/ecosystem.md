@@ -221,7 +221,7 @@ kctl status --json
 kctl review list --status approved --json
 ```
 
-**Artifact output.** Published knowledge writes to `<artifacts-root>/_artifacts/<repo-id>/knowledge/`. This path is read by the agent cockpit's right pane.
+**Artifact output.** Published knowledge writes to `<artifacts-root>/_artifacts/<repo-id>/knowledge/`. The agent cockpit read this path until it retired on 2026-09-16.
 
 ---
 

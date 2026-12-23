@@ -6,6 +6,14 @@ qualification, or field result. No observation window has started. OA-03 and OA-
 prerequisites. AO-K02 cohort owners must approve their task instances and
 independent oracles before any window is registered.
 
+> **Changed 23 December 2026.** OA-06 no longer needs this paired six-case trial;
+> it is qualified on genuine operator actions as they arise (see
+> [OA-06](../plans/agentops/2026-10-18-operator-actions.md)). The refusal checks,
+> authority rules and what to capture during a run still apply. The case slots,
+> paired arms and registration inputs below apply only if someone later wants to
+> claim reduced burden. The earlier selection is void: vuoro#2051 was completed
+> outside it.
+
 ## Frozen candidate case slots
 
 Use the six IDs in

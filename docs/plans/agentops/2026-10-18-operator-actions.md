@@ -90,7 +90,7 @@ Cheap/local models may propose requests extracted from historical transcripts. C
 
 The six registered slices below refine CL-K03; they are not six new top-level goal families. Inspect current implementations and existing items before each slice, specify interfaces/obstacles, implement or onboard, qualify success/refusal/recovery, release under existing authority, and verify use with support/upgrade/rollback/export documentation.
 
-Move the first useful TUI workflow earlier than broad web/notification rollout. Contract discovery and a bounded pilot need not wait for a complete attention product. Full hosted exposure retains entitlement and source-owner gates; automated paid continuation retains applicable VU-K08 budget gates. AO-K02 supplies the baseline. CL-K02 exceptions can link to requests but are not the sole way sessions raise a request. No effect authority is expanded by this planning change.
+Move the first useful TUI workflow earlier than broad web/notification rollout. Contract discovery and a bounded pilot need not wait for a complete attention product. Full hosted exposure retains entitlement and source-owner gates; automated paid continuation retains applicable VU-K08 budget gates. AO-K02's delivery baseline has no attention figures, so the pilot reports its own. CL-K02 exceptions can link to requests but are not the sole way sessions raise a request. No effect authority is expanded by this planning change.
 
 ### OA-01 — Define and implement durable operator-request contract
 
@@ -136,15 +136,15 @@ Acceptance: TUI/web show consistent revisions; unauthorized tenant data never le
 
 Owner: `agentops`. Served item: **agentops#2730**. Prerequisites: vuoro-cloud#2727, vuoro#2728.
 
-Run real interactive authentication, multi-step operator procedure and explicit authorization workflows with Claude and Codex; include dead requester, shared request, stale target, partial failure, missed wake and another session completing work. Compare against predeclared AO-K02 attention baseline; document setup, support, upgrade, rollback and export.
+Use genuine operator actions as they arise, not a frozen set of paired cases (operator direction, 23 December 2026; the earlier set lost vuoro#2051, which was finished outside the trial). Any pending item that needs interactive authentication, a multi-step procedure or an explicit authorization qualifies when it is ready. agentops#2880 (retire the held test workspaces) is one, once agentops#2877 and #2878 pass. Do not create work or repeat a protected effect to fill a slot. Document setup, support, upgrade, rollback and export.
 
-Acceptance: After an overnight absence the operator acts from one current list without reconstructing chats; affected work resumes or explicitly becomes continuation-ready; all mandatory negative cases pass; report denominators, stale/unnecessary requests, repeated prompts, operator effort, human wait and post-resolution delay. Retain/revise/adopt decision uses evidence, not screen availability.
+Acceptance: Across real actions covering all three kinds, with Claude and Codex each taking part, the operator acts after an overnight absence from one current list without reconstructing chats. Each protected effect needs a fresh plan, the exact target and its native approval. The refusal cases below all pass; they may be exercised separately with disposable data. Affected work resumes or explicitly becomes continuation-ready. Report the denominator, stale and unnecessary requests, repeated prompts, operator minutes, human wait, continuation delay and unknowns. The result decides retain, revise or adopt for field readiness and makes no claim of reduced burden.
 
 ## Field acceptance
 
-OA-06 runs three real workflows across Claude and Codex: interactive authentication, a multi-step operator procedure, and an explicit authorization decision. Include overnight absence, a dead requesting session, shared requests, a stale target, partial failure, an unavailable source, missed/duplicate resolution delivery and completion by another session.
+The refusal cases are: a dead requesting session, a shared request, a stale target, partial failure or uncertain effect, an unavailable source, missed or duplicate resolution delivery, and completion by another session.
 
-Predeclare workload/window and attention baseline. Report current-request coverage, stale and unnecessary requests, repeated prompts, operator minutes, blocked time waiting for the person versus verification/continuation delay, and failed/unsupported cases. Do not claim reduced burden from screen availability. An evidence-backed adopt/revise/retain decision closes the pilot; web/notification expansion follows the qualified TUI lifecycle.
+A claim of reduced burden needs the separate comparison rules in AO-K02. Screen availability is not evidence of it. Web/notification expansion follows the qualified TUI lifecycle.
 
 Tracker status is authoritative in served Sprintctl. This document records requirements and registered references, not a second live work ledger. Earlier status/active reservations on linked work are preserved.
 
