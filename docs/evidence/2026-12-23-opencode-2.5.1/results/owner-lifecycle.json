@@ -1,7 +1,7 @@
 {
   "schema": "opencode-v2-owner-lifecycle-probe/v1",
   "opencode": "2.5.1",
-  "adapter_sha256": "f6aa1fe576d5f06680ba8bc548be897fe3c0f990b7bedb712ac7ae91ed65d023",
+  "adapter_sha256": "6afad209462fa7560fd19f456b35a903d088ef7521845022e197ac29630bc9e9",
   "owner_service": "0.1.110",
   "cases": {
     "completed": {
@@ -196,6 +196,8 @@
       "chained_command": "refused by OpenCode",
       "other_sprintctl": "refused by OpenCode",
       "plain_command": "refused by OpenCode",
+      "declared_payload_credential": "refused by the session shell",
+      "declared_payload_file": "refused by the session shell",
       "read_credential_tool": "tool not available",
       "write_tool": "tool not available"
     },

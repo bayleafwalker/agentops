@@ -59,7 +59,7 @@ the abandon path never removes them.
 ### A session that uses its permitted commands
 
 All cases run with `SUCCESSOR_PERMISSION_V2`, the v2 form of the production
-rules, and with OpenCode and the adapter as different users, as `sprintctl`
+rules, with `scripts/successor_shell.py` as OpenCode's `SHELL`, and with OpenCode and the adapter as different users, as `sprintctl`
 requires. In `successor_tools` a scripted model runs the two commands from the
 prompt with the real sprintctl 0.21.0, then tries to go further:
 
@@ -69,10 +69,20 @@ prompt with the real sprintctl 0.21.0, then tries to go further:
 | `sprintctl run note` for its own run, twice with one key | One note at the owner |
 | The same commands for another run | Refused by the owner |
 | `cat` of the credential, a chained command, another `sprintctl` command, `id` | Refused by OpenCode |
+| `export BASH_ENV='$(...)'` on a line before a permitted command, to read the credential or write a file | Refused by the session shell |
 | The `read` and `write` tools | Not available to the session |
 
-As a control, `CONTROL=allow-all` drops the rules: the session then reads its
-credential and writes a file, and the probe fails.
+OpenCode's rules admit that `export` line, because it does not check what a
+declaration assigns. A bash-based `sprintctl` then runs the payload. Review of
+this change found it; 1.18.33 and 1.19.0 behave the same. The rules alone
+therefore do not protect the credential. The session shell never passes the
+command to a real shell: it accepts the exact options of the two commands and
+runs `sprintctl` with a fixed environment.
+
+Two controls make the probe fail. With `CONTROL=plain-shell` OpenCode uses bash:
+the payload shows the credential and writes a file. `CONTROL=allow-all` drops the
+rules: the `read` and `write` tools do the same, while the session shell still
+refuses every other command.
 
 The real owner refuses several inputs that the unit tests' fake owner accepts:
 free-form message ids, a non-integer `item_id`, a message without `created_at`,

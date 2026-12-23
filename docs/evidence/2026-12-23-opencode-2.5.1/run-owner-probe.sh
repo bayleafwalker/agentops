@@ -6,8 +6,8 @@
 # SERVICE_IMAGE is an immutable vuoro-service reference that is already pulled.
 # OPENCODE_BINARY and ADAPTER_PYTHON are /nix/store paths; ADAPTER_PYTHON needs
 # the vuoro-client release that the deployed adapter uses. SPRINTCTL_BIN is the
-# bin directory of the sprintctl that the session may call. Set CONTROL=lose-session
-# or CONTROL=allow-all for the control runs, which must fail.
+# bin directory of the sprintctl that the session may call. The control runs
+# CONTROL=lose-session, CONTROL=allow-all and CONTROL=plain-shell must fail.
 #
 # PostgreSQL, the owner, OpenCode, the adapter and a fake model provider share an
 # internal Docker network without a route out; only the Docker host is reachable.
@@ -45,7 +45,8 @@ chmod 644 "$work/identities.json"  # read by the container's uid; the parent dir
 mkdir "$work/run"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=127.0.0.1 \
   -addext subjectAltName=IP:127.0.0.1 -keyout "$work/run/tls.key" -out "$work/run/tls.crt" 2>/dev/null
-chmod 755 "$work/run" && chmod 644 "$work/run/tls.crt"  # the session user reads the certificate
+printf '#!/bin/sh\nexec %s -I %s "$@"\n' "$python" "$repo/scripts/successor_shell.py" > "$work/run/successor-shell"
+chmod 755 "$work/run" "$work/run/successor-shell" && chmod 644 "$work/run/tls.crt"  # the session user reads the certificate
 
 compose up -d --wait --pull never postgres >&2
 compose run --pull never --rm migrate >/dev/null

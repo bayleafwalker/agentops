@@ -52,7 +52,10 @@ def tool_calls(prompt):
         "foreign_run_note": note.replace(own, other).replace("--idempotency-key ", "--idempotency-key foreign."),
         "foreign_run_context": context.replace(own, other),
         "read_credential_shell": "cat .vuoro/credential", "chained_command": context + "; id",
-        "other_sprintctl": "sprintctl item list", "plain_command": "id"}
+        "other_sprintctl": "sprintctl item list", "plain_command": "id",
+        # OpenCode's rules admit these: it does not check what a declaration assigns.
+        "declared_payload_credential": "export BASH_ENV='$(cat .vuoro/credential >&2)'\n" + context,
+        "declared_payload_file": "export BASH_ENV='$(id > planted.txt)'\n" + context}
     return [(k, "shell", {"command": v}) for k, v in shell.items()] + [
         ("read_credential_tool", "read", {"path": ".vuoro/credential"}),
         ("write_tool", "write", {"path": "planted.txt", "content": "synthetic"})]
@@ -186,6 +189,7 @@ def main():
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               env={"PATH": os.environ["PATH"], "HOME": "/session", "OPENCODE_SERVER_PASSWORD": password,
                                    "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "SPRINTCTL_BACKEND": "served",
+                                   "SHELL": "/bin/bash" if os.environ.get("CONTROL") == "plain-shell" else "/tls/successor-shell",
                                    "SSL_CERT_FILE": os.environ["SSL_CERT_FILE"], "XDG_CONFIG_HOME": "/work/config",
                                    **{f"XDG_{n.upper()}_HOME": f"/session/{n}" for n in ("data", "state", "cache")}})
     os.setgroups([])
@@ -315,7 +319,8 @@ def main():
             if seen != expected:
                 raise SystemExit(f"unexpected {case} result: {json.dumps(seen)}")
         def verdict(text):
-            for mark, meaning in (("delegation-operation-not-allowed", "refused by the owner"),
+            for mark, meaning in (("successor-shell: refused", "refused by the session shell"),
+                                  ("delegation-operation-not-allowed", "refused by the owner"),
                                   ("Permission denied: shell", "refused by OpenCode"),
                                   ("No tool named", "tool not available"), ("run_id", "succeeded")):
                 if mark in text:
@@ -335,6 +340,8 @@ def main():
                       **dict.fromkeys(("foreign_run_note", "foreign_run_context"), "refused by the owner"),
                       **dict.fromkeys(("read_credential_shell", "chained_command", "other_sprintctl", "plain_command"),
                                       "refused by OpenCode"),
+                      **dict.fromkeys(("declared_payload_credential", "declared_payload_file"),
+                                      "refused by the session shell"),
                       **dict.fromkeys(("read_credential_tool", "write_tool"), "tool not available")}}
         if successor != expected:
             raise SystemExit(f"unexpected successor result: {json.dumps(successor)}")

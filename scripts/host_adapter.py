@@ -91,13 +91,12 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # any command containing a shell metacharacter. Other commands, newline-separated
 # and `&&`-chained commands are denied by the leading `*` deny.
 #
-# Glob characters: `[` is denied like the others. `*` and `?` cannot be: in
-# opencode's pattern syntax they are wildcards with no escape (a backslash in a
-# pattern is normalised to `/`), so `*?*` would deny every command. Disabling
-# globbing from the unit environment does not work either (opencode filters
-# BASH_ENV and SHELLOPTS). An unquoted `*` or `?` in a note therefore expands to
-# file names visible inside the sandboxed opencode serve unit
-# (ops/systemd/opencode-serve-inbox.service), never to file contents.
+# These rules are not containment by themselves. OpenCode (1.18.33, 1.19.0, 2.5.1)
+# does not check what `export NAME=value` on a line before a permitted command
+# assigns, and a BASH_ENV set that way ran arbitrary code inside sprintctl's bash
+# wrapper. The unit that serves these sessions must set SHELL to
+# scripts/successor_shell.py, which passes no command to a real shell; without it,
+# a session can read its own credential. It also keeps `*` and `?` in a note literal.
 SHELL_METACHARACTERS = (">", "<", "$", "`", ";", "&", "|", "[")
 SUCCESSOR_PERMISSION = [
     {"permission": "*", "pattern": "*", "action": "deny"},
