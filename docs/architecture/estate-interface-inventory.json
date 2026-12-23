@@ -1604,6 +1604,12 @@
       "kind": "source",
       "evidence": "workstation tool refresh log, 2026-12-23",
       "version": "0.2.0"
+     },
+     {
+      "name": "agentops repository delivery",
+      "kind": "source",
+      "evidence": "agentops:scripts/repository_delivery.py",
+      "migration_owner": "agentops#2742"
      }
     ]
    },
@@ -3209,7 +3215,7 @@
    "traffic": "Not measured.",
    "required_outcome": "The interface stays where it is and becomes a projection of, or an adapter to, the owner contract.",
    "disposition": "adapt",
-   "rationale": "Sixteen other repositories run this script from their CI, so its input format is an estate contract.",
+   "rationale": "Two other public repositories run this script from their CI, and others name it in their dispatch manifests or AGENTS.md, so its input format is an estate contract.",
    "target_package": "unknown",
    "generated_projection": "Validator from the evidence contract",
    "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
