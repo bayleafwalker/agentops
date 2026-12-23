@@ -1,7 +1,7 @@
 # OpenCode v2 host-adapter compatibility
 
-Status: implementation and qualification in progress; not a deployment or
-permission to launch. Owner work item: `agentops#2874` (served sprintctl).
+Status: active. Deployed on devbox on 2026-12-23; four live runs completed, not
+fully qualified (see the evidence). Owner work item: `agentops#2874` (served sprintctl).
 
 ## Observed failure
 
@@ -71,7 +71,9 @@ switch. On v2:
   and a launch that cannot be resolved, for example after an upgrade.
 - A queued prompt is never deleted, because that is still unqualified.
 
-Installed-service qualification remains open.
+The [installed service](../evidence/2026-12-23-opencode-2.5.1/README.md#installed-service-on-devbox)
+completed four live messages. Sender cancellation was not exercised there: the
+adapter looks every 15 seconds and the sessions had already finished.
 
 ## Required behavior
 
