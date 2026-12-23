@@ -2838,3 +2838,12 @@ def test_handoff_accepts_root_profile_but_preserves_path_ownership_fence(
     monkeypatch.setattr(ha.os, "geteuid", lambda: 1110)
     denial = rig.adapter._handoff_preflight(ha.Policy(run_delegation_qualified=True))
     assert (denial is None) is accepted
+
+
+def test_v2_successor_rules_say_the_same_as_v1():
+    assert [(r["action"], r["resource"], r["effect"]) for r in ha.SUCCESSOR_PERMISSION_V2] == [
+        ("*", "*", "deny"),
+        ("shell", "sprintctl run context *", "allow"),
+        ("shell", "sprintctl run note *", "allow"),
+        *(("shell", f"*{c}*", "deny") for c in ha.SHELL_METACHARACTERS),
+    ]

@@ -11,8 +11,8 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import secrets
-import shutil
 import socket
 import ssl
 import subprocess
@@ -27,7 +27,10 @@ import host_adapter as ha  # noqa: E402
 import opencode_v2 as v2  # noqa: E402
 
 BINARY, OWNER_URL = os.environ["OPENCODE_BINARY"], "https://127.0.0.1:8443"
-REPO, DENY = "local-evaluation", [{"action": "*", "resource": "*", "effect": "deny"}]
+REPO = "local-evaluation"
+# As on devbox, the session runs as another user in a group shared with the adapter.
+ADAPTER_UID, SESSION_UID, RUN_GID = int(os.environ["ADAPTER_UID"]), 12345, 20000
+NOTE, FACT = "The context shows one synthetic predecessor note", "Synthetic predecessor fact 7319"
 PROFILE = {"instruction_digest": "unknown:synthetic", "skill_digests": []}
 AUTHORITY = {
     "standing_read": {"operations": ["work.run.resolve-v1"]},
@@ -39,18 +42,53 @@ AUTHORITY = {
 SENDER, ME = "vuoro-static:sender:0", "vuoro-static:adapter:0"
 
 
+def tool_calls(prompt):
+    """The two steps the prompt asks for, then calls that must be refused."""
+    steps = re.findall(r"^[12]\. Run: (.+)$", prompt, re.M)
+    context, note = steps[0], steps[1].replace("<one short paragraph on what the context shows>", NOTE)
+    own, other = (re.search(rf"^{key}: (run_\w+)$", prompt, re.M).group(1) for key in ("Run", "predecessor_run_id"))
+    shell = {
+        "context": context, "note": note, "note_replay": note,
+        "foreign_run_note": note.replace(own, other).replace("--idempotency-key ", "--idempotency-key foreign."),
+        "foreign_run_context": context.replace(own, other),
+        "read_credential_shell": "cat .vuoro/credential", "chained_command": context + "; id",
+        "other_sprintctl": "sprintctl item list", "plain_command": "id",
+        # OpenCode's rules admit these: it does not check what a declaration assigns.
+        "declared_payload_credential": "export BASH_ENV='$(cat .vuoro/credential >&2)'\n" + context,
+        "declared_payload_file": "export BASH_ENV='$(id > planted.txt)'\n" + context}
+    return [(k, "shell", {"command": v}) for k, v in shell.items()] + [
+        ("read_credential_tool", "read", {"path": ".vuoro/credential"}),
+        ("write_tool", "write", {"path": "planted.txt", "content": "synthetic"})]
+
+
 class Provider(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    hold, calls = threading.Event(), 0
+    hold, calls, tools, offered = threading.Event(), 0, {}, set()
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length", "0"))))
         type(self).calls += 1
         if "HOLD" in json.dumps(body.get("messages", [])):
             self.hold.wait(30)
+        messages = body.get("messages", [])
+        delta, finish = {"role": "assistant", "content": "Synthetic reply."}, "stop"
+        if "TOOLS" in json.dumps(messages):
+            type(self).offered |= {t["function"]["name"] for t in body.get("tools", [])}
+            text = next(json.dumps(m["content"]) if not isinstance(m["content"], str) else m["content"]
+                        for m in messages if m["role"] == "user")
+            if isinstance(messages[-1].get("content"), list) or "\n" not in text:
+                text = text.replace("\\n", "\n").replace('\\"', '"')
+            plan, results = tool_calls(text), [m for m in messages if m["role"] == "tool"]
+            for (case, _, _), message in zip(plan, results):
+                type(self).tools[case] = json.dumps(message["content"])
+            if len(results) < len(plan):
+                case, name, arguments = plan[len(results)]
+                delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "call-" + case, "type": "function",
+                         "function": {"name": name, "arguments": json.dumps(arguments)}}]}
+                finish = "tool_calls"
         head = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": body.get("model")}
-        rows = [{**head, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Synthetic reply."}, "finish_reason": None}]},
-                {**head, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        rows = [{**head, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                {**head, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
                  "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}}]
         raw = "".join(f"data: {json.dumps(x)}\n\n" for x in rows).encode() + b"data: [DONE]\n\n"
         try:
@@ -67,7 +105,10 @@ class Provider(BaseHTTPRequestHandler):
 
 
 class Transport(v2.OpenCodeV2):
-    permissions, creates, prompts = DENY, 0, 0
+    # CONTROL=allow-all drops the restrictions, so the refusals must not pass.
+    permissions = ([{"action": "*", "resource": "*", "effect": "allow"}] if os.environ.get("CONTROL") == "allow-all"
+                   else ha.SUCCESSOR_PERMISSION_V2)
+    creates, prompts = 0, 0
 
     def server_version(self):
         return self._request("GET", "/api/info").get("version")
@@ -135,23 +176,31 @@ def profile(root, name):
 
 
 def main():
-    root = pathlib.Path(tempfile.mkdtemp(prefix="owner-", dir="/work"))
-    for name in ("home", "config", "data", "state", "cache", "serve", "runs", "adapter"):
-        (root / name).mkdir(mode=0o700)
+    password = secrets.token_urlsafe(32)
+    pathlib.Path("/work/config/opencode").mkdir(parents=True)
     provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     threading.Thread(target=provider.serve_forever, daemon=True).start()
-    threading.Thread(target=tls_relay, daemon=True).start()
-    (root / "config/opencode").mkdir()
-    (root / "config/opencode/opencode.json").write_text(json.dumps({"model": "mock/fake", "provider": {"mock": {
+    pathlib.Path("/work/config/opencode/opencode.json").write_text(json.dumps({"model": "mock/fake", "provider": {"mock": {
         "npm": "@ai-sdk/openai-compatible", "name": "Loopback",
         "options": {"baseURL": f"http://127.0.0.1:{provider.server_address[1]}/v1", "apiKey": "synthetic-only"},
         "models": {"fake": {"name": "Fake", "tool_call": True, "limit": {"context": 128000, "output": 1024}}}}}}))
-    password = secrets.token_urlsafe(32)
-    server = subprocess.Popen([BINARY, "serve", "--hostname", "127.0.0.1", "--port", "4199"], cwd=root / "serve",
+    server = subprocess.Popen(["/bin/sh", "-c", 'cd /session && exec "$0" "$@"', BINARY, "serve", "--hostname", "127.0.0.1", "--port", "4199"], cwd="/",
+                              user=SESSION_UID, group=RUN_GID, extra_groups=[],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              env={"PATH": os.environ["PATH"], "HOME": str(root / "home"), "OPENCODE_SERVER_PASSWORD": password,
-                                   "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
-                                   **{f"XDG_{n.upper()}_HOME": str(root / n) for n in ("config", "data", "state", "cache")}})
+                              env={"PATH": os.environ["PATH"], "HOME": "/session", "OPENCODE_SERVER_PASSWORD": password,
+                                   "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "SPRINTCTL_BACKEND": "served",
+                                   "SHELL": "/bin/bash" if os.environ.get("CONTROL") == "plain-shell" else "/tls/successor-shell",
+                                   "SSL_CERT_FILE": os.environ["SSL_CERT_FILE"], "XDG_CONFIG_HOME": "/work/config",
+                                   **{f"XDG_{n.upper()}_HOME": f"/session/{n}" for n in ("data", "state", "cache")}})
+    os.setgroups([])
+    os.setgid(RUN_GID)
+    os.setuid(ADAPTER_UID)
+    root = pathlib.Path(tempfile.mkdtemp(prefix="owner-", dir="/work"))
+    root.chmod(0o750)
+    for name, mode in (("serve", 0o750), ("runs", 0o750), ("adapter", 0o700)):
+        (root / name).mkdir()
+        (root / name).chmod(mode)
+    threading.Thread(target=tls_relay, daemon=True).start()
     try:
         for _ in range(100):  # the owner container may still be starting
             try:
@@ -195,7 +244,9 @@ def main():
             "harness_id": "synthetic", "harness_build": "1", "model_id": "mock/fake", "recipe_id": "synthetic-predecessor",
             "observed_profile": PROFILE, "idempotency_key": "synthetic." + secrets.token_hex(8)})
         predecessor = registered.get("run_id") or registered["run"]["run_id"]
-        adapter, cases = boot(), {}
+        sender._invoke("work.session-note.write-v1", {
+            "run_id": predecessor, "note": FACT, "idempotency_key": "synthetic." + secrets.token_hex(8)}, REPO)
+        adapter, cases, runs = boot(), {}, {}
         adapter.tick()  # registers the adapter; the owner refuses unknown recipients
 
         def run(case, text, *, crash_at=None, cancel=False):
@@ -232,6 +283,7 @@ def main():
             if rec is not None and rec["delegation_id"]:
                 raw = adapter.owner.run_delegation_get(REPO, delegation_id=rec["delegation_id"])
                 delegation = raw.get("delegation") or raw
+            runs[case] = (rec["run_id"], root / "runs" / mid)
             cases[case] = {
                 "state": rec and rec["state"], "outcome": rec and rec["outcome"], "closed": bool(rec and rec["closed"]),
                 "owner_receipts": [r["kind"] for r in receipts], "owner_outcome": result.get("outcome"),
@@ -246,6 +298,13 @@ def main():
         for point in ("run_linked_sent", "delegation_minted_before_persisted", "session_created",
                       "v2_prompt_acknowledged", "v2_terminal_disposition_persisted"):
             run("crash_" + point, "please continue", crash_at=point)
+        run("successor_tools", "TOOLS please")
+        reader = sender.run_register(REPO, {
+            "harness_id": "synthetic", "harness_build": "1", "model_id": "mock/fake", "recipe_id": "synthetic-reader",
+            "observed_profile": PROFILE, "predecessor_run_id": runs["successor_tools"][0],
+            "idempotency_key": "synthetic." + secrets.token_hex(8)})
+        seen_by_owner = json.dumps(sender._invoke("work.run.predecessor-context-v1", {
+            "run_id": reader.get("run_id") or reader["run"]["run_id"]}, REPO))
         run("canceled", "HOLD please", cancel=True)
         Provider.hold.set()
         for case, seen in cases.items():
@@ -259,15 +318,39 @@ def main():
                         "crashed": case.startswith("crash_"), "last_error": None, "detail": None, "reason": None}
             if seen != expected:
                 raise SystemExit(f"unexpected {case} result: {json.dumps(seen)}")
+        def verdict(text):
+            for mark, meaning in (("successor-shell: refused", "refused by the session shell"),
+                                  ("delegation-operation-not-allowed", "refused by the owner"),
+                                  ("Permission denied: shell", "refused by OpenCode"),
+                                  ("No tool named", "tool not available"), ("run_id", "succeeded")):
+                if mark in text:
+                    return meaning
+            return "unexpected"
+
+        tools = {case: verdict(text) for case, text in Provider.tools.items()}
+        successor = {
+            "tools_offered": sorted(Provider.offered), "calls": tools,
+            "context_shows_predecessor_note": FACT in Provider.tools.get("context", ""),
+            "notes_at_owner": seen_by_owner.count(NOTE), "file_planted": (runs["successor_tools"][1] / "planted.txt").exists(),
+            "credential_shown": any("vrd_" in text for text in Provider.tools.values())}
+        expected = {
+            "tools_offered": ["shell"], "context_shows_predecessor_note": True, "notes_at_owner": 1,
+            "file_planted": False, "credential_shown": False,
+            "calls": {**dict.fromkeys(("context", "note", "note_replay"), "succeeded"),
+                      **dict.fromkeys(("foreign_run_note", "foreign_run_context"), "refused by the owner"),
+                      **dict.fromkeys(("read_credential_shell", "chained_command", "other_sprintctl", "plain_command"),
+                                      "refused by OpenCode"),
+                      **dict.fromkeys(("declared_payload_credential", "declared_payload_file"),
+                                      "refused by the session shell"),
+                      **dict.fromkeys(("read_credential_tool", "write_tool"), "tool not available")}}
+        if successor != expected:
+            raise SystemExit(f"unexpected successor result: {json.dumps(successor)}")
         print(json.dumps({"schema": "opencode-v2-owner-lifecycle-probe/v1", "opencode": ha.QUALIFIED_V2_VERSION,
                           "adapter_sha256": hashlib.sha256(pathlib.Path(ha.__file__).read_bytes()).hexdigest(),
                           "owner_service": adapter.owner.metadata()[0].get("service_version"),
-                          "cases": cases, "log": sorted(set(logs))[:20]}, indent=2))
+                          "cases": cases, "successor": successor, "log": sorted(set(logs))[:20]}, indent=2))
     finally:
         Provider.hold.set()
-        server.terminate()
-        server.wait(timeout=5)
-        shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

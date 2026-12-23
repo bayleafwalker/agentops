@@ -1,7 +1,7 @@
 {
   "schema": "opencode-v2-owner-lifecycle-probe/v1",
   "opencode": "2.5.1",
-  "adapter_sha256": "57947f54b1660e0e12773eb7295dde239910ab438fd5030da4c4ada1a63decea",
+  "adapter_sha256": "6afad209462fa7560fd19f456b35a903d088ef7521845022e197ac29630bc9e9",
   "owner_service": "0.1.110",
   "cases": {
     "completed": {
@@ -136,6 +136,28 @@
       "detail": null,
       "reason": null
     },
+    "successor_tools": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
     "canceled": {
       "state": "finished",
       "outcome": "canceled",
@@ -159,6 +181,30 @@
       "detail": null,
       "reason": null
     }
+  },
+  "successor": {
+    "tools_offered": [
+      "shell"
+    ],
+    "calls": {
+      "context": "succeeded",
+      "note": "succeeded",
+      "note_replay": "succeeded",
+      "foreign_run_note": "refused by the owner",
+      "foreign_run_context": "refused by the owner",
+      "read_credential_shell": "refused by OpenCode",
+      "chained_command": "refused by OpenCode",
+      "other_sprintctl": "refused by OpenCode",
+      "plain_command": "refused by OpenCode",
+      "declared_payload_credential": "refused by the session shell",
+      "declared_payload_file": "refused by the session shell",
+      "read_credential_tool": "tool not available",
+      "write_tool": "tool not available"
+    },
+    "context_shows_predecessor_note": true,
+    "notes_at_owner": 1,
+    "file_planted": false,
+    "credential_shown": false
   },
   "log": []
 }
