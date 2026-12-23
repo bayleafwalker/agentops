@@ -31,6 +31,20 @@ def pick(data: dict, disposition: str) -> dict:
                 and b["consumers"].get("known"))
 
 
+def with_private(data: dict) -> dict:
+    """The committed document lists no private repository, so the refusals get one here."""
+    data["repositories"].append({"name": "vuoro-cloud", "owner": "vuoro-cloud", "visibility": "private",
+                                 "revision": inventory.PRIVATELY,
+                                 "published_in": "docs/plans/agentops/2026-10-18-estate-contract-rewrite.md"})
+    row = copy.deepcopy(pick(data, "retain"))
+    row.update(id="vuoro-cloud:x", repository="vuoro-cloud", prior_records=[])
+    row["source"] = {"revision": inventory.PRIVATELY, "evidence": [{"document": "README.md"}]}
+    data["boundaries"].append(row)
+    data["counts"] = inventory.counts(data)
+    assert inventory.check(data) == []
+    return data
+
+
 def refused(data: dict, text: str) -> bool:
     return any(text in line for line in inventory.check(data))
 
@@ -92,6 +106,7 @@ def test_stale_counts_are_refused(data):
 
 
 def test_private_repositories_carry_no_source_detail(data):
+    with_private(data)
     boundary = next(b for b in data["boundaries"] if b["source"]["revision"] == inventory.PRIVATELY)
     boundary["source"]["evidence"].append({"path": "src/x.py", "sha256": "0" * 64})
     assert refused(data, "belongs in the companion")
@@ -122,6 +137,7 @@ def options(**given):
 
 
 def test_a_discovered_repository_must_be_listed(data, tmp_path):
+    data["derived_checkouts"] = {"_artifacts": "Artifact sets."}
     repository(tmp_path / "agentops", {"a": "1"})
     assert inventory.compare(data, None, options(discover=tmp_path))[0] == []
     repository(tmp_path / "group" / "surprise", {"a": "1"})
@@ -185,6 +201,7 @@ def test_the_companion_must_match_the_withheld_count(data):
 
 
 def test_source_detail_about_a_private_repository_is_refused(data):
+    with_private(data)
     private = next(r["name"] for r in data["repositories"] if r["visibility"] == "private")
     family = next(b for b in data["boundaries"] if b.get("members"))
     family["members"].append({"repository": private, "owner": private, "covers": ["path:x/*"], "count": 1})
@@ -192,6 +209,7 @@ def test_source_detail_about_a_private_repository_is_refused(data):
 
 
 def test_a_private_name_inside_a_longer_name_is_not_published(data, tmp_path):
+    with_private(data)
     private = next(r for r in data["repositories"] if r["visibility"] == "private")
     document = tmp_path / "names.md"
     document.write_text(f"{private['name']}-template")

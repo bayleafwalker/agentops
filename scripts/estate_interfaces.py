@@ -320,7 +320,9 @@ def check(data: dict, root: Path = ROOT, companion: dict | None = None) -> list[
         document = json.loads((root / path).read_text())
         earlier |= {record["id"] for group in groups for record in document[group]}
     claimed = {record for entry in entries for record in entry.get("prior_records", [])}
-    bad += [f"{record}: earlier EC-01 record not claimed by any boundary" for record in sorted(earlier - claimed)]
+    if len(earlier - claimed) != data.get("withheld", {}).get("prior_records", 0):
+        bad += [f"{record}: earlier EC-01 record not claimed by any boundary"
+                for record in sorted(earlier - claimed)]
     bad += [f"{record}: claimed, but no earlier EC-01 record has this id" for record in sorted(claimed - earlier)]
     if data.get("counts") != counts(data):
         bad.append("counts are stale: run with --write-summary")
