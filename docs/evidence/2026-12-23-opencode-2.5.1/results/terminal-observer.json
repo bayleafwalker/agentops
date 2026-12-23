@@ -1,0 +1,57 @@
+{
+  "cases": {
+    "compaction": {
+      "idle": [
+        {
+          "error": "compaction.failed",
+          "outcome": "failed"
+        }
+      ],
+      "message_types": [
+        "user",
+        "compaction",
+        "idle"
+      ],
+      "observer": {
+        "outcome": "failed",
+        "status": "terminal-observed"
+      }
+    },
+    "interrupted": {
+      "idle": [
+        {
+          "error": null,
+          "outcome": "interrupted"
+        }
+      ],
+      "message_types": [
+        "user",
+        "assistant",
+        "idle"
+      ],
+      "observer": {
+        "outcome": "interrupted",
+        "status": "terminal-observed"
+      }
+    },
+    "succeeded": {
+      "idle": [
+        {
+          "error": null,
+          "outcome": "succeeded"
+        }
+      ],
+      "message_types": [
+        "user",
+        "assistant",
+        "idle"
+      ],
+      "observer": {
+        "outcome": "succeeded",
+        "status": "terminal-observed"
+      }
+    }
+  },
+  "schema": "opencode-v2-terminal-observer-probe/v1",
+  "version": "2.5.1"
+}

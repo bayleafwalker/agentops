@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import host_adapter as ha  # noqa: E402
 
 MESSAGE = {"message_id": "msg_A", "inbox_seq": 1, "body": {"text": "synthetic"}}
-ARGS = {"harness_id": "opencode", "harness_build": "2.0.32", "model_id": "provider/model",
+ARGS = {"harness_id": "opencode", "harness_build": "2.5.1", "model_id": "provider/model",
         "recipe_id": "inbox-continue-v1", "observed_profile": {"sandbox": "synthetic"},
         "idempotency_key": "inbox.msg_A"}
 

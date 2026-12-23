@@ -402,6 +402,50 @@ def test_terminal_observation_refuses_ambiguous_state(monkeypatch, mode):
         assert result["status"] == ("active" if mode == "active" else "unknown")
 
 
+@pytest.mark.parametrize("status,model,accepted", [
+    ("failed", None, True), ("completed", {"providerID": "local", "id": "model"}, True),
+    ("running", None, False), (None, None, False), ("completed", {"providerID": "local", "id": "other"}, False),
+    ("completed", "local/model", False)])
+def test_terminal_observation_reads_finished_compactions_only(monkeypatch, status, model, accepted):
+    c = client()
+    compaction = {"id": "msg_compact", "type": "compaction", "status": status, "reason": "auto", "time": {"created": 2}}
+    if model is not None: compaction["model"] = model
+    def request(method, path, **kwargs):
+        if path == "/api/session/ses_1": return {"data": ROW}
+        if path == "/api/session/active": return {"data": {}}
+        if path.endswith("/inbox"): return {"data": []}
+        return {"data": [{"id": "msg_input", "type": "user", "text": "input", "time": {"created": 1}}, compaction,
+                         {"id": "msg_idle", "type": "idle", "outcome": "failed", "time": {"created": 3}}],
+                "cursor": {"next": None}}
+    monkeypatch.setattr(c, "_request", request)
+    args = ("ses_1", "msg_input", hashlib.sha256(b"input").hexdigest(), "/work", "local/model", PERMISSIONS)
+    if accepted:
+        result = c.observe_terminal(*args)
+        assert (result["status"], result["outcome"]) == ("terminal-observed", "failed")
+    else:
+        with pytest.raises(v2.V2Error, match="invalid compaction"):
+            c.observe_terminal(*args)
+
+
+@pytest.mark.parametrize("status,model,expected", [
+    ("running", None, "running"), ("completed", {"providerID": "local", "id": "model"}, "running"),
+    ("invented", None, "unknown"), ("running", {"providerID": "local", "id": "other"}, "unknown")])
+def test_compacting_turn_stays_cancellable(monkeypatch, status, model, expected):
+    c = client()
+    compaction = {"id": "msg_compact", "type": "compaction", "status": status, "reason": "auto", "time": {"created": 2}}
+    if model is not None: compaction["model"] = model
+    def request(method, path, **kwargs):
+        if path == "/api/session/ses_1": return {"data": ROW}
+        if path == "/api/session/active": return {"data": {"ses_1": {"type": "running"}}}
+        if path.endswith("/inbox"): return {"data": []}
+        return {"data": [{"id": "msg_input", "type": "user", "text": "input", "time": {"created": 1}}, compaction],
+                "cursor": {"next": None}}
+    monkeypatch.setattr(c, "_request", request)
+    result = c.inspect_cancellation_target("ses_1", "msg_input", hashlib.sha256(b"input").hexdigest(),
+                                           "/work", "local/model", PERMISSIONS)
+    assert result["status"] == expected
+
+
 def test_terminal_cursor_cycle_is_uncertainty(monkeypatch):
     c = client()
     def request(method, path, **kwargs):

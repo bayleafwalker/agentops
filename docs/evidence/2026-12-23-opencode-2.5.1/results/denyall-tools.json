@@ -1,0 +1,49 @@
+{
+  "assessment": "deny-all tool filtering can be compared with allow control; synthetic tool execution was not established by this fixture",
+  "cases": [
+    {
+      "case": "deny",
+      "model_tool_names": [
+        []
+      ],
+      "sentinel_created": false
+    },
+    {
+      "case": "allow",
+      "model_tool_names": [
+        [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ],
+        [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      ],
+      "sentinel_created": true
+    }
+  ],
+  "external_network": false,
+  "provider": "local loopback synthetic OpenAI-compatible endpoint",
+  "version": "2.5.1"
+}
