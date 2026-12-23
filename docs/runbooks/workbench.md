@@ -1,18 +1,47 @@
-# Workbench: reopen agent threads
+# Workbench: start, find and end agent threads
 
 `agentops workbench` treats the thread, not the terminal window, as the unit of
 work. It reads the session stores Codex, Claude Code and OpenCode already keep,
-lists the threads newest activity first, and reopens one in kitty in its
-folder, already resumed. It owns no agent behaviour and keeps no state of its
-own: it only reads the stores and starts kitty. Window state (which window is
-working or waiting) belongs to agent-glow in gitops-nixos, not here.
+lists the threads newest activity first, and reopens them in kitty in their
+folders, already resumed. It owns no agent behaviour. The one thing it records is
+which threads had a window, so that a day can be picked up where it ended.
+What a window is doing (working, needs you, done, parked) belongs to agent-glow in
+gitops-nixos; workbench reads it from there.
 
 ```bash
+agentops workbench menu                 # everything below, in one rofi menu
+agentops workbench resume               # reopen the last desktop session's windows
+agentops workbench new                  # pick a folder, then a tool
+agentops workbench wrap                 # close the agent windows that are done
 agentops workbench list                 # last 7 days, newest first
 agentops workbench list --days 30 --json
-agentops workbench open codex:<id>      # kitty --directory <folder> codex resume <id>
+agentops workbench open codex:<id>      # focus its window, or kitty ... codex resume <id>
 agentops workbench pick                 # rofi menu of the list, opens the choice
 ```
+
+`--dry-run` prints what would be started or closed.
+
+## A day
+
+- **Resume.** Threads that had a window in the last 45 minutes of the previous
+  desktop session (one Hyprland run) are ticked, except those wrapped up; the
+  others of that session are listed unticked. Enter on a row toggles it, Enter on
+  the first row opens the ticked ones, each on the workspace it was on, without
+  taking the focus. `--all` skips the menu.
+- **New.** Folders of the last 30 days' threads, most used first, then the other
+  repositories next to them. A typed path works too.
+- **Wrap up.** Lists every agent window with its state. Only those whose agent
+  reported `done` and whose folder has no uncommitted changes are ticked. A window
+  with other tabs or panes is left open. Closing ends the agent; its thread stays
+  in its store and can be reopened.
+- **Save** is what makes resume work. A user timer in gitops-nixos runs it every
+  minute. Records: `~/.local/state/agentops/workbench/`, the last 14 sessions.
+
+A window is matched to its thread by what its hooks reported
+(`$XDG_RUNTIME_DIR/agent-glow-windows.json`), else by the process under it:
+`~/.claude/sessions/<pid>.json`, or the id in `codex resume <id>` and
+`opencode --session <id>`. A Codex or OpenCode window started fresh, without hooks,
+is not matched, so it is neither saved nor focused.
 
 ## What it reads
 
@@ -55,7 +84,10 @@ no longer exists is shown as `(gone)` and left out of `pick`.
 | `unknown` | nothing to tell | no rollout, a legacy OpenCode row |
 | `+ci` | a pending `agentops ci-wake` waiter will wake this thread | `$XDG_RUNTIME_DIR/agentops-ci-wake/*.json` |
 
-What it cannot tell yet: `stalled` covers a closed window, a crashed agent, an
+For a thread with an open window (`●` in the menu) the agent's own report replaces
+this: `working`, `needs you`, `done` or `parked`, with its reason.
+
+What the store cannot tell: `stalled` covers a closed window, a crashed agent, an
 approval prompt and one long command alike, and a working thread whose window is
 closed still reads as `working` for up to 10 minutes; whether a window is open
 is agent-glow's to say. `+ci` covers only waiters that wake a thread, which today
@@ -64,15 +96,16 @@ means Codex (`wakes: codex:<id>`); a Claude session waits on a foreground
 archive flag lives outside the transcripts, so archived desktop sessions are
 listed.
 
-## Binding it in Hyprland
+## Keys (gitops-nixos)
 
-SUPER+A is agent-glow's jump to the longest-waiting window. SUPER+W is free in
-`modules/home/bayleaf/config/hypr/workstation/hyprland.lua` (gitops-nixos):
+| Key | Runs |
+|---|---|
+| SUPER+W | `agentops workbench menu` |
+| SUPER+SHIFT+W | `agentops workbench new` |
+| SUPER+CTRL+W | `agentops workbench wrap` |
+| SUPER+A | agent-glow: jump to the agent that needs you |
 
-```lua
-hl.bind(mainMod .. " + W", hl.dsp.exec_cmd("agentops workbench pick"), { description = "Reopen an agent thread" })
-```
-
-Hyprland's PATH includes `~/.local/bin`, where `agentops` and `claude` live. To
-widen the menu, bind `agentops workbench pick --days 30`; `--menu "<command>"`
-swaps rofi for any menu that reads lines on stdin and prints the chosen one.
+They are bound in `modules/home/bayleaf/config/hypr/workstation/hyprland.lua`.
+Hyprland's PATH includes `~/.local/bin`, where `agentops` and `claude` live.
+`--menu "<command>"` swaps rofi for any menu that reads lines on stdin and prints
+the chosen one.

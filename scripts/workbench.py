@@ -3,13 +3,18 @@
 
 The unit of work is the thread, not the terminal window. This reads each tool's own
 session store, read-only, and lists the threads newest activity first; ``open`` starts
-kitty in the thread's folder with that tool's resume command, and ``pick`` does the
-same for a thread chosen from a rofi menu. It owns no agent behaviour and keeps no
-state of its own.
+kitty in the thread's folder with that tool's resume command, or focuses the window
+the thread is already open in. The rest are rofi menus over the same list. It owns no
+agent behaviour; the one thing it records is which threads had a window (``save``).
 
   agentops workbench list [--days N] [--json]    threads active in the last N days (7)
-  agentops workbench open <tool>:<id>            kitty in the thread's folder, resumed
-  agentops workbench pick                        choose with rofi, then open
+  agentops workbench open <tool>:<id>            focus its window, or reopen it in kitty
+  agentops workbench pick                        choose a thread, then open it
+  agentops workbench menu                        pick, plus rows for the three below
+  agentops workbench resume [--all]              reopen the last desktop session's windows
+  agentops workbench new [--folder D --tool T]   start an agent in a project folder
+  agentops workbench wrap                        close the agent windows that are done
+  agentops workbench save                        record the open windows (run by a timer)
 
 One adapter per tool; a store that cannot be read is reported on stderr and the
 others are still listed. Stores (environment overrides in brackets):
@@ -28,7 +33,10 @@ or a long command), ``idle`` the agent ended its turn, ``interrupted``, ``failed
 waiter will wake. Subagent, child and non-interactive threads are hidden unless
 ``--hidden``; archived ones unless ``--archived``.
 
-Exit status: 0 ok, 1 nothing chosen (pick), 2 usage error or thread not found.
+Windows, workspaces, launching, resume, new and wrap live in workbench_desk.py and need
+Hyprland; without it the list still works and ``open`` starts kitty directly.
+
+Exit status: 0 ok, 1 nothing chosen or nothing to do, 2 usage error or thread not found.
 """
 from __future__ import annotations
 
@@ -48,6 +56,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
+
+from workbench_desk import Desk
 
 TOOLS = ("codex", "claude", "opencode")
 RESUME = {
@@ -78,6 +88,9 @@ class Thread:
     hidden: bool = False  # subagent, child or non-interactive thread
     archived: bool = False
     ci: str | None = None  # target of a pending ci-wake waiter that wakes this thread
+    window: str | None = None  # Hyprland address of the window it is open in
+    says: str | None = None  # what the agent reported there: working, need, done, parked
+    reason: str | None = None  # and why, in its words
 
     @property
     def key(self) -> str:
@@ -505,7 +518,9 @@ def short_folder(folder: str | None, home: str) -> str:
 
 
 def state_label(thread: Thread) -> str:
-    return thread.state + ("+ci" if thread.ci else "")
+    # A live report from the window beats what the store's tail suggests.
+    state = {"need": "needs you"}.get(thread.says or "", thread.says) or thread.state
+    return state + ("+ci" if thread.ci else "")
 
 
 def table(threads: list[Thread], now: float, home: str) -> str:
@@ -533,8 +548,9 @@ def as_json(threads: list[Thread]) -> str:
 
 def menu_line(thread: Thread, now: float, home: str) -> str:
     branch = f" [{clean(thread.branch, 32)}]" if thread.branch else ""
-    return (f"{age(now - thread.updated):>4}  {state_label(thread):<12} {thread.tool:<8} "
-            f"{clean(thread.title, 60) or '-'}  ·  {short_folder(thread.folder, home)}{branch}  ·  {thread.key}")
+    reason = f"  ·  {clean(thread.reason, 80)}" if thread.reason else ""
+    return (f"{'●' if thread.window else ' '} {age(now - thread.updated):>4}  {state_label(thread):<12} {thread.tool:<8} "
+            f"{clean(thread.title, 60) or '-'}{reason}  ·  {short_folder(thread.folder, home)}{branch}  ·  {thread.key}")
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +575,7 @@ def parse_key(key: str) -> tuple[str, str]:
 
 
 def open_thread(stores: Stores, key: str, *, dry_run: bool = False,
-                spawn: Callable[[list[str]], None] | None = None) -> int:
+                spawn: Callable[[list[str]], None] | None = None, desk: Desk | None = None) -> int:
     try:
         tool, tid = parse_key(key)
     except ValueError as exc:
@@ -570,6 +586,12 @@ def open_thread(stores: Stores, key: str, *, dry_run: bool = False,
         print(f"workbench: no {tool} thread {tid} in its store", file=sys.stderr)
         return 2
     thread = found[0]
+    if desk and not dry_run:
+        window = desk.threads().get(thread.key)
+        if window:
+            desk.focus(window.address)
+            print(f"{thread.key} is already open; focused its window")
+            return 0
     if not thread.folder or not os.path.isdir(thread.folder):
         print(f"workbench: {thread.key}: folder {clean(thread.folder or '(none recorded)', 200)} no longer exists", file=sys.stderr)
         return 2
@@ -592,15 +614,16 @@ def _spawn(cmd: list[str]) -> None:
 
 
 def pick(stores: Stores, threads: list[Thread], menu: list[str], now: float, home: str,
-         *, dry_run: bool = False, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
-    if not threads:
+         *, dry_run: bool = False, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+         desk: Desk | None = None, actions: Mapping[str, Callable[[], int]] | None = None) -> int:
+    if not threads and not actions:
         print("workbench: no threads to pick from", file=sys.stderr)
         return 1
     threads = [t for t in threads if t.folder and os.path.isdir(t.folder)]  # cannot be reopened
-    if not threads:
+    if not threads and not actions:
         print("workbench: no thread in the window has a folder that still exists", file=sys.stderr)
         return 1
-    lines = [menu_line(t, now, home) for t in threads]
+    lines = [*(actions or {}), *(menu_line(t, now, home) for t in threads)]
     try:
         proc = run(menu, input="\n".join(lines), text=True, capture_output=True)
     except FileNotFoundError:
@@ -609,11 +632,13 @@ def pick(stores: Stores, threads: list[Thread], menu: list[str], now: float, hom
     choice = proc.stdout.strip()
     if proc.returncode != 0 or not choice:
         return 1
+    if actions and choice in actions:
+        return actions[choice]()
     thread = next((t for t in threads if choice.endswith("  ·  " + t.key)), None)
     if thread is None:
         print("workbench: the menu returned a line that is not in the list", file=sys.stderr)
         return 2
-    return open_thread(stores, thread.key, dry_run=dry_run)
+    return open_thread(stores, thread.key, dry_run=dry_run, desk=desk)
 
 
 # ---------------------------------------------------------------------------
@@ -640,10 +665,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_open = sub.add_parser("open", help="open a thread in kitty, resumed in its folder")
     p_open.add_argument("key", help="<tool>:<id>, as the THREAD column shows it")
     p_open.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
-    p_pick = sub.add_parser("pick", help="choose a thread from a menu (rofi), then open it")
-    window(p_pick)
-    p_pick.add_argument("--menu", help=f"menu command reading lines on stdin (default: {shlex.join(MENU)})")
-    p_pick.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
+    def menu(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--menu", help=f"menu command reading lines on stdin (default: {shlex.join(MENU)})")
+        p.add_argument("--dry-run", action="store_true", help="print the commands instead of running them")
+
+    for name, text in (("pick", "choose a thread from a menu (rofi), then open it"),
+                       ("menu", "pick, with rows for resume, new and wrap on top")):
+        p = sub.add_parser(name, help=text)
+        window(p)
+        menu(p)
+    p_resume = sub.add_parser("resume", help="reopen the windows of the last desktop session")
+    menu(p_resume)
+    p_resume.add_argument("--all", action="store_true", help="reopen the preselected threads without asking")
+    p_new = sub.add_parser("new", help="start an agent in a project folder")
+    menu(p_new)
+    p_new.add_argument("--folder", help="skip the folder menu")
+    p_new.add_argument("--tool", choices=TOOLS, help="skip the tool menu")
+    p_wrap = sub.add_parser("wrap", help="close the agent windows that are done")
+    menu(p_wrap)
+    sub.add_parser("save", help="record which threads have a window")
     return parser
 
 
@@ -654,18 +694,38 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     now = time.time()
     home = env.get("HOME", "")
     command = args.command or "list"
+    dry_run = getattr(args, "dry_run", False)
+    desk = Desk.from_env(env)
     if command == "open":
-        return open_thread(stores, args.key, dry_run=args.dry_run)
+        return open_thread(stores, args.key, dry_run=dry_run, desk=desk)
+    menu = shlex.split(args.menu) if getattr(args, "menu", None) else MENU
+    if command in ("resume", "new", "wrap", "save", "menu"):
+        from workbench_day import Day
+        if desk is None:
+            print("workbench: no running Hyprland found", file=sys.stderr)
+            return 2
+        day = Day(stores, desk, menu, now, home, env, dry_run=dry_run)
+        if command == "save":
+            return day.save()
+        if command == "resume":
+            return day.resume(ask=not args.all)
+        if command == "new":
+            return day.new(args.folder, args.tool)
+        if command == "wrap":
+            return day.wrap()
     days = getattr(args, "days", 7)
     threads = collect(stores, tools=getattr(args, "tool", None) or TOOLS,
                       since=now - days * 86400 if days > 0 else 0,
                       hidden=getattr(args, "hidden", False), archived=getattr(args, "archived", False),
                       now=now)
+    if desk:
+        desk.mark(threads)
     if getattr(args, "limit", 0):
         threads = threads[: args.limit]
     if command == "pick":
-        menu = shlex.split(args.menu) if args.menu else MENU
-        return pick(stores, threads, menu, now, home, dry_run=args.dry_run)
+        return pick(stores, threads, menu, now, home, dry_run=dry_run, desk=desk)
+    if command == "menu":
+        return pick(stores, threads, menu, now, home, dry_run=dry_run, desk=desk, actions=day.actions())
     if getattr(args, "json", False):
         print(as_json(threads))
     elif threads:

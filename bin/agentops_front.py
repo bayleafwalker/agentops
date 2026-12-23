@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 FAMILIES = ("estate", "dispatch")  # `agentops <family> <word>` -> scripts/<family>_<word>.py
-HIDDEN = {"agentops_front"}
+HIDDEN = {"agentops_front", "workbench_day", "workbench_desk"}  # the last two are parts of workbench
 WIDTH = 78
 DESC_MAX = 110
 DANGLING = {"a", "an", "the", "in", "of", "and", "to", "for", "with", "on", "one", "by", "or", "that", "from", "as", "is"}
