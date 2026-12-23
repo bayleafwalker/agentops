@@ -43,8 +43,11 @@ differences from 2.0.32 are message fields the client does not read; see the
 version is `QUALIFIED_V2_VERSION` in `scripts/host_adapter.py`. Sections below
 that name 2.0.32 are the original observations.
 
-The v2 path is still fixture-only. Selecting it in production, real owner RPC,
-a permitted successor run and installed-service qualification remain open.
+The lifecycle also passes against the real released owner service, including
+crash recovery and cancellation.
+
+The v2 path is still fixture-only. A successor that may use its permitted owner
+commands, production selection and installed-service qualification remain open.
 
 ## Required behavior
 

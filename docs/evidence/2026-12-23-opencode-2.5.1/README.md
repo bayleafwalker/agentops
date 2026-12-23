@@ -32,10 +32,33 @@ failed compaction; completed and running ones are covered by unit tests only.
 As a control, the terminal probe fails when run with the client from before this
 fix (`--client`).
 
+## Real owner lifecycle
+
+`run-owner-probe.sh` runs the adapter's v2 path against the released owner
+service (0.1.110) with PostgreSQL, using the deployed adapter's Python and
+client (vuoro-client 0.1.1). The owner, the client and OpenCode 2.5.1 are real;
+the identities, the message and the model are synthetic. Nothing has a route out.
+
+| Case | Result |
+|---|---|
+| Normal run | `completed`, all owner receipts in order |
+| Crash after linking the run, minting the delegation, creating the session, sending the prompt, or recording the end | Recovers to `completed` |
+| Cancelled by the sender while the model is answering | `canceled` |
+
+Every case created one session, sent one prompt, revoked the delegated token and
+left no credential file. As a control, `CONTROL=lose-session` hides the created
+session: the run ends `ambiguous`, is not relaunched, and the probe fails. In
+that open state the delegated token is revoked but its file is still present.
+
+The real owner refuses several inputs that the unit tests' fake owner accepts:
+free-form message ids, a non-integer `item_id`, a message without `created_at`,
+an unregistered recipient, and `observed_profile` without digests.
+
 ## Not established
 
 A database written while 2.0.32 was the accepted version is refused, not
 migrated. Only test fixtures can create such records.
 
-Everything here is synthetic. It does not qualify production selection, real
-owner RPC, the installed service, or general shell containment.
+This does not qualify production selection, the installed service, a successor
+that is allowed to use tools, or general shell containment. Every session here
+denied all tools.

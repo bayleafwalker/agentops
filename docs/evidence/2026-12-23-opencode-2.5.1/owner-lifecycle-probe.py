@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Drive the adapter's OpenCode v2 path against a real, disposable owner service.
+
+Real: the adapter state machine and VuoroOwner client, the released owner service
+with PostgreSQL, and the OpenCode server. Synthetic: identities, the message, the
+model provider. Run through run-owner-probe.sh, which puts everything in one
+network namespace without a route out.
+"""
+
+import hashlib
+import json
+import os
+import pathlib
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.environ["ADAPTER_SCRIPTS"])
+import host_adapter as ha  # noqa: E402
+import opencode_v2 as v2  # noqa: E402
+
+BINARY, OWNER_URL = os.environ["OPENCODE_BINARY"], "https://127.0.0.1:8443"
+REPO, DENY = "local-evaluation", [{"action": "*", "resource": "*", "effect": "deny"}]
+PROFILE = {"instruction_digest": "unknown:synthetic", "skill_digests": []}
+AUTHORITY = {
+    "standing_read": {"operations": ["work.run.resolve-v1"]},
+    "scoped_execution": {"repositories": [REPO], "max_ttl_seconds": 3600,
+                         "operations": ["work.effect.attempt-open-v1", "agentops.dispatch.publish-v1", ha.LAUNCH_OPERATION],
+                         "publication_operation": "agentops.dispatch.publish-v1"},
+    "explicit_approval": [{"transition": "rollout-resume", "operations": ["rollout.resume-*"],
+                           "approvers": ["synthetic-approver"], "max_approval_age_seconds": 3600}]}
+SENDER, ME = "vuoro-static:sender:0", "vuoro-static:adapter:0"
+
+
+class Provider(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    hold, calls = threading.Event(), 0
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", "0"))))
+        type(self).calls += 1
+        if "HOLD" in json.dumps(body.get("messages", [])):
+            self.hold.wait(30)
+        head = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": body.get("model")}
+        rows = [{**head, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Synthetic reply."}, "finish_reason": None}]},
+                {**head, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}}]
+        raw = "".join(f"data: {json.dumps(x)}\n\n" for x in rows).encode() + b"data: [DONE]\n\n"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        except OSError:
+            pass
+
+    def log_message(self, *_):
+        pass
+
+
+class Transport(v2.OpenCodeV2):
+    permissions, creates, prompts = DENY, 0, 0
+
+    def server_version(self):
+        return self._request("GET", "/api/info").get("version")
+
+    def create_session(self, *args):
+        type(self).creates += 1
+        return super().create_session(*args)
+
+    def find_sessions(self, *args):
+        # CONTROL=lose-session hides the created session, so crash recovery must not pass.
+        return [] if os.environ.get("CONTROL") == "lose-session" else super().find_sessions(*args)
+
+    def submit_prompt(self, *args):
+        type(self).prompts += 1
+        return super().submit_prompt(*args)
+
+
+def tls_relay():
+    """Terminate TLS for the owner: the released client refuses plain HTTP."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(os.environ["SSL_CERT_FILE"], os.environ["TLS_KEY"])
+    listener = socket.create_server(("127.0.0.1", 8443))
+
+    def pump(source, sink):
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+        except OSError:
+            pass
+        for sock in (source, sink):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def serve(raw):
+        try:
+            client, owner = context.wrap_socket(raw, server_side=True), socket.create_connection(("127.0.0.1", 8080))
+        except OSError:
+            return
+        threading.Thread(target=pump, args=(owner, client), daemon=True).start()
+        pump(client, owner)
+
+    while True:
+        threading.Thread(target=serve, args=(listener.accept()[0],), daemon=True).start()
+
+
+class Crash(BaseException):
+    pass
+
+
+def profile(root, name):
+    credential = root / f"{name}.token"
+    credential.write_text(os.environ[f"{name.upper()}_TOKEN"])
+    credential.chmod(0o600)
+    path = root / f"{name}-profile.json"
+    path.write_text(json.dumps({
+        "schema_version": "vuoro-client-profile/v1", "id": f"{name}-profile", "revision": 1,
+        "source_environment_id": "devbox",
+        "target": {"environment_id": "vuoro-compose", "environment_class": "development", "endpoint": OWNER_URL},
+        "credential_ref": f"file:{credential}", "required_authorities": ["work:read", "work:evidence"],
+        "production_endpoint_denied": False}))
+    path.chmod(0o600)
+    return path
+
+
+def main():
+    root = pathlib.Path(tempfile.mkdtemp(prefix="owner-", dir="/work"))
+    for name in ("home", "config", "data", "state", "cache", "serve", "runs", "adapter"):
+        (root / name).mkdir(mode=0o700)
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+    threading.Thread(target=tls_relay, daemon=True).start()
+    (root / "config/opencode").mkdir()
+    (root / "config/opencode/opencode.json").write_text(json.dumps({"model": "mock/fake", "provider": {"mock": {
+        "npm": "@ai-sdk/openai-compatible", "name": "Loopback",
+        "options": {"baseURL": f"http://127.0.0.1:{provider.server_address[1]}/v1", "apiKey": "synthetic-only"},
+        "models": {"fake": {"name": "Fake", "tool_call": True, "limit": {"context": 128000, "output": 1024}}}}}}))
+    password = secrets.token_urlsafe(32)
+    server = subprocess.Popen([BINARY, "serve", "--hostname", "127.0.0.1", "--port", "4199"], cwd=root / "serve",
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              env={"PATH": os.environ["PATH"], "HOME": str(root / "home"), "OPENCODE_SERVER_PASSWORD": password,
+                                   "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+                                   **{f"XDG_{n.upper()}_HOME": str(root / n) for n in ("config", "data", "state", "cache")}})
+    try:
+        for _ in range(100):  # the owner container may still be starting
+            try:
+                socket.create_connection(("127.0.0.1", 8080), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        transport = Transport("http://127.0.0.1:4199", "opencode", password, timeout=8)
+        for _ in range(100):
+            try:
+                assert transport.server_version() == ha.QUALIFIED_V2_VERSION
+                break
+            except v2.V2Error:
+                time.sleep(0.1)
+        environment = root / "environment.json"
+        environment.write_text(json.dumps({"schema_version": "environment-record/v1", "id": "devbox",
+                                           "roles": ["unattended-agent-host"], "authority": AUTHORITY}))
+        policy = root / "policy.json"
+        policy.write_text(json.dumps({
+            "enabled": True, "launches_enabled": True, "run_delegation_qualified": True, "allowed_senders": [SENDER],
+            "allowed_repos": [REPO], "kinds": ["continue"], "max_concurrent": 2, "environment_record": str(environment),
+            "harness": {"harness_id": "opencode", "harness_build": ha.QUALIFIED_V2_VERSION, "model_id": "mock/fake",
+                        "recipe_id": "inbox-continue-v1", "observed_profile": PROFILE}}))
+        sender = ha.VuoroOwner(profile(root, "sender"))
+        adapter_profile, logs, crash = profile(root, "adapter"), [], {}
+
+        def checkpoint(name):
+            if crash.get("at") == name:
+                crash.clear()
+                raise Crash(name)
+
+        def boot():
+            return ha.Adapter(owner=ha.VuoroOwner(adapter_profile), harness=None, state=ha.State(root / "adapter"),
+                              policy_path=policy, log=logs.append, checkpoint=checkpoint,
+                              config=ha.Config(poll_interval=10, directory=str(root / "serve"), run_root=str(root / "runs"),
+                                               adapter_profile=str(adapter_profile)),
+                              experimental_v2_session_transport=transport, experimental_v2_prompt_admission=True,
+                              experimental_v2_terminal_completion=True, experimental_v2_cancellation=True)
+
+        registered = sender.run_register(REPO, {
+            "harness_id": "synthetic", "harness_build": "1", "model_id": "mock/fake", "recipe_id": "synthetic-predecessor",
+            "observed_profile": PROFILE, "idempotency_key": "synthetic." + secrets.token_hex(8)})
+        predecessor = registered.get("run_id") or registered["run"]["run_id"]
+        adapter, cases = boot(), {}
+        adapter.tick()  # registers the adapter; the owner refuses unknown recipients
+
+        def run(case, text, *, crash_at=None, cancel=False):
+            nonlocal adapter
+            mid = ha.new_ulid("msg")
+            before = (Transport.creates, Transport.prompts)
+            sender.message_send(REPO, message={
+                "schema": "agent-message/v1", "message_id": mid, "recipient": {"principal_id": ME}, "kind": "continue",
+                "mode": "request", "context": {"predecessor_run_id": predecessor}, "body": {"text": text},
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            crash["at"] = crash_at
+            canceled, crashed = False, False
+            for _ in range(40):
+                try:
+                    adapter.tick()
+                except Crash:
+                    crashed = True
+                    adapter.state.close()
+                    adapter.owner.close()
+                    adapter = boot()
+                    continue
+                rec = adapter.state.get(REPO, mid)
+                if cancel and not canceled and rec is not None and rec["prompt_admission"] == "admitted":
+                    time.sleep(0.5)
+                    sender.message_cancel(REPO, message_id=mid, reason="synthetic cancellation")
+                    canceled = True
+                if rec is not None and rec["closed"]:
+                    break
+                time.sleep(0.25)
+            status = sender.message_status(REPO, message_id=mid)
+            receipts = status.get("receipts") or (status.get("message") or {}).get("receipts") or []
+            result = next((r for r in receipts if r["kind"] == "result-linked"), {})
+            delegation = {}
+            if rec is not None and rec["delegation_id"]:
+                raw = adapter.owner.run_delegation_get(REPO, delegation_id=rec["delegation_id"])
+                delegation = raw.get("delegation") or raw
+            cases[case] = {
+                "state": rec and rec["state"], "outcome": rec and rec["outcome"], "closed": bool(rec and rec["closed"]),
+                "owner_receipts": [r["kind"] for r in receipts], "owner_outcome": result.get("outcome"),
+                "run_id_matches": bool(rec and rec["run_id"]) and any(r.get("run_id") == rec["run_id"] for r in receipts),
+                "delegation_revoked": bool(delegation.get("revoked") or delegation.get("revoked_at")),
+                "handoff_credential_left": (root / "runs" / mid / ".vuoro/credential").exists(),
+                "sessions_created": Transport.creates - before[0], "prompts_sent": Transport.prompts - before[1],
+                "crashed": crashed, "last_error": rec and rec["last_error"], "detail": rec and rec["detail"],
+                "reason": rec and rec["reason_code"]}
+
+        run("completed", "please continue")
+        for point in ("run_linked_sent", "delegation_minted_before_persisted", "session_created",
+                      "v2_prompt_acknowledged", "v2_terminal_disposition_persisted"):
+            run("crash_" + point, "please continue", crash_at=point)
+        run("canceled", "HOLD please", cancel=True)
+        Provider.hold.set()
+        for case, seen in cases.items():
+            outcome = "canceled" if case == "canceled" else "completed"
+            receipts = ["observed", "acknowledged", "accepted", "run-linked", "result-linked"]
+            if case == "canceled":
+                receipts.insert(4, "cancel-requested")
+            expected = {"state": "finished", "outcome": outcome, "closed": True, "owner_receipts": receipts,
+                        "owner_outcome": outcome, "run_id_matches": True, "delegation_revoked": True,
+                        "handoff_credential_left": False, "sessions_created": 1, "prompts_sent": 1,
+                        "crashed": case.startswith("crash_"), "last_error": None, "detail": None, "reason": None}
+            if seen != expected:
+                raise SystemExit(f"unexpected {case} result: {json.dumps(seen)}")
+        print(json.dumps({"schema": "opencode-v2-owner-lifecycle-probe/v1", "opencode": ha.QUALIFIED_V2_VERSION,
+                          "adapter_sha256": hashlib.sha256(pathlib.Path(ha.__file__).read_bytes()).hexdigest(),
+                          "owner_service": adapter.owner.metadata()[0].get("service_version"),
+                          "cases": cases, "log": sorted(set(logs))[:20]}, indent=2))
+    finally:
+        Provider.hold.set()
+        server.terminate()
+        server.wait(timeout=5)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

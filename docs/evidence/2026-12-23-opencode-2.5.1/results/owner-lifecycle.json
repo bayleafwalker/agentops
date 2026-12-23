@@ -1,0 +1,164 @@
+{
+  "schema": "opencode-v2-owner-lifecycle-probe/v1",
+  "opencode": "2.5.1",
+  "adapter_sha256": "57947f54b1660e0e12773eb7295dde239910ab438fd5030da4c4ada1a63decea",
+  "owner_service": "0.1.110",
+  "cases": {
+    "completed": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_run_linked_sent": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_delegation_minted_before_persisted": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_session_created": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_v2_prompt_acknowledged": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_v2_terminal_disposition_persisted": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "canceled": {
+      "state": "finished",
+      "outcome": "canceled",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "cancel-requested",
+        "result-linked"
+      ],
+      "owner_outcome": "canceled",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    }
+  },
+  "log": []
+}
