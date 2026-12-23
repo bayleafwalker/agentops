@@ -62,7 +62,9 @@ def test_an_incomplete_migrating_boundary_is_refused(data, change, expected):
 
 @pytest.mark.parametrize("population", ["unknown", "source-search-only"])
 def test_retire_needs_known_consumers(data, population):
-    pick(data, "retire")["consumers"]["population"] = population
+    entry = pick(data, "adapt")
+    entry.update(disposition="retire")
+    entry["consumers"]["population"] = population
     assert refused(data, "retire refused")
 
 
@@ -187,3 +189,11 @@ def test_source_detail_about_a_private_repository_is_refused(data):
     family = next(b for b in data["boundaries"] if b.get("members"))
     family["members"].append({"repository": private, "owner": private, "covers": ["path:x/*"], "count": 1})
     assert refused(data, "is private; record it in the companion")
+
+
+def test_a_private_name_inside_a_longer_name_is_not_published(data, tmp_path):
+    private = next(r for r in data["repositories"] if r["visibility"] == "private")
+    document = tmp_path / "names.md"
+    document.write_text(f"{private['name']}-template")
+    private["published_in"] = str(document)
+    assert refused(data, f"{private['name']}: private, and published_in does not already name it")

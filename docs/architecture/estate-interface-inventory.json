@@ -31,14 +31,14 @@
   "family_members": 89,
   "dispositions": {
    "migrate": 24,
-   "adapt": 49,
+   "adapt": 50,
    "retain": 44,
-   "retire": 1
+   "retire": 0
   },
   "consumer_population": {
-   "known": 4,
+   "known": 3,
    "source-search-only": 44,
-   "unknown": 70
+   "unknown": 71
   },
   "live_observation": {
    "observed": 34,
@@ -46,7 +46,7 @@
    "recorded-privately": 17,
    "not-applicable": 0
   },
-  "retirement_candidates_blocked": 10,
+  "retirement_candidates_blocked": 11,
   "implementation_to_commission": 10,
   "consumer_groups_to_commission": 21
  },
@@ -493,7 +493,7 @@
    "visibility": "private",
    "forge": "github",
    "revision": "recorded-privately",
-   "published_in": ".project/sources/20-portfolio-disposition.md"
+   "published_in": "docs/assessments/2026-09-19-dispatch-manifest-inputs.md"
   },
   {
    "name": "render-fabric",
@@ -1401,6 +1401,13 @@
       "kind": "source",
       "evidence": "agentops:scripts/operator_requests.py",
       "version": "0.1.9",
+      "migration_owner": "agentops#2742"
+     },
+     {
+      "name": "agentops delivery, currentness and authority scripts",
+      "kind": "source",
+      "evidence": "agentops:scripts/repository_delivery.py; agentops:scripts/repository_currentness.py; agentops:scripts/execution_authority.py; agentops:scripts/host_adapter.py; agentops:scripts/observe_owner_workload.py",
+      "version": "0.1.6 in repository_delivery; the others take the installed version",
       "migration_owner": "agentops#2742"
      },
      {
@@ -3108,79 +3115,79 @@
      {
       "name": "actionq",
       "kind": "source",
-      "evidence": "actionq CI workflow",
+      "evidence": "actionq:AGENTS.md",
       "migration_owner": "agentops#2752"
      },
      {
       "name": "actionq-dispatcher",
       "kind": "source",
-      "evidence": "actionq-dispatcher CI workflow",
+      "evidence": "actionq-dispatcher:actionq-dispatcher.dispatch.json",
       "migration_owner": "agentops#2752"
      },
      {
       "name": "aligned-equity",
       "kind": "source",
-      "evidence": "aligned-equity CI workflow",
+      "evidence": "aligned-equity:aligned-equity.dispatch.json",
       "migration_owner": "aligned-equity#2750"
      },
      {
       "name": "auditctl",
       "kind": "source",
-      "evidence": "auditctl CI workflow",
+      "evidence": "auditctl:auditctl.dispatch.json",
       "migration_owner": "auditctl#2740"
      },
      {
       "name": "bindery-core",
       "kind": "source",
-      "evidence": "bindery-core CI workflow",
+      "evidence": "bindery-core:bindery-core.dispatch.json",
       "migration_owner": "EC-19 (agentops#2752) must commission"
      },
      {
       "name": "cred-broker",
       "kind": "source",
-      "evidence": "cred-broker CI workflow",
+      "evidence": "cred-broker:cred-broker.dispatch.json",
       "migration_owner": "cred-broker#2739"
      },
      {
       "name": "homelab-analytics",
       "kind": "source",
-      "evidence": "homelab-analytics CI workflow",
+      "evidence": "homelab-analytics:homelab-analytics.dispatch.json",
       "migration_owner": "homelab-analytics#2747"
      },
      {
       "name": "homelab-gitops-template",
       "kind": "source",
-      "evidence": "homelab-gitops-template CI workflow",
+      "evidence": "homelab-gitops-template:.github/workflows/validate.yaml",
       "migration_owner": "appservice#2743"
      },
      {
       "name": "kctl",
       "kind": "source",
-      "evidence": "kctl CI workflow",
+      "evidence": "kctl:kctl.dispatch.json",
       "migration_owner": "EC-19 (agentops#2752) must commission"
      },
      {
       "name": "outctl",
       "kind": "source",
-      "evidence": "outctl CI workflow",
+      "evidence": "outctl:AGENTS.md",
       "migration_owner": "agentops#2752"
      },
      {
       "name": "scribectl",
       "kind": "source",
-      "evidence": "scribectl CI workflow",
+      "evidence": "scribectl:scribectl.dispatch.json",
       "migration_owner": "scribectl#2748"
      },
      {
       "name": "sprintctl",
       "kind": "source",
-      "evidence": "sprintctl CI workflow",
+      "evidence": "sprintctl:sprintctl.dispatch.json",
       "migration_owner": "sprintctl#2738"
      },
      {
       "name": "vuoro",
       "kind": "source",
-      "evidence": "vuoro CI workflow",
+      "evidence": "vuoro:.github/workflows/ci.yml",
       "migration_owner": "vuoro#2737"
      },
      {
@@ -4079,8 +4086,8 @@
    },
    "producer": "actionq",
    "consumers": {
-    "population": "known",
-    "basis": "Census of four host accounts and every cluster workload on 2026-12-15, repeated in part on 2026-12-23, and a source search of the listed repositories.",
+    "population": "unknown",
+    "basis": "A census of four host accounts and every cluster workload on 2026-12-15, repeated in part on 2026-12-23, and a source search found the callers listed. Writers that connect to the queue database directly were not counted.",
     "known": [
      {
       "name": "installed launchers on the workstation and the devbox agent account",
@@ -4106,20 +4113,20 @@
    "contract": "CLI commands",
    "authentication": "Database credential",
    "protected_target": "Queue schema",
-   "authority_and_persistence": "none: no queue work is accepted",
+   "authority_and_persistence": "writes queue, claim and event rows during the compatibility window",
    "data_class": "Historical queue records",
    "retention": "unknown",
    "delivery": "unknown",
    "traffic": "Presence observed, volume not measured.",
    "required_outcome": "No caller remains, and history stays readable.",
-   "disposition": "retire",
-   "rationale": "The execution plane is gone from source and must not come back. Its only consumers are the ones listed.",
+   "disposition": "adapt",
+   "rationale": "No execution host uses it, but actionctl can still enqueue, claim and settle. It is not retired while that write path exists and the callers of its database are unknown.",
    "target_package": "unknown",
    "generated_projection": "unknown",
    "compatibility_window": "undeclared: the owner sets it when the cutover is planned",
    "implementation_item": "agentops#2752",
    "cutover": {
-    "one_writer_rule": "No writer replaces it. The commands are removed; the queue records become read-only history, and work is written only by sprintctl.",
+    "one_writer_rule": "No writer replaces it. Until the write commands are removed the queue database has one writer path, actionctl; after that the records are read-only history, and work is written only by sprintctl.",
     "reconciliation": "Compare the operation catalog and the owner's stored records through both bindings before a consumer switches; a difference stops the switch.",
     "rollback": "Reinstall the retained wheel for reading history. It is not a route back to queue execution, and it gets no write role.",
     "unsupported_old_clients": "Refused by the database once the old writer role is revoked at W5; that refusal has not been shown here.",
@@ -4132,7 +4139,11 @@
     "cli:actionq:actionctl",
     "cli:actionq:actionq-completion-outbox",
     "package:actionq:actionq"
-   ]
+   ],
+   "retirement_candidate": {
+    "wanted_by": "Disposition register, .project/sources/20-portfolio-disposition.md",
+    "blocked_by": "The queue is still writable during the compatibility window (actionq README), and the consumers of actionq:queue-database are not known."
+   }
   },
   {
    "id": "actionq:queue-database",
@@ -4439,6 +4450,19 @@
       "kind": "source",
       "evidence": "vuoro:packages/vuoro-demo/pyproject.toml",
       "version": "sovite-platform 0.1.16"
+     },
+     {
+      "name": "hosted service, repair contract and SDK",
+      "kind": "source",
+      "evidence": "source of the private vuoro-cloud repository",
+      "version": "sovite-platform 0.1.25",
+      "migration_owner": "none needed: retained"
+     },
+     {
+      "name": "host packages",
+      "kind": "source",
+      "evidence": "source of the private gitops-nixos repository",
+      "migration_owner": "none needed: retained"
      }
     ]
    },
@@ -4765,7 +4789,15 @@
    "producer": "lanectl",
    "consumers": {
     "population": "source-search-only",
-    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted."
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-23. Installed copies and callers outside the estate were not counted.",
+    "known": [
+     {
+      "name": "scheduled cluster jobs",
+      "kind": "source",
+      "evidence": "manifests in the private appservice repository",
+      "migration_owner": "none needed: retained"
+     }
+    ]
    },
    "supported_versions": "unknown",
    "contract": "OpenAI-compatible HTTP on loopback or a Unix socket",

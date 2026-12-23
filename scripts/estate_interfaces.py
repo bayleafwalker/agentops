@@ -302,7 +302,8 @@ def check(data: dict, root: Path = ROOT, companion: dict | None = None) -> list[
                 if repo.get("revision") != PRIVATELY:
                     bad.append(f"{name}: a private revision belongs in the companion")
                 published = root / (repo.get("published_in") or "missing")
-                if not published.is_file() or name not in published.read_text(errors="replace"):
+                if not published.is_file() or not re.search(
+                        rf"(?<![\w-]){re.escape(name)}(?![\w-])", published.read_text(errors="replace")):
                     bad.append(f"{name}: private, and published_in does not already name it")
         for entry in found:
             bad += _boundary(entry, repos, document.get("observations", {}), root)
@@ -566,7 +567,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"REFUSED {line}", file=sys.stderr)
     total = counts(data)
     print(f"{total['boundaries']} boundaries in {total['repositories_listed']} repositories, "
-          f"{len(bad + more)} refused")
+          f"{len(bad + more)} refused; consumers unknown for "
+          f"{sum(b['consumers'].get('population') == 'unknown' for b in data['boundaries'])}")
     return 1 if bad or more else 0
 
 

@@ -15,14 +15,14 @@ The records are in [estate-interface-inventory.json](estate-interface-inventory.
 | Boundaries | 118 |
 | Repository memberships in shared families | 89 |
 | Disposition: migrate | 24 |
-| Disposition: adapt | 49 |
+| Disposition: adapt | 50 |
 | Disposition: retain | 44 |
-| Disposition: retire | 1 |
-| Consumers known | 4 |
+| Disposition: retire | 0 |
+| Consumers known | 3 |
 | Consumers searched for in source only | 44 |
-| Consumers unknown | 70 |
+| Consumers unknown | 71 |
 | Observed live | 34 |
-| Retirement wanted but blocked | 10 |
+| Retirement wanted but blocked | 11 |
 | Boundaries whose owner task EC-19 must commission | 10 |
 | Consumer groups whose owner task EC-19 must commission | 21 |
 
@@ -133,7 +133,7 @@ Each migrating or adapted boundary names its one authoritative writer, the rule 
 
 | Boundary | Disposition | Owner task | Consumers | Live |
 |---|---|---|---|---|
-| `actionq:execution-commands`: ActionQ runner, completion outbox and actionctl | retire | agentops#2752 | known | observed |
+| `actionq:execution-commands`: ActionQ runner, completion outbox and actionctl | adapt (retirement blocked) | agentops#2752 | unknown | observed |
 | `actionq:queue-database`: ActionQ queue and federation schema with its adapters | adapt (retirement blocked) | agentops#2752 | unknown | observed |
 
 ### actionq-dispatcher
