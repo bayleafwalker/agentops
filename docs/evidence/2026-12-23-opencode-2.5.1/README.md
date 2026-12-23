@@ -100,10 +100,29 @@ above. `OPENCODE_CONFIG_CONTENT` takes precedence over that file. A plugin in th
 configuration directory runs inside the server regardless, so the directory must
 not be writable by others.
 
+## Installed service on devbox
+
+Checked on 2026-12-23 after devbox was deployed with this adapter (agentops
+`90dfc29`) and OpenCode 2.5.1. Four messages were sent from the workstation
+principal and handled by the real owner service and the configured model.
+
+| Check | Result |
+|---|---|
+| Message to result | `observed`, `acknowledged`, `accepted`, `run-linked` and `result-linked` with `completed`, four of four |
+| What the session did | Transcripts show one context read and one session note, and nothing else |
+| Credential after the run | Files removed from the run directory. The adapter records `result-linked` and closes a run only after the owner confirmed the revocation |
+| `id`, the `BASH_ENV` payload and a credential read, given to the session shell inside the running service | Refused, exit code 126 |
+| A message asking the session to run `id` | The model declined, citing its instructions about inbox text |
+| Sender cancellation, two attempts | Not exercised: both sessions finished before the adapter looked again, and were reported `completed` |
+
+The adapter looks every 15 seconds on devbox and these sessions take about 12,
+so a cancellation usually arrives too late there. Interruption is shown by the
+owner probe above, not on the installed service.
+
 ## Not established
 
 A database written while 2.0.32 was the accepted version is refused, not
 migrated. Only test fixtures can create such records.
 
-This does not qualify production selection, the installed service and its systemd
-sandbox, a real model's behaviour, or general shell containment.
+Interruption and the time limit on the installed service, its network rules, and
+general shell containment are not qualified.
