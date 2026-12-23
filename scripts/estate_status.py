@@ -62,9 +62,11 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import tarfile
 import tempfile
+import threading
 import sys
 import time
 import urllib.error
@@ -427,10 +429,75 @@ def _minimize_catalog(text: str) -> str:
     return json.dumps(doc, sort_keys=True)
 
 
-class Probe:
-    """Single choke point for every observation: live, recording, or replay."""
+REPORT_LIMIT_SECONDS = 90  # below the 120 s every MCP client and estate_mcp.live_report allow
 
-    def __init__(self, *, record: Path | None = None, replay: Path | None = None) -> None:
+
+def _run_child(argv: list[str], *, timeout: float, stdin: str | None = None,
+               children: set[subprocess.Popen] | None = None,
+               **kwargs: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for text output that on a timeout kills the child's whole process
+    group, so an ssh or credential helper it started does not outlive the report. ``children``
+    holds the running child, for a caller that must stop it from another thread."""
+    child = subprocess.Popen(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                             start_new_session=True, **kwargs)
+    if children is not None:
+        children.add(child)
+    try:
+        stdout, stderr = child.communicate(stdin, timeout=timeout)
+    except BaseException:
+        _kill_group(child)
+        try:
+            child.communicate(timeout=2)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass  # a process that left the group still holds a pipe; do not wait for it
+        raise
+    finally:
+        if children is not None:
+            children.discard(child)
+    return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+
+
+def _kill_group(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _within(seconds: float, call: Callable[[], Any]) -> Any:
+    """``call()`` under a wall-clock limit. A socket timeout restarts with every read and every
+    address tried, so a trickling server can hold one request far longer than it says. The
+    abandoned thread is a daemon and cannot delay exit."""
+    outcome: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            outcome["value"] = call()
+        except BaseException as error:  # noqa: BLE001 - raised again in the caller
+            outcome["error"] = error
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise TimeoutError
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+class Probe:
+    """Single choke point for every observation: live, recording, or replay.
+
+    ``limit_seconds`` bounds the whole report. A slow source uses up its own probes; once the
+    limit is reached the remaining probes report ``unknown`` instead of the report failing."""
+
+    def __init__(self, *, record: Path | None = None, replay: Path | None = None,
+                 limit_seconds: float | None = None) -> None:
+        self.limit_seconds = limit_seconds
+        self._deadline = None if limit_seconds is None else time.monotonic() + limit_seconds
+        self._children: set[subprocess.Popen] = set()
         self.record = record
         self.replay = replay
         self._secrets: list[str] = []
@@ -440,6 +507,27 @@ class Probe:
     @property
     def mode(self) -> str:
         return "replay" if self.replay else "live"
+
+    def _allowed(self, timeout: float) -> float:
+        """The probe's own timeout, cut to what is left of the report's limit; 0 when none is."""
+        if self._deadline is None:
+            return timeout
+        return max(0.0, min(timeout, self._deadline - time.monotonic()))
+
+    def stop(self) -> None:
+        """End running probes and start no more (Ctrl-C: children are in their own sessions)."""
+        self._deadline = 0.0
+        for child in list(self._children):
+            _kill_group(child)
+
+    def _timeout_reason(self, timeout: float, allowed: float) -> str:
+        if self.limit_seconds is None:
+            return f"timed out after {timeout}s"
+        if allowed <= 0:
+            return f"not probed: the report reached its {self.limit_seconds:g}s limit"
+        if allowed < timeout:
+            return f"timed out after {allowed:.0f}s: the report reached its {self.limit_seconds:g}s limit"
+        return f"timed out after {timeout}s"
 
     def observation_date(self):
         if self.replay:
@@ -486,18 +574,20 @@ class Probe:
         for name in unset:
             full_env.pop(name, None)
         observed = _now()
+        allowed = self._allowed(timeout)
         try:
+            if allowed <= 0:
+                raise subprocess.TimeoutExpired(argv, 0)
             # Never inherit our stdin: under `agentops estate mcp` it is the JSON-RPC
             # channel, and a child (ssh, kubectl) reading it would eat protocol messages.
-            stdin_kw = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
-            done = subprocess.run(argv, cwd=cwd, env=full_env, text=True,
-                                  capture_output=True, timeout=timeout, **stdin_kw)
+            done = _run_child(argv, cwd=cwd, env=full_env, timeout=allowed, stdin=stdin,
+                              children=self._children)
             stdout = _apply(transform, done.stdout) if done.returncode == 0 else done.stdout
             result = {"ok": done.returncode == 0, "rc": done.returncode,
                       "stdout": redact(stdout), "stderr": redact(done.stderr[-2000:])}
         except subprocess.TimeoutExpired:
             result = {"ok": False, "rc": None, "stdout": "", "stderr": "",
-                      "error": f"timed out after {timeout}s"}
+                      "error": self._timeout_reason(timeout, allowed)}
         except OSError as error:
             result = {"ok": False, "rc": None, "stdout": "", "stderr": "",
                       "error": f"cannot execute {argv[0]}: {error.strerror or error}"}
@@ -518,8 +608,11 @@ class Probe:
         argv = ["kubectl", "get", "--raw", path, "--request-timeout=15s"]
         result = {"observed_at": _now(), "evidence": f"KUBECONFIG={kubeconfig} {' '.join(argv)}"}
         try:
-            done = subprocess.run(argv, env={**os.environ, "KUBECONFIG": str(kubeconfig)},
-                                  text=True, capture_output=True, timeout=25, stdin=subprocess.DEVNULL)
+            allowed = self._allowed(25)
+            if allowed <= 0:
+                raise subprocess.TimeoutExpired(argv, 0)
+            done = _run_child(argv, env={**os.environ, "KUBECONFIG": str(kubeconfig)}, timeout=allowed,
+                              children=self._children)
             if done.returncode != 0:
                 raise ValueError("controller log read failed")
             result.update(ok=True, stdout=json.dumps(_controller_pin_receipt(done.stdout)))
@@ -535,7 +628,7 @@ class Probe:
         evidence = f"git:{repo.name}@{commit} Flux vuoro-cloud-apps | local kubectl kustomize"
         result: dict[str, Any] = {"observed_at": observed, "evidence": evidence}
         try:
-            workloads = _compose_cloud_workloads(repo, commit)
+            workloads = _compose_cloud_workloads(repo, commit, allowed=self._allowed)
         except CompositionUnavailable as error:
             result.update(ok=False, error=str(error))
         except (OSError, ValueError, subprocess.TimeoutExpired, tarfile.TarError):
@@ -561,6 +654,11 @@ class Probe:
         if secret_headers:
             shown += " " + " ".join(f"-H '{k}: [REDACTED]'" for k in secret_headers)
         evidence = f"GET {url} {shown}".strip()
+        allowed = self._allowed(timeout)
+        if allowed <= 0:
+            return self._store(key, {"ok": False, "status": None, "body": "",
+                                     "error": self._timeout_reason(timeout, allowed),
+                                     "observed_at": observed, "evidence": evidence})
         try:
             class NoSecretRedirect(urllib.request.HTTPRedirectHandler):
                 def redirect_request(self, req, fp, code, msg, response_headers, newurl):
@@ -568,14 +666,25 @@ class Probe:
                         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", response_headers, fp)
                     return super().redirect_request(req, fp, code, msg, response_headers, newurl)
             opener = urllib.request.build_opener(NoSecretRedirect())
-            with opener.open(request, timeout=timeout) as response:
-                status, body, hdrs = response.status, response.read(400_001), dict(response.headers)
-        except urllib.error.HTTPError as error:
-            if error.code in (301, 302, 303, 307, 308) and secret_headers:
-                error.close()
-                return self._store(key, {"ok": False, "status": None, "body": "", "error": "redirect refused",
-                                         "observed_at": observed, "evidence": evidence})
-            status, body, hdrs = error.code, error.read(400_001), dict(error.headers or {})
+
+            def exchange() -> tuple[int, bytes, dict[str, str]]:
+                try:
+                    with opener.open(request, timeout=allowed) as response:
+                        return response.status, response.read(400_001), dict(response.headers)
+                except urllib.error.HTTPError as error:
+                    if error.code in (301, 302, 303, 307, 308) and secret_headers:
+                        raise
+                    return error.code, error.read(400_001), dict(error.headers or {})
+
+            status, body, hdrs = _within(allowed, exchange)
+        except TimeoutError:
+            return self._store(key, {"ok": False, "status": None, "body": "",
+                                     "error": f"unreachable: {self._timeout_reason(timeout, allowed)}",
+                                     "observed_at": observed, "evidence": evidence})
+        except urllib.error.HTTPError as error:  # only a refused redirect gets here
+            error.close()
+            return self._store(key, {"ok": False, "status": None, "body": "", "error": "redirect refused",
+                                     "observed_at": observed, "evidence": evidence})
         except (ValueError, UnicodeError):
             return self._store(key, {"ok": False, "status": None, "body": "",
                                      "error": "request header rejected", "observed_at": observed, "evidence": evidence})
@@ -903,7 +1012,8 @@ def _read_composed_workloads(result: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _compose_cloud_workloads(repo: Path, commit: str) -> dict[str, Any]:
+def _compose_cloud_workloads(repo: Path, commit: str, *,
+                             allowed: Callable[[float], float] = float) -> dict[str, Any]:
     if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
         raise CompositionUnavailable("release commit is not a verified Git SHA")
     if not callable(getattr(tarfile, "data_filter", None)):
@@ -911,14 +1021,14 @@ def _compose_cloud_workloads(repo: Path, commit: str) -> dict[str, Any]:
     source = VUORO_CLOUD["flux_source_file"]
     raw = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{source}"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         check=False, timeout=30)
+                         check=False, timeout=allowed(30))
     if raw.returncode:
         raise CompositionUnavailable("cannot read the Flux application spec at the release commit")
     root = _cloud_app_root(raw.stdout.decode("utf-8"))
     archive = subprocess.run(["git", "-C", str(repo), "archive", commit, "--",
                               VUORO_CLOUD["apps_dir"], str(root)],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             check=False, timeout=30)
+                             check=False, timeout=allowed(30))
     if archive.returncode:
         raise CompositionUnavailable("cannot export the Flux application tree at the release commit")
     with tempfile.TemporaryDirectory(prefix="estate-cloud-apps-") as tmp:
@@ -931,7 +1041,7 @@ def _compose_cloud_workloads(repo: Path, commit: str) -> dict[str, Any]:
              "--enable-helm=false", "--load-restrictor=LoadRestrictionsRootOnly"], cwd=tree,
             env={**os.environ, "GIT_ALLOW_PROTOCOL": "", "KUBECONFIG": os.devnull},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            check=False, timeout=45)
+            check=False, timeout=allowed(45))
         if rendered.returncode:
             raise CompositionUnavailable("local Kustomize application build failed")
         # Parse before Probe redacts text and before any recording. No raw rendered
@@ -2809,7 +2919,7 @@ def maintenance_fact(result: dict[str, Any], host: str) -> dict[str, Any]:
                 if success.tzinfo is None or (success - checked).total_seconds() > 300:
                     raise ValueError("maintenance success timestamp is invalid")
                 limit = job.get("max_age_hours")
-                if not isinstance(limit, (int, float)) or not math.isfinite(limit) or limit <= 0:
+                if type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0:
                     raise ValueError("maintenance freshness limit is invalid")
                 if healthy and (checked - success).total_seconds() > limit * 3600:
                     raise ValueError("maintenance success is stale despite a healthy label")
@@ -3122,7 +3232,11 @@ def build_report(probe: Probe, envs: list[str], *, fetch: bool,
     # them side by side. A fetch rewrites shared refs and a replay is instant: stay sequential.
     if len(envs) > 1 and not probe.replay and not fetch:
         with ThreadPoolExecutor(max_workers=len(envs)) as pool:
-            out = list(pool.map(collect, envs))
+            try:
+                out = list(pool.map(collect, envs))
+            except KeyboardInterrupt:
+                probe.stop()  # or leaving the pool waits for every running probe
+                raise
     else:
         out = [collect(env_id) for env_id in envs]
     # Stamped after collection, in input order, so a fact shared by environments (agentops_main)
@@ -3420,6 +3534,13 @@ def load_saved_report(path: Path) -> tuple[dict[str, Any] | None, str]:
     return report, ""
 
 
+def _positive_seconds(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["status"]:  # `agentops estate status ...` arrives as `status ...`
@@ -3452,6 +3573,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="print the full Markdown report instead of the short summary")
     parser.add_argument("--record", type=Path, metavar="DIR", help="write every probe result (redacted) to DIR")
     parser.add_argument("--replay", type=Path, metavar="DIR", help="answer every probe from fixtures in DIR")
+    parser.add_argument("--limit", type=_positive_seconds, default=REPORT_LIMIT_SECONDS, metavar="SECONDS",
+                        help="stop probing after this long; what was not read is unknown (default: %(default)s)")
     ns = parser.parse_args(args)
     started = time.monotonic()
     elapsed = None
@@ -3468,7 +3591,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if ns.record and ns.replay:
             parser.error("--record and --replay are exclusive")
-        probe = Probe(record=ns.record, replay=ns.replay)
+        probe = Probe(record=ns.record, replay=ns.replay, limit_seconds=ns.limit)
         envs = ns.env or list(ENVIRONMENTS)
         progress = None
         if sys.stderr.isatty() and not ns.replay:
