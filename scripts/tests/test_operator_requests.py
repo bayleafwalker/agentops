@@ -181,6 +181,48 @@ class RequestContentBoundaryTests(unittest.TestCase):
         self.assertEqual(reply["structuredContent"]["code"], "request-stale")
 
 
+class ArgumentRefusalTests(unittest.TestCase):
+    """The client's schema errors, by their attributes: jsonschema is not installed here."""
+
+    @staticmethod
+    def error(path, validator, instance, schema=None):
+        exc = Exception("raw text with a value")
+        exc.absolute_path, exc.validator, exc.instance, exc.schema = path, validator, instance, schema or {}
+        return exc
+
+    def client(self, exc):
+        owner = requests.VuoroRequestOwner.__new__(requests.VuoroRequestOwner)
+        owner._ensure = lambda: Mock(invoke=Mock(side_effect=exc))
+        owner._operations = {requests.OPERATIONS["publish"]}
+        owner._loop = Mock()
+        return owner
+
+    def refusal(self, exc, arguments):
+        with self.assertRaises(requests.RequestClientError) as caught:
+            self.client(exc).invoke("publish", "repo", arguments)
+        return caught.exception.code, str(caught.exception)
+
+    def test_a_refused_argument_is_named_without_its_value(self):
+        arguments = {"dependants": [{"work_item_id": 1, "extra": "a value"}]}
+        exc = self.error(["dependants", 0], "additionalProperties", arguments["dependants"][0],
+                         {"properties": {"work_item_id": {}}})
+        code, text = self.refusal(exc, arguments)
+        self.assertEqual(code, "invalid-arguments")
+        self.assertIn("arguments.dependants[0]", text)
+        self.assertIn("not accepted here: extra", text)
+        self.assertNotIn("a value", text)
+        exc = self.error([], "required", arguments, {"required": ["request_id", "dependants"]})
+        self.assertIn("missing: request_id", self.refusal(exc, arguments)[1])
+
+    def test_an_invalid_owner_result_stays_uncertain(self):
+        # The write may have committed: this must not read as "nothing was sent".
+        arguments = {"request_id": "req_a"}
+        for path, instance in (([], {"request_id": "req_a"}), (["revision"], "x"), (["request_id", "x"], 1)):
+            with self.subTest(path=path):
+                code, _ = self.refusal(self.error(path, "type", instance), arguments)
+                self.assertEqual(code, "owner-transport-failed")
+
+
 class RequestStepTests(unittest.TestCase):
     def setUp(self):
         self.lookup = {"request_id": "req_01JZZZZZZZZZZZZZZZZZZZZZZZ"}

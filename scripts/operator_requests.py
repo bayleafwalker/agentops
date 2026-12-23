@@ -483,6 +483,37 @@ class LocalRequestOutbox:
         return self._locked(run)
 
 
+def _argument_refusal(exc: Exception, arguments: dict[str, Any]) -> str | None:
+    """Say which argument the operation schema refused, without repeating its value.
+
+    The client validates arguments before it sends them, and results after the owner has
+    answered. Only a failure on the arguments themselves means nothing was sent, so the
+    failing instance must be the object found at that path in ``arguments``."""
+    path, keyword = getattr(exc, "absolute_path", None), getattr(exc, "validator", None)
+    if path is None or not isinstance(keyword, str) or not hasattr(exc, "instance"):
+        return None
+    found: Any = arguments
+    where = "arguments"
+    for part in path:
+        try:
+            found = found[part]
+        except (KeyError, IndexError, TypeError):
+            return None
+        where += f"[{part}]" if isinstance(part, int) else f".{part}"
+    if found is not exc.instance:
+        return None
+    detail = ""
+    schema = getattr(exc, "schema", None)
+    if isinstance(found, dict) and isinstance(schema, dict):
+        if keyword == "additionalProperties":
+            names = sorted(set(found) - set(schema.get("properties", {})))
+            detail = ": not accepted here: " + ", ".join(names)
+        elif keyword == "required":
+            names = sorted(set(schema.get("required", [])) - set(found))
+            detail = ": missing: " + ", ".join(names)
+    return f"{where} does not satisfy the operation's '{keyword}' rule{detail}"[:400]
+
+
 def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict[str, Any]:
     """Read one owner continuation aggregate; never compose partial owner reads."""
     if not isinstance(request_id, str) or not re.fullmatch(r"req_[0-9A-HJKMNP-TV-Z]{26}", request_id):
@@ -692,6 +723,9 @@ class VuoroRequestOwner:
             code = getattr(exc, "code", None)
             if isinstance(code, str):
                 raise RequestClientError(code, "Vuoro refused the operator-request operation") from None
+            refused = _argument_refusal(exc, arguments)
+            if refused:
+                raise RequestClientError("invalid-arguments", refused) from None
             raise RequestClientError("owner-transport-failed", "the Vuoro owner call did not complete") from None
 
     def close(self) -> None:
