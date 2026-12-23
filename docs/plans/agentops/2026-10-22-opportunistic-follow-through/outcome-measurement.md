@@ -78,9 +78,9 @@ Record the same frozen expected case IDs for both arms, and reference the
 baseline and candidate `ExperimentRecord` and revision under `comparison.arms`.
 Set `comparison.registered_at`, the named threshold owner, the claim rule, a
 positive useful-verified-rate threshold, and thresholds for maintenance,
-re-explanation, review, failed attempts, escaped defects and direct cost before
-recording observations. Each threshold carries its own owner reference and
-registration time. Duplicate `case_template` once per case per arm into `cases`;
+re-explanation, review, failed attempts, escaped defects and direct cost by the
+start of the observation window. Each threshold carries its own owner reference
+and registration time. Duplicate `case_template` once per case per arm into `cases`;
 preserve absent cases with no positive observation instead of dropping them.
 Record the arm revision and first observation time. Null means unknown, not zero.
 An empty observation array means no observations were supplied; it does not mean
@@ -92,14 +92,27 @@ independent requirement checks, actual use and internal acceptance. Link those
 values to their source evidence. Keep owner acceptance, independently checked
 requirements, actual use and escaped defects distinct. A pass requires its
 criterion, independent oracle, evaluator, evaluated revision and evidence refs;
-observed use and zero escaped defects also require their observation basis and
-coverage.
+observed use and escaped-defect counts also need sourced windows within the
+registered cohort window. Earlier or later observations stay outside that
+case's measured coverage.
+
+For the four-week demonstration, record operator interventions, active operator
+minutes and rework minutes on each case. Link intervention counts and minutes
+to dated operator records. Link rework minutes to the existing ExperimentRecord's
+rework time or an owner observation of the same case. Record time spent waiting
+for an operator separately from time the operator spent. These measurements
+are optional for existing comparisons and can be given explicit thresholds.
+A zero needs source evidence covering the case.
 
 Run the read-only guard before discussing an outcome:
 
 ```sh
 python scripts/outcome_measurement.py path/to/outcome-observations.json --json
 ```
+
+Before observing cases, check `preregistration_ready` to catch missing plan
+references or thresholds. This field checks the authored plan. The outcome and
+benefit claims still require complete case evidence.
 
 The report gives each arm's expected denominator and known-case coverage for
 useful verified outcomes, independent passes, burden, failed attempts, defects

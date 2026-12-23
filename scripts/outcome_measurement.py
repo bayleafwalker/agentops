@@ -18,17 +18,17 @@ from typing import Any
 
 ARMS = ("baseline", "candidate")
 COHORTS = {"software", "household", "creative"}
-METRICS = {
-    "independent_pass_rate", "useful_verified_rate",
-    "maintenance_minutes_per_case", "reexplanation_minutes_per_case",
-    "review_minutes_per_case", "failed_attempts_per_case",
-    "escaped_defects_per_case", "direct_cost_per_case",
+DEMONSTRATION_BURDEN = {
+    "operator_interventions_per_case": "operator_interventions",
+    "operator_minutes_per_case": "operator_minutes",
+    "rework_minutes_per_case": "rework_minutes",
 }
 LOWER_IS_BETTER = {
     "maintenance_minutes_per_case", "reexplanation_minutes_per_case",
     "review_minutes_per_case", "failed_attempts_per_case",
     "escaped_defects_per_case", "direct_cost_per_case",
-}
+} | DEMONSTRATION_BURDEN.keys()
+METRICS = LOWER_IS_BETTER | {"independent_pass_rate", "useful_verified_rate"}
 REQUIRED_CLAIM_METRICS = {
     "useful_verified_rate", "maintenance_minutes_per_case",
     "reexplanation_minutes_per_case", "review_minutes_per_case",
@@ -139,6 +139,14 @@ def _validate_case(case: Any, index: int) -> dict[str, Any]:
             raise OutcomeMeasurementError(f"{where}.burden.{key} must be an object")
         _number(observation.get("value"), f"{where}.burden.{key}.value", integer=key == "failed_attempts")
         _strings(observation.get("source_refs"), f"{where}.burden.{key}.source_refs")
+    for key in DEMONSTRATION_BURDEN.values():
+        if key not in burden:
+            continue
+        observation = burden[key]
+        if not isinstance(observation, dict):
+            raise OutcomeMeasurementError(f"{where}.burden.{key} must be an object")
+        _number(observation.get("value"), f"{where}.burden.{key}.value", integer=key == "operator_interventions")
+        _strings(observation.get("source_refs"), f"{where}.burden.{key}.source_refs")
     cost = burden.get("direct_cost")
     if not isinstance(cost, dict):
         raise OutcomeMeasurementError(f"{where}.burden.direct_cost must be an object")
@@ -150,7 +158,16 @@ def _validate_case(case: Any, index: int) -> dict[str, Any]:
     return case
 
 
-def _metric_value(metric: str, cases: list[dict[str, Any]], expected: list[str], use_required: bool) -> tuple[float | None, int]:
+def _within_window(observation: dict[str, Any], window: tuple[datetime | None, datetime | None]) -> bool:
+    start = _timestamp(observation.get("window_start"), "observation.window_start")
+    end = _timestamp(observation.get("window_end"), "observation.window_end")
+    lower, upper = window
+    return (lower is not None and upper is not None and start is not None and end is not None
+            and lower <= start <= end <= upper)
+
+
+def _metric_value(metric: str, cases: list[dict[str, Any]], expected: list[str], use_required: bool,
+                  window: tuple[datetime | None, datetime | None]) -> tuple[float | None, int]:
     if not expected:
         return None, 0
     by_id = {case["case_id"]: case for case in cases}
@@ -177,7 +194,7 @@ def _metric_value(metric: str, cases: list[dict[str, Any]], expected: list[str],
                 continue
             use_observed = (
                 use_status in {"observed", "not-observed"} and use["consumer_ref"]
-                and use["window_start"] and use["window_end"] and use["evidence_refs"]
+                and _within_window(use, window) and use["evidence_refs"]
             )
             if metric == "useful_verified_rate" and not use_observed:
                 continue
@@ -192,14 +209,17 @@ def _metric_value(metric: str, cases: list[dict[str, Any]], expected: list[str],
         "escaped_defects_per_case": ("escaped_defects", "observed_count"),
         "direct_cost_per_case": ("direct_cost", "amount"),
     }
-    container, key = field_map[metric]
+    if metric in DEMONSTRATION_BURDEN:
+        container, key = DEMONSTRATION_BURDEN[metric], "value"
+    else:
+        container, key = field_map[metric]
     values: list[float] = []
     currencies: set[str] = set()
     for case_id in expected:
         case = by_id.get(case_id)
         if case is None:
             continue
-        observation = case["escaped_defects"] if container == "escaped_defects" else case["burden"][container]
+        observation = case["escaped_defects"] if container == "escaped_defects" else case["burden"].get(container, {})
         value = observation.get(key)
         if value is None:
             continue
@@ -211,8 +231,8 @@ def _metric_value(metric: str, cases: list[dict[str, Any]], expected: list[str],
                 continue
             currencies.add(currency)
         elif metric == "escaped_defects_per_case":
-            if not (observation.get("detection_method_ref") and observation.get("window_start")
-                    and observation.get("window_end") and observation.get("coverage_description")):
+            if not (observation.get("detection_method_ref") and _within_window(observation, window)
+                    and observation.get("coverage_description")):
                 continue
         values.append(float(value))
     if metric == "direct_cost_per_case" and len(currencies) != 1:
@@ -317,19 +337,19 @@ def assess(document: Any) -> dict[str, Any]:
         threshold_dates_ok &= owner_ok and date is not None
         if registered_at is not None and date is not None and date > registered_at:
             raise OutcomeMeasurementError(f"{where}.registered_at follows comparison preregistration")
-        thresholds.append({**threshold, "amount": float(amount), "_date_ok": owner_ok and date is not None})
+        thresholds.append({**threshold, "amount": float(amount)})
 
     earliest_observation: datetime | None = None
     for index, case in enumerate(cases):
         observed = _timestamp(case.get("observed_at"), f"cases[{index}].observed_at")
         if observed is not None and (earliest_observation is None or observed < earliest_observation):
             earliest_observation = observed
-    chronologically_preregistered = bool(registered_at and earliest_observation and registered_at <= earliest_observation)
-    if any(t.get("_date_ok") for t in thresholds):
-        chronologically_preregistered &= all(
-            _timestamp(t.get("registered_at"), "comparison.thresholds.registered_at") <= earliest_observation
-            for t in thresholds if t.get("_date_ok") and earliest_observation is not None
-        )
+    chronologically_preregistered = (
+        registered_at is not None
+        and window_start is not None
+        and registered_at <= window_start
+        and (earliest_observation is None or registered_at <= earliest_observation)
+    )
 
     requirements_ref = _ref(document.get("requirements_ref"), "requirements_ref")
     population_ref = _ref(document.get("population_ref"), "population_ref")
@@ -348,14 +368,14 @@ def assess(document: Any) -> dict[str, Any]:
         )
         for case in cases
     )
-    scope_ready = bool(
+    preregistration_ready = bool(
         cohort in COHORTS and population_ref and requirements_ref and evaluation_ref
         and population_date_ok and expected and window_start and window_end
         and use_required is True and arm_refs_ok and threshold_owner and claim_rule
         and REQUIRED_CLAIM_METRICS <= threshold_metrics
         and threshold_dates_ok and chronologically_preregistered
-        and full_observation_dates and case_dates_in_window
     )
+    scope_ready = preregistration_ready and full_observation_dates and case_dates_in_window
 
     arm_reports: dict[str, Any] = {}
     metric_values: dict[str, dict[str, tuple[float | None, int]]] = {}
@@ -370,7 +390,7 @@ def assess(document: Any) -> dict[str, Any]:
         ]
         metrics: dict[str, Any] = {}
         for metric in sorted(METRICS):
-            value, known = _metric_value(metric, arm_cases, expected, use_required is True)
+            value, known = _metric_value(metric, arm_cases, expected, use_required is True, (window_start, window_end))
             metrics[metric] = {"value": value, "known_cases": known, "denominator": len(expected)}
             metric_values.setdefault(metric, {})[arm] = (value, known)
         costs = [case["burden"]["direct_cost"] for case in arm_cases
@@ -415,15 +435,20 @@ def assess(document: Any) -> dict[str, Any]:
         if not complete:
             passed = False
             status = "incomplete"
-        elif direction == "increase":
-            passed = candidate - baseline >= amount
-            status = "passed" if passed else "threshold-not-met"
-        elif direction == "decrease":
-            passed = baseline - candidate >= amount
-            status = "passed" if passed else "threshold-not-met"
         else:
-            passed = candidate - baseline <= amount
-            status = "passed" if passed else "guardrail-exceeded"
+            if metric in LOWER_IS_BETTER:
+                improvement = baseline - candidate
+            else:
+                # Complete rates share the same fixed case population. Recover
+                # integer counts so a one-case gain always compares as 1 / n.
+                n = len(expected)
+                improvement = (round(candidate * n) - round(baseline * n)) / n
+            if direction == "no_worse":
+                passed = improvement >= -amount
+                status = "passed" if passed else "guardrail-exceeded"
+            else:
+                passed = improvement >= amount
+                status = "passed" if passed else "threshold-not-met"
         thresholds_pass &= passed
         all_threshold_data_complete &= complete
         threshold_reports.append({
@@ -460,6 +485,7 @@ def assess(document: Any) -> dict[str, Any]:
         "artifact_kind": "outcome-measurement-preflight-report",
         "cohort_id": cohort,
         "state": state,
+        "preregistration_ready": preregistration_ready,
         "outcome_improvement_claim_allowed": outcome_claim_allowed,
         "benefit_claim_allowed": benefit_claim_allowed,
         "population_denominator": len(expected),
@@ -489,6 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(f"{report['cohort_id'] or 'unassigned'}: {report['state']}; "
+              f"preregistration_ready={str(report['preregistration_ready']).lower()}; "
               f"outcome_improvement_claim_allowed={str(report['outcome_improvement_claim_allowed']).lower()}; "
               f"benefit_claim_allowed={str(report['benefit_claim_allowed']).lower()}")
         for threshold in report["threshold_results"]:

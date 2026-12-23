@@ -1,4 +1,7 @@
-"""Dormant OpenCode 2.0.32 session transport; not wired to the adapter."""
+"""OpenCode v2 session transport of host_adapter.py, selected with --harness-api opencode-v2.
+
+The qualified server version is QUALIFIED_V2_VERSION in host_adapter.py.
+"""
 
 import base64
 import http.client
@@ -41,6 +44,9 @@ class OpenCodeV2:
             f"{username}:{password}".encode()).decode()
         self.timeout = timeout
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+    def server_version(self):
+        return self._request("GET", "/api/info").get("version")
 
     def _request(self, method, path, query=None, body=None, *, empty_ok=False):
         url = self.origin + path
@@ -310,9 +316,9 @@ class OpenCodeV2:
         if len(ids) != len(set(ids)):
             raise V2Error("duplicate message identity")
         users = [row for row in rows if row.get("type") == "user"]
-        if any(row.get("type") not in ("user", "assistant", "idle") for row in rows):
+        if any(row.get("type") not in ("user", "assistant", "compaction", "synthetic", "idle") for row in rows):
             return {"status": "unknown"}
-        if any(row.get("type") == "idle" for row in rows):
+        if rows and (rows[-1]["type"] == "idle" or not self._turns_continue(rows)):
             return {"status": "unknown"}
         if len(inbox) == 1 and not rows and not first["active"]:
             item = inbox[0]
@@ -333,6 +339,9 @@ class OpenCodeV2:
                 and isinstance(users[0].get("text"), str)
                 and hashlib.sha256(users[0]["text"].encode()).hexdigest() == text_sha256):
             for row in rows:
+                # A turn stays interruptible while its context is being compacted.
+                if row["type"] == "compaction" and not self._compaction_ok(row, binding, ("running", "completed", "failed")):
+                    return {"status": "unknown"}
                 if row["type"] == "assistant":
                     model = row.get("model")
                     if (not isinstance(row.get("agent"), str) or not row["agent"] or not isinstance(row.get("content"), list)
@@ -340,6 +349,7 @@ class OpenCodeV2:
                             or model.get("providerID") != binding["model"]["providerID"]
                             or model.get("id") != binding["model"]["id"] or model.get("variant", "default") != "default"):
                         return {"status": "unknown"}
+            self._open_background(rows)
             return {"status": "running"}
         return {"status": "unknown"}
 
@@ -389,6 +399,43 @@ class OpenCodeV2:
             raise V2Error("invalid inbox")
         return not inbox and not self._active(sid)
 
+    @staticmethod
+    def _compaction_ok(row, binding, statuses):
+        model = row.get("model")
+        return row.get("status") in statuses and (model is None or (
+            isinstance(model, dict) and model.get("providerID") == binding["model"]["providerID"]
+            and model.get("id") == binding["model"]["id"]))
+
+    @staticmethod
+    def _open_background(rows):
+        """Shell IDs still running in the background, or an error for an unexplained message.
+
+        A backgrounded command lets the turn end. Its result arrives later as a
+        `synthetic` message, which starts another turn of the same input.
+        """
+        started, reported = set(), set()
+        for row in rows:
+            if row["type"] == "assistant":
+                for part in row["content"]:
+                    state = part.get("state") if isinstance(part, dict) and part.get("type") == "tool" else None
+                    metadata = state.get("metadata") if isinstance(state, dict) else None
+                    if isinstance(metadata, dict) and metadata.get("status") == "running":
+                        if not isinstance(metadata.get("shellID"), str):
+                            raise V2Error("invalid background command")
+                        started.add(metadata["shellID"])
+            elif row["type"] == "synthetic":
+                metadata = row.get("metadata")
+                shell = metadata.get("shellID") if isinstance(metadata, dict) else None
+                if not isinstance(shell, str) or metadata.get("source") != "shell" or shell not in started - reported:
+                    raise V2Error("unexpected synthetic message")
+                reported.add(shell)
+        return started - reported
+
+    @staticmethod
+    def _turns_continue(rows):
+        """Whether each idle row but a final one is followed by a background result."""
+        return all(after["type"] == "synthetic" for row, after in zip(rows, rows[1:]) if row["type"] == "idle")
+
     def _terminal_snapshot(self, sid, binding):
         self._validate(self.get_session(sid), binding)
         if self._active(sid):
@@ -411,7 +458,8 @@ class OpenCodeV2:
                 raise V2Error("invalid message page")
             for row in batch:
                 if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
-                        or row.get("type") not in ("user", "assistant", "idle") or row["id"] in ids):
+                        or row.get("type") not in ("user", "assistant", "compaction", "synthetic", "idle")
+                        or row["id"] in ids):
                     raise V2Error("invalid message page")
                 time = row.get("time")
                 created = time.get("created") if isinstance(time, dict) else None
@@ -433,6 +481,9 @@ class OpenCodeV2:
                             or model.get("id") != binding["model"]["id"]
                             or model.get("variant", "default") != "default"):
                         raise V2Error("invalid assistant binding")
+                # The idle row still decides the outcome of a turn that compacted.
+                if row["type"] == "compaction" and not self._compaction_ok(row, binding, ("completed", "failed")):
+                    raise V2Error("invalid compaction")
                 if row["type"] == "idle" and row.get("outcome") not in ("succeeded", "failed", "interrupted"):
                     raise V2Error("invalid idle outcome")
                 ids.add(row["id"])
@@ -469,20 +520,27 @@ class OpenCodeV2:
         idles = [row for row in rows if row["type"] == "idle"]
         if (len(users) != 1 or users[0].get("id") != pid or not isinstance(users[0].get("text"), str)
                 or hashlib.sha256(users[0]["text"].encode()).hexdigest() != text_sha256
-                or len(idles) != 1 or not rows or rows[0] is not users[0] or rows[-1] is not idles[0]
-                or idles[0].get("outcome") not in ("succeeded", "failed", "interrupted")):
+                or not idles or rows[0] is not users[0]):
             return {"status": "unknown"}
+        # An interruption ends the run. A background command survives it, and its
+        # late result must not turn the run into a success.
+        end = next((row for row in idles if row["outcome"] == "interrupted"), idles[-1])
+        interval_rows = rows[:rows.index(end) + 1] if end["outcome"] == "interrupted" else rows
+        if interval_rows[-1] is not end or not self._turns_continue(interval_rows):
+            return {"status": "unknown"}
+        if self._open_background(rows) and end["outcome"] != "interrupted":
+            return {"status": "active"}
         second = self._terminal_snapshot(sid, binding)
         if second["status"] != "inactive":
             return {"status": second["status"]}
         if rows != second["rows"]:
             return {"status": "unknown"}
         try:
-            interval = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+            interval = json.dumps(interval_rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
             interval_digest = hashlib.sha256(interval.encode()).hexdigest()
         except (TypeError, ValueError, UnicodeError):
             raise V2Error("invalid terminal interval") from None
-        return {"status": "terminal-observed", "outcome": idles[0]["outcome"],
+        return {"status": "terminal-observed", "outcome": end["outcome"],
                 "session_id": sid, "prompt_id": pid, "text_sha256": text_sha256,
-                "terminal_id": idles[0]["id"], "interval_sha256": interval_digest,
+                "terminal_id": end["id"], "interval_sha256": interval_digest,
                 "correlation": "single-input-two-snapshot", "atomicity": "not-established"}

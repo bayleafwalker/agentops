@@ -1,7 +1,7 @@
 # OpenCode v2 host-adapter compatibility
 
-Status: implementation and qualification in progress; not a deployment or
-permission to launch. Owner work item: `agentops#2874` (served sprintctl).
+Status: active. Deployed on devbox on 2026-12-23; four live runs completed, not
+fully qualified (see the evidence). Owner work item: `agentops#2874` (served sprintctl).
 
 ## Observed failure
 
@@ -34,6 +34,46 @@ malicious tool call. Both retained scripts were rerun against the pinned binary.
 The identity check failed when the expected version was deliberately changed;
 the tool-exposure check failed when its deny rule was deliberately replaced by
 allow.
+
+## Update 2026-12-23: requalified on 2.5.1
+
+Devbox now runs OpenCode 2.5.1. All retained probes pass there. The only
+differences from 2.0.32 are message fields the client does not read; see the
+[2.5.1 record](../evidence/2026-12-23-opencode-2.5.1/README.md). The accepted
+version is `QUALIFIED_V2_VERSION` in `scripts/host_adapter.py`. Sections below
+that name 2.0.32 are the original observations.
+
+The lifecycle also passes against the real released owner service, including
+crash recovery, cancellation and a session that uses its two permitted commands
+and is refused everything else that was tried. That needs both the permission
+rules and `scripts/successor_shell.py` as the server's `SHELL`: the rules alone let
+a session run other code. The installed service must set it.
+
+`--harness-api opencode-v2` (or `AGENTOPS_HOST_ADAPTER_HARNESS_API`) selects v2 for
+every message the process reads; the default stays `opencode-v1`. A message read
+for one API is never advanced by the other, so settle open messages before a
+switch. On v2:
+
+- The end of a run is read first and needs no owner call, so a run that finished
+  during an outage is reported as it ended.
+- A run past `max_run_seconds` is interrupted, again while it is still seen
+  running, and fails with `run-timeout`. If its end does not show within 120
+  seconds of the adapter seeing it overdue on a server that answers, it fails
+  with `run-timeout-abort-unconfirmed` and frees its place. While the server does
+  not answer, or runs another version, the run stays open.
+- A command that the session moved to the background keeps the run open until its
+  result has arrived and the turn that follows has ended. An interruption ends
+  the run at once. If the server restarts meanwhile, the result never arrives and
+  the run holds its place until its time limit, or until an operator abandons it.
+- A run whose prompt was not sent and may no longer be sent closes as
+  `not-started`.
+- `resolve --abandon` also accepts a launched run, and requests an interruption,
+  and a launch that cannot be resolved, for example after an upgrade.
+- A queued prompt is never deleted, because that is still unqualified.
+
+The [installed service](../evidence/2026-12-23-opencode-2.5.1/README.md#installed-service-on-devbox)
+completed four live messages. Sender cancellation was not exercised there: the
+adapter looks every 15 seconds and the sessions had already finished.
 
 ## Required behavior
 

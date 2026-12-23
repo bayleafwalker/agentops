@@ -51,6 +51,8 @@
   Work uses dependencies and acceptance criteria, without calendar horizons.
   This is accepted planning scope with implementation/qualification pending;
   existing target-state and domain authority boundaries remain in force.
+- [Smaller-project reconciliation](2026-12-22-smaller-project-reconciliation.md)
+  resolves EE-19 and EE-22a..j to owner plans or successors (AO-K05).
 
 Cross-repo planning for the agent-ops substrate lives here because the substrate is not owned by `homelab-analytics`.
 

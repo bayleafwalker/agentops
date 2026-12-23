@@ -155,6 +155,71 @@ them into #2536.
    explicitly closed. Any later kctl absorption is a separate proposed
    target-state S4 decision, not part of Q1(b) or readiness S4.
 
+## Native Work access before Q1(b)
+
+**Observed on 2026-12-15.** The installed first-party `vuoro-cli` renewed its
+`/control` grant and completed a workspace read. The installed Sprintctl
+completed a separate Work read with its file-backed credential (agentops#2536,
+event 7329). A disposable replay of Cloud PoC.100 (`2e16b7eda`) with the
+published Kotona runtime (Vuoro Service 0.1.111, MCP Edge 0.1.10,
+Sprintctl 0.31.2) renewed a connector grant and called `list_ready_work` and
+`describe_work`. The two tools use `work.public.list-v1` and
+`work.public.item-v1`. The /api Work route refused that /mcp access token.
+The same replay verified repository scoping and refresh-family revocation
+(agentops#2536, event 7330).
+
+**Native operation coverage.** The following examples come from the released
+Sprintctl 0.31.4 command routes and owner operation contracts
+(`sprintctl/served_routes.py`, `sprintctl/vuoro_adapter.py`) and the AgentOps
+operator-request client (`scripts/operator_requests.py`).
+
+| Native usage | Owner operation and authority |
+|---|---|
+| Current actor, repository sprint and item views | `work.identity.current`, `work.read.sprints`, `work.read.items`, `work.read.item`, and the conditional `work.read.item-decisions` all require `work:read`. The full item read includes events, refs, dependencies and active reservations. |
+| Project sprint and item views | `work.project.sprints` and `work.project.items` use `work:project-read` and resolve the owner-side project binding. |
+| Request inbox and resumption | `get`, `list`, `events` and `continuation` in the `work.request.*-v1` family use `work:read`. Continuation additionally requires owner schema 29. |
+| Routine writes through the native CLI | `work.item.create-v1` uses `work:task.create`, `work.reservation.reserve` uses `work:write`, and `work.item.note` uses `work:evidence`. `work.sprint.create` uses `work:sprint`. Item status and sprint status use `work.lifecycle.arbitrate` with `work:lifecycle`. |
+| Request progress and owner resolution | Request publish and progress use `work:evidence`. The revision-bound continuation receipt uses `work:write` and schema 30. Attestation and decline use `work:approve` and remain with their current owner. |
+
+Cloud PoC.100's D-047 device bootstrap issues a workspace PAT, including
+explicit sprint and lifecycle authorities. New bootstrap and manually issued
+PATs have separate issuance rules. The D-048 runner has its own principal and
+expires on the original schedule even after rotation. Its allowlist includes
+public item reads, coordination leases and selected evidence operations. The
+native reads and writes in the table require different operation names, even
+where an authority string overlaps. PoC.100's optional MCP request delivery
+route reads through a purpose-built owner connection. It exposes a delivery
+operation and leaves native request inbox calls on the Work catalog. Both
+native clients construct `AsyncVuoroClient` with credential resolvers.
+Sprintctl's normal resolver reads a profile credential file, and the request
+client supplies its own file resolver. An interactive qualification needs those
+entrypoints to obtain refreshed Work access through a supported resolver.
+
+**Proposed owner decision.** Cloud, Vuoro client and Sprintctl owners should
+evaluate a separate Work audience for the first interactive workstation
+qualification. Start with one owner-selected workspace and repository and the
+direct `work:read` operations needed by Sprintctl and request continuation.
+Use browser consent for the exact resource, scope and repository selection,
+short access tokens and rotating refresh on the interactive host. Bind the
+grant to the authenticated principal and recheck current membership,
+repository binding and effective authority at refresh and access. Keep the
+existing exact audiences for `/control` and `/mcp`. The Work gateway would
+continue to pass its own authenticated principal and repository context to the
+Work owner. Confirm that attribution, reservation holder identity and revision
+checks survive a fresh CLI process.
+
+In the owner-approved test workspace, use fresh invocations of the ordinary
+Sprintctl and request CLIs for handshake, catalog, sprint and item reads and
+request continuation before and after access-token expiry. Verify correct
+owner attribution and denial for the wrong audience or repository, withdrawn
+membership, revoked grant and ungranted operations. Record the first read
+qualification separately from the named Q1(b) switch. Before switching, qualify
+the agreed write set on a copy, including idempotent retry and scoped
+readback, and confirm the reviewed `production_endpoint_denied` behavior.
+Any changes to D-047 sprint or lifecycle issuance require the Cloud owner;
+unattended runner access and protected effects retain their existing owners.
+Keep Shared as the sole Work writer until the approved switch in step 6.
+
 ## Open questions
 
 1. **kctl owner (sprintctl/kctl maintainer):** A read-only session investigation

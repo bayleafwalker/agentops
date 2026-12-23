@@ -87,6 +87,22 @@
         "source": { "$ref": "#/$defs/text" }
       }
     },
+    "artifact_sets": {
+      "description": "Every _artifacts set the outcome created and what closeout did with it (agentops artifacts report lists them).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "disposition"],
+        "properties": {
+          "path": { "$ref": "#/$defs/short" },
+          "disposition": { "enum": ["retired", "promoted", "redated"] },
+          "note": { "$ref": "#/$defs/text" }
+        },
+        "if": { "properties": { "disposition": { "const": "redated" } } },
+        "then": { "required": ["note"] }
+      }
+    },
     "practice_observation": {
       "description": "What this outcome says about the practice: a pattern kept, adjusted or retired, with the reason.",
       "$ref": "#/$defs/text"

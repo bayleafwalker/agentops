@@ -28,3 +28,11 @@ tracked.
 None of these is a new decision. Each row either points at an existing tracked
 item or names the one verification that would settle it. Nothing here retires
 a tool.
+
+## EE-07 corpus disposition (2026-12-06)
+
+Decision for agentops#2875: **retain `knowledge-base` as a separate, held/dormant Git corpus, not a second writable Vuoro knowledge authority and not a retired repository.** Its tracked tree at revision `01c49dc` contains 17 concept notes, 3 domain files, 24 source files and 25 rebuildable generated files; the last commit is dated 2026-07-22. The repository's guidance distinguishes source-derived material, synthesized notes and generated discovery data, and requires the external education corpus to stay read-only. There is no evidenced active user workflow requiring a migration of that prose today.
+
+The knowledge-base corpus maintainer (operator) owns the Git corpus, including provenance, disposition and any later publication or migration decision. Vuoro Workspace and the `vuoro-knowledge` owner remain responsible for the distinct EE-07 durable workspace content and approved knowledge workflow. A workspace proposal may cite a specific Git revision and path, but this disposition does not authorize copying private source text, dual-writing the corpus, or treating generated discovery data as an independent authoritative record.
+
+Hold path: preserve the Git history and existing source boundaries; no import, generated rebuild, archive or retirement is required by this decision. If a concrete user workflow later requires migration, the corpus maintainer and Vuoro knowledge owner must agree on scope, original-byte provenance, access, publication, deletion/restore and export checks before moving authority. This does not resolve the separate Kctl historical evidence migration, or claim EE-07 implementation or hosted knowledge qualification complete.

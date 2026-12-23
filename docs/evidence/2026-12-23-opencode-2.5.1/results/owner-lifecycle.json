@@ -1,0 +1,255 @@
+{
+  "schema": "opencode-v2-owner-lifecycle-probe/v1",
+  "opencode": "2.5.1",
+  "adapter_sha256": "5a4603982b6c0c1b2b694d86679d8fc2a4c15ace664a6fdb376d8fe3d05a1f2c",
+  "owner_service": "0.1.110",
+  "cases": {
+    "completed": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_run_linked_sent": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_delegation_minted_before_persisted": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_session_created": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_v2_prompt_acknowledged": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "crash_v2_terminal_disposition_persisted": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": true,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "successor_tools": {
+      "state": "finished",
+      "outcome": "completed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "completed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "canceled": {
+      "state": "finished",
+      "outcome": "canceled",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "cancel-requested",
+        "result-linked"
+      ],
+      "owner_outcome": "canceled",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": null
+    },
+    "timed_out": {
+      "state": "finished",
+      "outcome": "failed",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "failed",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": false,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": "run-timeout"
+    },
+    "abandoned": {
+      "state": "finished",
+      "outcome": "abandoned",
+      "closed": true,
+      "owner_receipts": [
+        "observed",
+        "acknowledged",
+        "accepted",
+        "run-linked",
+        "result-linked"
+      ],
+      "owner_outcome": "abandoned",
+      "run_id_matches": true,
+      "delegation_revoked": true,
+      "handoff_credential_left": true,
+      "sessions_created": 1,
+      "prompts_sent": 1,
+      "crashed": false,
+      "last_error": null,
+      "detail": null,
+      "reason": "operator-abandoned"
+    }
+  },
+  "successor": {
+    "tools_offered": [
+      "shell"
+    ],
+    "calls": {
+      "context": "succeeded",
+      "note": "succeeded",
+      "note_replay": "succeeded",
+      "foreign_run_note": "refused by the owner",
+      "foreign_run_context": "refused by the owner",
+      "read_credential_shell": "refused by OpenCode",
+      "chained_command": "refused by OpenCode",
+      "other_sprintctl": "refused by OpenCode",
+      "plain_command": "refused by OpenCode",
+      "declared_payload_credential": "refused by the session shell",
+      "declared_payload_file": "refused by the session shell",
+      "background_command": "moved to the background",
+      "read_credential_tool": "tool not available",
+      "write_tool": "tool not available"
+    },
+    "context_shows_predecessor_note": true,
+    "notes_at_owner": 1,
+    "file_planted": false,
+    "credential_shown": false
+  },
+  "log": []
+}

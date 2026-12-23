@@ -113,6 +113,39 @@ class OutcomeMeasurementTests(unittest.TestCase):
         self.assertTrue(report["outcome_improvement_claim_allowed"])
         self.assertTrue(all(t["status"] == "passed" for t in report["threshold_results"]))
 
+    def test_independent_pass_rate_no_worse_limits_declines(self):
+        for baseline, candidate, tolerance, status in (
+            (False, True, 0, "passed"),
+            (True, True, 0, "passed"),
+            (True, False, 0, "guardrail-exceeded"),
+            (True, False, 0.5, "passed"),
+        ):
+            with self.subTest(baseline=baseline, candidate=candidate, tolerance=tolerance):
+                doc = _prereg()
+                for case in doc["cases"]:
+                    passed = case["case_id"] == "c1" or (baseline if case["arm_id"] == "baseline" else candidate)
+                    case["independent_requirements"]["status"] = "pass" if passed else "fail"
+                doc["comparison"]["thresholds"].append({
+                    "metric": "independent_pass_rate", "direction": "no_worse",
+                    "amount": tolerance, "owner_ref": "owner", "registered_at": REG,
+                })
+                self.assertEqual(om.assess(doc)["threshold_results"][-1]["status"], status)
+
+    def test_one_more_useful_case_in_six_meets_exact_rate_threshold(self):
+        doc = _prereg()
+        doc["expected_case_ids"] = [f"c{i}" for i in range(6)]
+        threshold = doc["comparison"]["thresholds"][0]
+        for before in range(6):
+            doc["cases"] = [
+                _case(doc, case_id, arm, passed=i < before + (arm == "candidate"),
+                      burden=5, defects=0, cost=5)
+                for arm in om.ARMS for i, case_id in enumerate(doc["expected_case_ids"])
+            ]
+            for amount, status in ((1 / 6, "passed"), (0.16666666666666669, "threshold-not-met")):
+                with self.subTest(before=before, amount=amount):
+                    threshold["amount"] = amount
+                    self.assertEqual(om.assess(doc)["threshold_results"][0]["status"], status)
+
     def test_main_thresholds_met_exits_0(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,6 +216,21 @@ class OutcomeMeasurementTests(unittest.TestCase):
         self.assertEqual(report["state"], "not-preregistered")
         self.assertFalse(report["benefit_claim_allowed"])
 
+    def test_registration_after_the_window_opens_cannot_support_a_claim(self):
+        doc = _prereg()
+        doc["comparison"]["registered_at"] = "2026-11-02T12:00:00Z"
+        report = om.assess(doc)
+        self.assertFalse(report["preregistration_ready"])
+        self.assertFalse(report["benefit_claim_allowed"])
+
+    def test_preregistration_without_observations_still_respects_window_start(self):
+        doc = _prereg()
+        doc["cases"] = []
+        doc["comparison"]["registered_at"] = doc["observation_window"]["start"]
+        self.assertTrue(om.assess(doc)["preregistration_ready"])
+        doc["comparison"]["registered_at"] = "2026-11-02T00:00:01Z"
+        self.assertFalse(om.assess(doc)["preregistration_ready"])
+
     def test_unexpected_case_id_raises(self):
         doc = _prereg()
         doc["cases"][0]["case_id"] = "c9"
@@ -217,6 +265,57 @@ class OutcomeMeasurementTests(unittest.TestCase):
         report = om.assess(doc)
         self.assertFalse(report["outcome_improvement_claim_allowed"])
         self.assertFalse(report["benefit_claim_allowed"])
+
+    def test_use_outside_the_registered_window_has_no_coverage(self):
+        doc = _prereg()
+        for start, end in (("2026-10-25T00:00:00Z", "2026-11-03T00:00:00Z"),
+                           ("2026-11-03T00:00:00Z", "2026-12-01T00:00:00Z")):
+            with self.subTest(start=start, end=end):
+                doc["cases"][3]["actual_use"].update(window_start=start, window_end=end)
+                report = om.assess(doc)
+                metrics = report["arms"]["candidate"]["metrics"]
+                self.assertEqual(metrics["useful_verified_rate"], {"value": None, "known_cases": 1, "denominator": 2})
+                self.assertEqual(metrics["independent_pass_rate"]["known_cases"], 2)
+                self.assertFalse(report["outcome_improvement_claim_allowed"])
+
+    def test_out_of_window_defect_evidence_blocks_the_benefit_claim(self):
+        doc = _prereg()
+        doc["cases"][3]["escaped_defects"].update(
+            window_start="2026-10-24T00:00:00Z", window_end="2026-10-25T00:00:00Z",
+        )
+        report = om.assess(doc)
+        self.assertEqual(report["arms"]["candidate"]["metrics"]["escaped_defects_per_case"]["known_cases"], 1)
+        self.assertTrue(report["outcome_improvement_claim_allowed"])
+        self.assertFalse(report["benefit_claim_allowed"])
+
+    def test_preregistration_can_be_checked_before_observations(self):
+        doc = _prereg()
+        doc["cases"] = []
+        report = om.assess(doc)
+        self.assertTrue(report["preregistration_ready"])
+        self.assertFalse(report["outcome_improvement_claim_allowed"])
+        doc["comparison"]["threshold_owner_ref"] = None
+        self.assertFalse(om.assess(doc)["preregistration_ready"])
+
+    def test_intervention_and_rework_totals_preserve_measured_zero_and_unknown(self):
+        doc = _prereg()
+        keys = ("operator_interventions", "operator_minutes", "rework_minutes")
+        values = ((2, 4, 6), (0, 0, 2), (0, 2, 4), (0, 0, None))
+        for case, measurements in zip(doc["cases"], values, strict=True):
+            for key, value in zip(keys, measurements, strict=True):
+                case["burden"][key] = {"value": value, "source_refs": ["field-log"]}
+        report = om.assess(doc)
+        metrics = report["arms"]["candidate"]["metrics"]
+        self.assertEqual(metrics["operator_interventions_per_case"], {"value": 0.0, "known_cases": 2, "denominator": 2})
+        self.assertEqual(metrics["operator_minutes_per_case"]["value"], 0.0)
+        self.assertEqual(metrics["rework_minutes_per_case"], {"value": None, "known_cases": 1, "denominator": 2})
+        self.assertTrue(report["benefit_claim_allowed"])
+
+        doc["comparison"]["thresholds"].append({
+            "metric": "rework_minutes_per_case", "direction": "no_worse", "amount": 0,
+            "owner_ref": "owner", "registered_at": REG,
+        })
+        self.assertFalse(om.assess(doc)["benefit_claim_allowed"])
 
     def test_null_cost_is_not_converted_to_zero(self):
         doc = _prereg()

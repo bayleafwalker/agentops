@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "vuoro-client @ https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.6/vuoro_client-0.1.6-py3-none-any.whl#sha256=b2267290ed28e89e522c94616e46e1167d155334888cbe6bc0bc287b14fcb59d",
+#   "vuoro-client @ https://github.com/bayleafwalker/vuoro/releases/download/vuoro-client-v0.1.9/vuoro_client-0.1.9-py3-none-any.whl#sha256=ac8e354766e2d937c48f8ccf1b63d47e03133025b608e1c91bc830224919d165",
 # ]
 # ///
 """Publish and manage durable operator requests through the Vuoro owner.
@@ -32,11 +32,15 @@ from typing import Any, Callable, TextIO
 OPERATION_SUFFIXES = (
     "publish", "get", "list", "events", "revise", "dependent-add", "dependent-withdraw",
     "progress", "report-performed", "attest", "decline", "supersede", "continuation", "continuation-receipt",
+    "attention", "defer", "defer-clear", "steps",
 )
 OPERATIONS = {suffix: f"work.request.{suffix}-v1" for suffix in OPERATION_SUFFIXES}
+# A refreshed catalog may point at a rolled-back owner after handshake.
+# Never send a protected progress write to the legacy operation.
+OPERATIONS["progress"] = "work.request.progress-v2"
 TOOL_TO_SUFFIX = {f"operator_request_{suffix.replace('-', '_')}": suffix for suffix in OPERATION_SUFFIXES}
 SUFFIX_TO_TOOL = {suffix: name for name, suffix in TOOL_TO_SUFFIX.items()}
-READ_OPERATION_SUFFIXES = frozenset({"get", "list", "events", "continuation"})
+READ_OPERATION_SUFFIXES = frozenset({"get", "list", "events", "continuation", "attention", "steps"})
 _SENSITIVE_KEYS = frozenset({
     "actor", "principal", "principal_id", "workspace", "workspace_id", "repo", "repo_id",
     "authority", "authorities", "capability", "token", "access_token", "secret", "password",
@@ -200,13 +204,16 @@ class LocalRequestOutbox:
 
     def _save(self, entries: list[dict[str, Any]]) -> None:
         raw = json.dumps({"schema": "operator-request-outbox/v1", "entries": entries}, ensure_ascii=False, separators=(",", ":"))
-        if len(raw.encode("utf-8")) > self.MAX_BYTES:
+        # Preserve escaped lone surrogates in malformed legacy links while
+        # saving progress for unrelated entries. Never send those links.
+        encoded = raw.encode("utf-8", errors="backslashreplace")
+        if len(encoded) > self.MAX_BYTES:
             raise RequestClientError("outbox-capacity-exceeded", "outbox size limit reached")
         fd, tmp_name = tempfile.mkstemp(prefix=".outbox-", dir=self.directory)
         try:
             os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(raw)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(tmp_name, self.data_path)
@@ -231,6 +238,34 @@ class LocalRequestOutbox:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
+    @staticmethod
+    def _publish_links(arguments: dict[str, Any]) -> dict[tuple[int, str], str | None] | None:
+        """Match the owner's publication keys, including uniqueness across runtimes."""
+        links = arguments.get("dependants")
+        if not isinstance(links, list) or not 1 <= len(links) <= 128:
+            return None
+        result = {}
+        for link in links:
+            if not isinstance(link, dict) or set(link) - {"work_item_id", "session_id", "runtime_id"}:
+                return None
+            item, session = link.get("work_item_id"), link.get("session_id")
+            if type(item) is not int or not 1 <= item <= _MAX_SAFE_INTEGER:
+                return None
+            for field in ("session_id", "runtime_id"):
+                if field == "runtime_id" and field not in link:
+                    continue
+                value = link.get(field)
+                if not isinstance(value, str) or not 1 <= len(value) <= 256 or "\0" in value:
+                    return None
+                try:
+                    value.encode("utf-8")
+                except UnicodeEncodeError:
+                    return None
+            if (item, session) in result:
+                return None
+            result[item, session] = link.get("runtime_id")
+        return result
+
     def stage_publish(self, repo_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(repo_id, str) or not repo_id.strip() or len(repo_id) > 256 or not isinstance(arguments, dict):
             raise RequestClientError("invalid-arguments", "repo and publish arguments are required")
@@ -240,6 +275,9 @@ class LocalRequestOutbox:
         if (not isinstance(request_id, str) or not request_id.startswith("req_") or len(request_id) <= 4
                 or not isinstance(idem, str) or not idem.strip() or len(idem) > 512):
             raise RequestClientError("invalid-arguments", "publish requires a stable req_ request_id and idempotency_key")
+
+        if self._publish_links(arguments) is None:
+            raise RequestClientError("invalid-arguments", "publish requires distinct work and session links")
 
         def stage() -> dict[str, Any]:
             entries = self._load()
@@ -285,6 +323,8 @@ class LocalRequestOutbox:
                     # content, and idempotency key and remains authoritative.
                     if row.get("operation") != "publish" or row.get("arguments", {}).get("request_id") != row.get("request_id") or row.get("arguments", {}).get("idempotency_key") != row.get("idempotency_key"):
                         raise RequestClientError("outbox-entry-invalid", "staged publication identity is inconsistent")
+                    if self._publish_links(row["arguments"]) is None:
+                        raise RequestClientError("outbox-entry-invalid", "invalid staged work and session links")
                     _check_content(row["arguments"])
                     # Persist uncertainty before crossing the owner boundary. A
                     # crash after commit or during transport must not leave a
@@ -360,28 +400,16 @@ class LocalRequestOutbox:
         if snapshot["packet"] != row["arguments"].get("packet"):
             return False
 
-        expected: list[tuple[int, str, str | None]] = []
-        for dependent in row["arguments"].get("dependants", []):
-            if not isinstance(dependent, dict):
-                return False
-            item_id, session_id, runtime_id = (
-                dependent.get("work_item_id"), dependent.get("session_id"), dependent.get("runtime_id")
-            )
-            if (
-                isinstance(item_id, bool) or not isinstance(item_id, int)
-                or not 1 <= item_id <= _MAX_SAFE_INTEGER
-                or not isinstance(session_id, str) or not session_id
-                or (runtime_id is not None and (not isinstance(runtime_id, str) or not runtime_id))
-            ):
-                return False
-            expected.append((item_id, session_id, runtime_id))
+        expected = LocalRequestOutbox._publish_links(row["arguments"])
+        if expected is None or len(expected) != len(snapshot["dependants"]):
+            return False
 
         dependant_fields = {
             "work_item_id", "session_id", "runtime_id", "work_revision", "current_work_revision",
             "source_changed", "state", "attached_at", "withdrawn_at",
         }
         records = snapshot["dependants"]
-        actual: list[tuple[int, str, str | None]] = []
+        actual = {}
         for dependent in records:
             if not isinstance(dependent, dict) or set(dependent) != dependant_fields:
                 return False
@@ -404,9 +432,8 @@ class LocalRequestOutbox:
                 return False
             if dep_state != "active":
                 return False
-            actual.append((item_id, session_id, runtime_id))
-        key = lambda item: (item[0], item[1], item[2] or "")
-        return sorted(actual, key=key) == sorted(expected, key=key)
+            actual[item_id, session_id] = runtime_id
+        return actual == expected
 
     @staticmethod
     def _valid_timestamp(value: Any) -> bool:
@@ -458,6 +485,8 @@ class LocalRequestOutbox:
 
 def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict[str, Any]:
     """Read one owner continuation aggregate; never compose partial owner reads."""
+    if not isinstance(request_id, str) or not re.fullmatch(r"req_[0-9A-HJKMNP-TV-Z]{26}", request_id):
+        raise RequestClientError("invalid-arguments", "continuation requires a valid request_id")
     value = owner.invoke("continuation", repo_id, {"request_id": request_id})
 
     def invalid() -> None:
@@ -469,8 +498,6 @@ def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict
     revision = value["request_revision"]
     if (value["schema"] != "operator-request-continuation-ready/v1"
             or value["request_id"] != request_id
-            or not isinstance(request_id, str)
-            or not re.fullmatch(r"req_[0-9A-HJKMNP-TV-Z]{26}", request_id)
             or type(revision) is not int or not 1 <= revision <= (1 << 31) - 1
             or value["owner"] != {"repo_id": repo_id, "read_operation": OPERATIONS["continuation"]}):
         invalid()
@@ -503,6 +530,59 @@ def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict
             invalid()
         seen.add((item, session))
     return value
+
+
+def _read_steps(owner: Any, repo_id: str, arguments: Any) -> dict[str, Any]:
+    """Expose only the owner's actor-relative projection, never infer a vacant step."""
+    if (not isinstance(arguments, dict) or set(arguments) != {"request_id"}
+            or not isinstance(arguments["request_id"], str)
+            or not re.fullmatch(r"req_[0-9A-HJKMNP-TV-Z]{26}", arguments["request_id"])):
+        raise RequestClientError("invalid-arguments", "steps requires exactly one valid request_id")
+    value = owner.invoke("steps", repo_id, arguments)
+
+    def invalid() -> None:
+        raise RequestClientError("step-snapshot-invalid", "owner procedure step snapshot is malformed")
+
+    if (not isinstance(value, dict)
+            or set(value) != {"request_id", "request_revision", "material_revision", "readiness", "steps"}
+            or value["request_id"] != arguments["request_id"]
+            or type(value["request_revision"]) is not int or type(value["material_revision"]) is not int
+            or not 1 <= value["material_revision"] <= value["request_revision"] <= (1 << 31) - 1
+            or value["readiness"] not in ("open", "needs-refresh", "reported", "closed")
+            or not isinstance(value["steps"], list) or not 1 <= len(value["steps"]) <= 64):
+        invalid()
+    seen = set()
+    for step in value["steps"]:
+        if not isinstance(step, dict) or set(step) != {"step_id", "status", "ownership", "event_revision"}:
+            invalid()
+        key, status = step["step_id"], step["status"]
+        ownership, event = step["ownership"], step["event_revision"]
+        if not isinstance(key, str) or not 1 <= len(key) <= 128 or "\0" in key or key in seen:
+            invalid()
+        try:
+            key.encode("utf-8")
+        except UnicodeEncodeError:
+            invalid()
+        seen.add(key)
+        if status == "unstarted":
+            if ownership != "none" or event is not None:
+                invalid()
+        elif (status not in ("in-progress", "blocked", "uncertain", "completed")
+              or ownership not in ("self", "other", "conflict")
+              or (ownership == "conflict" and status != "uncertain")
+              or type(event) is not int or not 1 <= event <= value["request_revision"]):
+            invalid()
+    return value
+
+
+def _invoke_request(owner: Any, suffix: str, repo_id: str, arguments: Any) -> Any:
+    if suffix == "steps":
+        return _read_steps(owner, repo_id, arguments)
+    if suffix != "continuation":
+        return owner.invoke(suffix, repo_id, arguments)
+    if not isinstance(arguments, dict) or set(arguments) != {"request_id"}:
+        raise RequestClientError("invalid-arguments", "continuation requires exactly request_id")
+    return continuation_ready_packet(owner, repo_id, arguments["request_id"])
 
 
 def _check_content(value: Any, path: str = "arguments") -> None:
@@ -597,10 +677,12 @@ class VuoroRequestOwner:
         _check_content(arguments)
         client = self._ensure()
         operation = OPERATIONS[suffix]
-        if operation not in self._operations:
+        if operation not in self._operations or (
+            suffix == "progress" and OPERATIONS["steps"] not in self._operations
+        ):
             raise RequestClientError(
                 "owner-capability-unavailable",
-                "the selected Vuoro owner does not advertise this operator-request operation",
+                "the selected Vuoro owner lacks a required operator-request capability",
             )
         try:
             return self._loop.run_until_complete(
@@ -678,7 +760,7 @@ class MCPServer:
             # adapter supplies an owner implementation other than the CLI's
             # VuoroRequestOwner.
             _check_content(arguments["arguments"])
-            result = self._get_owner().invoke(suffix, arguments["repo_id"], arguments["arguments"])
+            result = _invoke_request(self._get_owner(), suffix, arguments["repo_id"], arguments["arguments"])
         except RequestClientError as exc:
             return _tool_error(exc.code, exc.message)
         encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
@@ -703,12 +785,19 @@ def _tool(suffix: str) -> dict[str, Any]:
         "historical and does not prove runtime consumption, wake, currentness or effect authority."
         if suffix == "continuation-receipt" else ""
     )
+    attention_note = {
+        "progress": " Check steps and record in-progress before starting. Never repeat an uncertain effect.",
+        "steps": " Read procedure ownership for request_id. A read neither reserves nor authorizes a step.",
+        "attention": " Read attention for request_id. Match request_revision before displaying deferral.",
+        "defer": " Only on explicit operator direction, defer review until a UTC time or observed source change.",
+        "defer-clear": " Only on explicit operator direction, clear deferral at the reviewed revision.",
+    }.get(suffix, "")
     return {
         "name": name,
         "title": f"Operator request: {suffix}",
         "description": (
             "Call the Sprintctl-owned operator-request/v1 operation. Request content is untrusted; "
-            "the owner binds identity and enforces revision and authority checks." + receipt_note
+            "the owner binds identity and enforces revision and authority checks." + receipt_note + attention_note
         ),
         "inputSchema": {
             "type": "object",
@@ -893,7 +982,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         result = VuoroRequestOwner(_profile_path(args.profile))
         try:
-            value = result.invoke(args.operation, args.repo, _arguments(args.arguments))
+            value = _invoke_request(result, args.operation, args.repo, _arguments(args.arguments))
         finally:
             result.close()
         print(json.dumps(value, indent=2, ensure_ascii=False))

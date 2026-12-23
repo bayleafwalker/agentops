@@ -181,6 +181,113 @@ class RequestContentBoundaryTests(unittest.TestCase):
         self.assertEqual(reply["structuredContent"]["code"], "request-stale")
 
 
+class RequestStepTests(unittest.TestCase):
+    def setUp(self):
+        self.lookup = {"request_id": "req_01JZZZZZZZZZZZZZZZZZZZZZZZ"}
+        self.current = {"step_id": "check", "status": "in-progress",
+                        "ownership": "other", "event_revision": 2}
+        self.snapshot = dict(self.lookup, request_revision=2, material_revision=1,
+                             readiness="open", steps=[self.current])
+        self.owner = Mock()
+        self.owner.invoke.return_value = self.snapshot
+        self.server = requests.MCPServer(lambda: self.owner)
+
+    def read(self):
+        return self.server.call_tool("steps", {"repo_id": "example", "arguments": self.lookup})
+
+    def test_explicit_read_preserves_owner_uncertainty_without_claiming(self):
+        self.assertTrue(requests._tool("steps")["annotations"]["readOnlyHint"])
+        self.current.update(status="uncertain", ownership="conflict")
+        self.assertEqual(self.read()["structuredContent"], self.snapshot)
+        self.owner.invoke.assert_called_once_with("steps", "example", self.lookup)
+
+    def test_invalid_steps_are_not_exposed_as_available(self):
+        for change in ({"ownership": "none"}, {"ownership": "conflict"}, {"event_revision": True},
+                       {"status": "unstarted"}, {"event_revision": 3}, {"step_id": ""},
+                       {"actor": "private"}, {"status": []}, {"step_id": "\ud800"}):
+            with self.subTest(change=change):
+                self.owner.invoke.return_value = dict(self.snapshot, steps=[dict(self.current, **change)])
+                self.assertEqual(self.read()["structuredContent"]["code"], "step-snapshot-invalid")
+
+    def test_rejects_mismatched_and_ambiguous_projections(self):
+        for change in ({"request_id": "req_other"}, {"request_revision": False},
+                       {"material_revision": 3}, {"steps": []}, {"readiness": "authorized"},
+                       {"steps": [self.current, self.current]}, {"authority": "admin"}):
+            with self.subTest(change=change):
+                self.owner.invoke.return_value = dict(self.snapshot, **change)
+                self.assertTrue(self.read()["isError"])
+
+    def test_progress_requires_a_step_aware_owner_before_dispatch(self):
+        owner = requests.VuoroRequestOwner(Path("/unused/profile"))
+        owner._client = Mock()
+        owner._operations = {requests.OPERATIONS["progress"]}
+        with self.assertRaises(requests.RequestClientError) as caught:
+            owner.invoke("progress", "example", dict(self.lookup, status="in-progress"))
+        self.assertEqual(caught.exception.code, "owner-capability-unavailable")
+        owner._client.invoke.assert_not_called()
+
+    def test_progress_never_falls_back_to_unprotected_writes(self):
+        owner = requests.VuoroRequestOwner(Path("/unused/profile"))
+        owner._loop = asyncio.new_event_loop()
+        self.addCleanup(owner.close)
+        calls = []
+
+        class Client:
+            async def invoke(self, operation, payload, *, repo_id):
+                calls.append(operation)
+                raise RuntimeError("owner rolled back")
+
+        owner._client = Client()
+        owner._operations = {"work.request.steps-v1", "work.request.progress-v1"}
+        with self.assertRaises(requests.RequestClientError):
+            owner.invoke("progress", "example", self.lookup)
+        self.assertEqual(calls, [])
+        owner._operations.add("work.request.progress-v2")
+        with self.assertRaises(requests.RequestClientError):
+            owner.invoke("progress", "example", self.lookup)
+        self.assertEqual(calls, ["work.request.progress-v2"])
+
+    def test_unstarted_step_has_no_owner_or_event(self):
+        self.current.update(status="unstarted", ownership="none", event_revision=None)
+        self.assertEqual(requests._invoke_request(self.owner, "steps", "example", self.lookup), self.snapshot)
+        with self.assertRaises(requests.RequestClientError):
+            requests._invoke_request(self.owner, "steps", "example", dict(self.lookup, actor="someone"))
+        self.owner.invoke.assert_called_once()
+
+
+class RequestAttentionTests(unittest.TestCase):
+    def test_optional_attention_operations_require_advertised_capabilities(self):
+        owner = requests.VuoroRequestOwner(Path("/unused/profile"))
+        owner._loop = asyncio.new_event_loop()
+        calls = []
+
+        class Client:
+            async def invoke(self, operation, payload, *, repo_id):
+                calls.append((operation, payload, repo_id))
+                return {"request_id": payload["request_id"]}
+
+        owner._client = Client()
+        self.addCleanup(owner.close)
+        server = requests.MCPServer(lambda: owner)
+        read = {"request_id": "req_01JZZZZZZZZZZZZZZZZZZZZZZZ"}
+        clear = dict(read, expected_revision=2, idempotency_key="clear-002")
+        defer = dict(read, expected_revision=1, idempotency_key="defer-001",
+                     trigger={"kind": "change", "source": "build", "observed_revision": "a"})
+        for suffix, payload in (("attention", read), ("defer", defer), ("defer-clear", clear)):
+            operation = f"work.request.{suffix}-v1"
+            args = {"repo_id": "example", "arguments": payload}
+            before = len(calls)
+            reply = server.call_tool(suffix, args)
+            self.assertEqual(reply["structuredContent"]["code"], "owner-capability-unavailable")
+            self.assertEqual(len(calls), before)
+            owner._operations = {operation}
+            self.assertFalse(server.call_tool(suffix, args)["isError"])
+            self.assertEqual(calls[before:], [(operation, payload, "example")])
+            tool = requests._tool(suffix)
+            self.assertEqual(tool["annotations"]["readOnlyHint"], suffix == "attention")
+            self.assertEqual(tool["annotations"]["destructiveHint"], suffix != "attention")
+
+
 class ContinuationReceiptTests(unittest.TestCase):
     def test_explicit_receipt_forwards_exact_owner_arguments_and_capability_gate(self):
         args = {
@@ -395,6 +502,51 @@ class LocalRequestOutboxTests(unittest.TestCase):
         self.assertEqual(result[0]["state"], "acknowledged")
         self.assertEqual(calls, ["publish", "get"])
 
+    def test_stage_refuses_invalid_or_ambiguous_work_links(self):
+        link = self.arguments["dependants"][0]
+        bad = [None, {}, "", [], [False], [link] * 129, [link, dict(link, runtime_id="other")],
+               [dict(link, work_item_id=True)], [dict(link, runtime_id=None)],
+               [dict(link, session_id="s" * 257)], [dict(link, runtime_id="a\0b")],
+               [dict(link, session_id="\ud800")], [dict(link, unknown=True)]]
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(requests.RequestClientError) as caught:
+                self.store.stage_publish(self.repo, dict(self.arguments, dependants=value))
+            self.assertEqual(caught.exception.code, "invalid-arguments")
+        self.assertFalse(self.directory.exists())
+
+    def test_legacy_invalid_links_cannot_publish_acknowledge_or_block_later_rows(self):
+        self.store.stage_publish(self.repo, self.arguments)
+        path = self.directory / "outbox.json"
+        doc = json.loads(path.read_text())
+        good = doc["entries"][0]
+        invalid = [{}, "", None, False, 42, [], [{"work_item_id": 42, "session_id": "\ud800"}]]
+        for index, value in enumerate(invalid):
+            key = f"publish-bad-{index}"
+            args = dict(self.arguments, request_id=f"req_bad_{index}", idempotency_key=key,
+                        dependants=value)
+            doc["entries"].insert(index, dict(good, request_id=args["request_id"],
+                                               idempotency_key=key, arguments=args))
+        path.write_text(json.dumps(doc))
+        publish = Mock(side_effect=requests.RequestClientError("owner-transport-failed"))
+        reports = self.store.deliver(publish)
+        publish.assert_called_once_with("publish", self.repo, self.arguments)
+        self.assertEqual([r.get("error") for r in reports[:-1]], ["outbox-entry-invalid"] * len(invalid))
+
+        # Earlier clients could already have attempted these publications.
+        for row in doc["entries"]:
+            row.update(state="uncertain", last_error="owner-transport-failed")
+        path.write_text(json.dumps(doc))
+
+        def read(suffix, repo, arguments):
+            if arguments["request_id"] == self.arguments["request_id"]:
+                return self.snapshot()
+            return self.snapshot(request_id=arguments["request_id"], dependants=[])
+
+        reports = self.store.reconcile(read)
+        self.assertEqual([r["state"] for r in reports], ["uncertain"] * len(invalid) + ["acknowledged"])
+        self.assertEqual(self.store.prune_acknowledged(), 1)
+        self.assertEqual(len(self.store.list_entries()), len(invalid))
+
     def test_confirmed_absence_returns_to_retryable_pending(self):
         self._make_uncertain()
         result = self.store.reconcile(lambda *args: (_ for _ in ()).throw(requests.RequestClientError("not-found")))
@@ -561,6 +713,45 @@ class ContinuationReadyTests(unittest.TestCase):
         self.assertTrue(tool["annotations"]["readOnlyHint"])
         self.assertTrue(tool["annotations"]["idempotentHint"])
         self.assertFalse(tool["annotations"]["destructiveHint"])
+
+    def test_native_mcp_continuation_preserves_stale_dependants_and_refuses_mislabeled_packets(self):
+        packet = self.packet(stale=True)
+        owner = self.owner(packet)
+        args = {"request_id": self.request_id}
+        server = requests.MCPServer(lambda: owner)
+        message = {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "operator_request_continuation",
+                       "arguments": {"repo_id": "sprintctl", "arguments": args}},
+        }
+        accepted = server.handle(message)["result"]
+        self.assertFalse(accepted["isError"])
+        self.assertEqual(accepted["structuredContent"], packet)
+        packet["dependants"][0]["state"] = "continuation-ready"
+        refusal = server.handle(message)["result"]
+        self.assertTrue(refusal["isError"])
+        self.assertEqual(refusal["structuredContent"]["code"], "continuation-snapshot-invalid")
+        self.assertEqual(owner.calls, [("continuation", "sprintctl", args)] * 2)
+
+    def test_invoke_continuation_refuses_a_packet_from_a_different_repository(self):
+        packet = self.packet()
+        packet["owner"]["repo_id"] = "foreign"
+        owner = self.owner(packet)
+        owner.close = Mock()
+        arguments = {"request_id": self.request_id}
+        with patch.object(requests, "VuoroRequestOwner", return_value=owner), \
+                patch.object(requests.sys, "stdin", StringIO(json.dumps(arguments))), \
+                patch.object(requests.sys, "stdout", StringIO()) as stdout, \
+                patch.object(requests.sys, "stderr", StringIO()) as stderr:
+            exit_code = requests.main([
+                "invoke", "continuation", "--repo", "sprintctl",
+                "--arguments", "-", "--profile", "/unused/profile",
+            ])
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("continuation-snapshot-invalid", stderr.getvalue())
+        self.assertEqual(owner.calls, [("continuation", "sprintctl", arguments)])
+        owner.close.assert_called_once()
 
     def test_reconciliation_rejects_unsafe_dependent_identity(self):
         expected = {"work_item_id": 55, "session_id": "old-session"}

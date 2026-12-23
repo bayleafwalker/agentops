@@ -31,7 +31,7 @@ inherits `AGENTOPS_VUORO_PROFILE`. The server exposes finite tools named
 `operator_request_publish`, `operator_request_get`, `operator_request_list`,
 `operator_request_events`, `operator_request_revise`,
 `operator_request_dependent_add`, `operator_request_dependent_withdraw`,
-`operator_request_progress`, `operator_request_report_performed`,
+`operator_request_steps`, `operator_request_progress`, `operator_request_report_performed`,
 `operator_request_attest`, `operator_request_decline`, and
 `operator_request_supersede`. Each takes `repo_id` and an `arguments` object;
 the owner catalog and operation schema remain the source of argument rules.
@@ -68,6 +68,68 @@ is allowed. The owner continues to bind the authenticated caller and authority.
 CLI JSON input and MCP lines are bounded and reject duplicate keys, non-finite
 numbers, invalid Unicode, and over-deep structures before opening the owner.
 
+## Checking procedure steps
+
+Use `invoke steps` or `operator_request_steps` with just `request_id`. Match
+the ID, request revision and ordered step IDs to the current packet. Stop
+if the owner lacks this read, the snapshots disagree or readiness is not
+`open`. Progress writes require an owner that advertises both
+`work.request.steps-v1` and `work.request.progress-v2`. Clients never fall
+back to the legacy progress operation, including after a service rollback.
+
+Before starting an unstarted step, check its preconditions and obtain any
+required authority through the native flow. Record `in-progress` with
+`invoke progress` or `operator_request_progress`, the reviewed
+`expected_revision`, active work and session IDs, step ID, note and a fresh
+idempotency key. Wait for the owner to accept the reservation. Reading the
+packet and recording progress grant no authority to perform the action.
+
+If the reply is lost, retry the same progress payload and key. A replay
+confirms the record only. Reconcile the target before doing anything that
+may already have taken effect, including on a step marked `self`. Leave
+another operator’s step alone. Escalate conflicting history for manual
+reconciliation. Record uncertainty when the outcome is unclear and verify
+the target before recording completion.
+
+## Deferring review
+
+Use `invoke attention` or `operator_request_attention` with the request ID.
+Join the result to the displayed request only when its ID and revision match.
+Keep the request visible when attention is unavailable. A review indication
+does not authorize an effect.
+
+On explicit operator direction, `invoke defer` and `invoke defer-clear`
+(`operator_request_defer` and `operator_request_defer_clear` in MCP) take
+`request_id`, `expected_revision` and a new `idempotency_key`. Defer also takes
+a `trigger`. Use `{"kind":"until","until":"2027-01-01T10:00:00Z"}` with a
+future UTC deadline or `{"kind":"change","source":"build","observed_revision":"a"}`
+with the exact source and revision on the blocker. These optional writes need
+the owner's `work:evidence` scope. A lost reply requires the same key and
+arguments. On conflict, reread the request and its attention before deciding
+again. Neither operation enters the publication outbox or resolves a request.
+
+## Checking an upgrade or rollback
+
+Sprintctl 0.32.0 adds the following operations on Work35. Check the catalog of
+the selected service after reconnecting. An installed SDK or a compatible
+database schema alone cannot establish that an operation is available.
+
+| Task | Required owner operations | If unavailable |
+| --- | --- | --- |
+| Review attention | `attention-v1` | Keep requests visible and treat deferral as unknown. |
+| Defer or clear | `defer-v1` or `defer-clear-v1` respectively | Leave the request unchanged. |
+| Coordinate a step | `steps-v1` and `progress-v2` | Pause before acting. Reconcile any earlier attempt with the target owner. |
+
+All operation names in the table have the prefix `work.request.` Before an
+upgrade, record the request and material revisions, active links, step states
+and outstanding retry keys in the approved private record. Restart the local
+MCP connection after the change. Reread the same IDs and investigate missing
+links, regressed revisions or changed step ownership before resuming.
+On rollback, keep clients that enforce exclusive starts. Older servers may
+still accept unprotected writes from older clients. Pause those writers
+until the owner can enforce coordination again. Preserve uncertain results
+and never replay the external action to reconstruct a missing record.
+
 ## Runtime qualification limits
 
 This adapter is a local stdio interface only. Claude Code and Codex local
@@ -75,7 +137,7 @@ installations must each be configured and exercised separately. Codex Cloud,
 Claude hosted sessions, wake/resume behavior, and any mode without a local stdio
 MCP client are not qualified by this source change. Session closure never
 resolves a request. A performed report remains pending verification. The
-current owner candidate exposes human attestation as its completion-basis
+owner exposes human attestation as its completion-basis
 path; `work:approve` is required for attestation or decline, and that scope
 does not authorize a protected effect.
 
@@ -89,7 +151,11 @@ agentops operator-requests continuation-ready --repo sprintctl \
   --request-id req_01JZZZZZZZZZZZZZZZZZZZZZZZ --profile /secure/path/vuoro-profile.json
 ```
 
-The command calls the advertised `work.request.continuation-v1` owner read.
+The CLI commands `continuation-ready` and `invoke continuation` and the MCP
+tool `operator_request_continuation` call the advertised
+`work.request.continuation-v1` owner read. Each checks that the returned
+request and repository match the call and that each reported ready link has a
+matching work revision.
 The request, resolution event and active work links share one owner snapshot.
 An older owner without this capability is explicitly unsupported; the command
 does not fall back to composing separate reads. It emits a fallback only for a
@@ -133,6 +199,11 @@ agentops operator-requests outbox deliver --profile /secure/path/vuoro-profile.j
 agentops operator-requests outbox reconcile --profile /secure/path/vuoro-profile.json
 agentops operator-requests outbox prune-acknowledged
 ```
+
+Each publication requires 1–128 distinct work-item and session pairs.
+Optional runtime IDs describe those links. Invalid links prevent staging.
+An older malformed row remains visible and cannot be sent or acknowledged by
+snapshot matching. Other rows can still progress.
 
 Delivery is manual and sends the exact staged request ID, arguments, and
 idempotency key back to the owner. The owner decides whether it is new,

@@ -69,6 +69,18 @@ does not pass extra network/effect grants or credentials, and stores no
 environment dump or secret values. The worker retains only its native sandbox
 and the caller-selected worktree.
 
+At completion the coordinator receives that same bounded, redacted final
+message, not the worker process's full stdout/stderr transcript. Native CLI
+startup output can include ambient hook diagnostics that are not an outcome
+handoff. A worker that needs to report a failed check or recovery detail must
+put the useful summary in its final response; the terminal status record remains
+the durable coordinator-readable result.
+
+Interruption, launch, and wrapper-error records likewise retain only a stable
+generic category and exit code: they do not retain captured worker output or an
+exception's detail. This makes recovery actionable without turning a failure
+record into an ambient-diagnostic export.
+
 If writing the terminal status file fails, the wrapper attempts to write the
 terminal result to `<status-file>.fallback.json`. This is a recovery artifact for
 the coordinator; it does not make the primary write successful, so the wrapper
@@ -246,6 +258,23 @@ route. Record them as one
 duplicate bookkeeping and utilization targets that manufacture work. Adjust the
 practice as results arrive; retain useful patterns in guidance and mark failed
 ones retired with their evidence. Do not revive the retired hybrid driver.
+
+### Workflow feedback amendment (2026-11-15)
+
+The operator refined this practice after observed delivery friction: preserve
+implementation freedom, maintain acceptance/scenario quality independently,
+provide cheap representative environments and reduce coordinator context through
+ownership and references. Do not substitute line/retry caps, prescriptive specs
+or an arbitrary concurrency restriction for these improvements. Review brevity
+and simplification as part of the substantive correctness/architecture pass.
+
+The [working guideline](workflow-improvement.md) and
+[revisitable strategy record](assessments/2026-11-15-workflow-feedback.md)
+record the chosen actions, evidence, limits and future review triggers. Use the
+[workflow-improvement skill](../../skills/workflow-improvement/SKILL.md) to assess,
+implement, document and later revise or retire remedies during ordinary delivery.
+Guidance adoption does not establish runtime-policy rollout or efficacy; preserve
+historical experiments and report enforced-policy gaps explicitly.
 
 ### Decision feedback planning amendment (2026-11-09)
 

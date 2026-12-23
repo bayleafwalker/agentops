@@ -45,8 +45,28 @@ def git(cwd: Path, *args: str) -> str:
         return ""
 
 
+EPILOG = """\
+Examples:
+  agentops dispatch run --worker codex --model gpt-6-luna --worktree ../wt-x \\
+      --status-file /tmp/x.json "Outcome and acceptance criteria"
+  agentops dispatch run --dry-run --worker opencode --data-boundary-attested \\
+      --model opencode-go/deepseek-v4.1-flash --worktree ../wt-x --status-file /tmp/x.json "..."
+
+Status file: --status-file receives an agentops-dispatch-run/v1 JSON record, written as
+`running` at launch and replaced atomically with the final record. Fields: schema,
+outcome (running|done|failed|escalated), exit_code, branch, base_sha (HEAD at launch), head_sha and dirty
+(at the end; at launch while running),
+final_message_tail, escalation_reason, started_at, ended_at, model, worker.
+Exit status: the worker's own code (0 done or escalated), 2 usage or unusable worker CLI.
+--dry-run checks that the worktree is a git worktree, the worker CLI is on PATH and supports the
+flags needed, and the model id is well-formed (not that it exists or is routed); it prints the
+command and starts nothing."""
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(
+        prog="agentops dispatch run", description=__doc__, epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--worktree", required=True, type=Path)
     p.add_argument("--model", required=True, help="explicit provider model ID (caller validates against model-routing.json)")
     p.add_argument("--status-file", required=True, type=Path)
@@ -54,6 +74,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=3600, help="worker timeout in seconds (default: 3600)")
     p.add_argument("--kill-grace", type=float, default=5, help="seconds to wait after SIGTERM before SIGKILL (default: 5; 0 disables grace; maximum: 300)")
     p.add_argument("--data-boundary-attested", action="store_true", help="attest OpenCode input meets external-provider boundary")
+    p.add_argument("--dry-run", action="store_true",
+                   help="validate worktree, worker CLI and model id syntax; print the resolved command; start nothing")
     p.add_argument("prompt", help="bounded worker outcome and acceptance criteria")
     return p
 
@@ -155,9 +177,20 @@ def main(argv: list[str] | None = None) -> int:
     if problem:
         print(f"agentops dispatch run: {problem}", file=sys.stderr)
         return 2
+    if not re.fullmatch(r"[\w.:/@+-]+", args.model):
+        parser().error(f"--model is not a plausible model id: {args.model!r}")
+    if args.dry_run:
+        tail = ["--output-last-message", "<temp file>"] if args.worker == "codex" else []
+        shown = [*command, args.model, *tail, "--", f"<prompt: {len(args.prompt)} chars>"]
+        print(f"dry run: nothing started, no status file written\n  worktree: {worktree} "
+              f"(branch {git(worktree, 'branch', '--show-current') or 'detached'})\n"
+              f"  status:   {status_path}\n  command:  {' '.join(shown)}\n  timeout:  {args.timeout:g}s")
+        print("next: rerun without --dry-run to launch", file=sys.stderr)
+        return 0
     started = now()
     record = {"schema": "agentops-dispatch-run/v1", "outcome": "running", "exit_code": None,
-              "branch": git(worktree, "branch", "--show-current"), "head_sha": git(worktree, "rev-parse", "HEAD"),
+              "branch": git(worktree, "branch", "--show-current"), "base_sha": git(worktree, "rev-parse", "HEAD"),
+              "head_sha": git(worktree, "rev-parse", "HEAD"),
               "dirty": bool(git(worktree, "status", "--porcelain")), "final_message_tail": "",
               "escalation_reason": None, "started_at": started, "ended_at": None, "model": args.model, "worker": args.worker}
     # Block termination signals while installing the handler. Restore the mask
@@ -197,6 +230,12 @@ def main(argv: list[str] | None = None) -> int:
         nonlocal finalized, terminal_write_failed
         if finalized:
             return False
+        # The worker commits during the run: report where it left the worktree, not where it started.
+        try:
+            record.update(branch=git(worktree, "branch", "--show-current"), head_sha=git(worktree, "rev-parse", "HEAD"),
+                          dirty=bool(git(worktree, "status", "--porcelain")))
+        except Exception:
+            pass
         record.update(outcome=outcome, exit_code=code, final_message_tail=safe_tail(final),
                       escalation_reason=safe_tail(reason, 1000) if outcome == "escalated" and reason else None,
                       ended_at=now())
@@ -210,14 +249,14 @@ def main(argv: list[str] | None = None) -> int:
                 terminal_write_failed = True
                 record.update(outcome="failed" if code == 0 else outcome,
                               exit_code=code or 1,
-                              final_message_tail=safe_tail(f"terminal status write failed: {type(exc).__name__}: {exc}"),
+                              final_message_tail=f"terminal status write failed: {type(exc).__name__}",
                               escalation_reason=(record.get("escalation_reason") if outcome == "escalated" and code != 0 else None), ended_at=now())
                 try:
                     fallback = status_path.with_name(status_path.name + ".fallback.json")
                     write_record(fallback, record)
                     print(f"agentops dispatch run: terminal record write failed; fallback written to {fallback}", file=sys.stderr)
                 except Exception:
-                    print(f"agentops dispatch run: terminal record write failed ({type(exc).__name__}: {exc}); fallback write failed", file=sys.stderr)
+                    print(f"agentops dispatch run: terminal record write failed ({type(exc).__name__}); fallback write failed", file=sys.stderr)
         finally:
             # Discard signals queued during the atomic terminal commit. Its
             # outcome is already authoritative and must agree with our exit.
@@ -313,7 +352,6 @@ def main(argv: list[str] | None = None) -> int:
             stdout, stderr = bounded_drain()
             code = 124
             stdout += "\nDISPATCH_TIMEOUT: worker exceeded --timeout\n"
-        transcript = (stdout or "") + ("\n" + stderr if stderr else "")
         if code < 0:
             code = 128 + abs(code)
         if args.worker == "codex" and temp_path and os.path.exists(temp_path):
@@ -334,8 +372,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             finish("failed", code, final)
             result_code = code
+        # A native CLI's stdout is not a worker-result channel.  It can include
+        # harness startup hooks and other ambient diagnostics before the final
+        # assistant message.  The coordinator handoff must therefore use the
+        # same bounded, redacted result that is committed to the status record,
+        # rather than replaying the whole captured transcript.
         try:
-            print(safe_tail(transcript), end="\n" if transcript else "")
+            handoff = safe_tail(final)
+            print(handoff, end="\n" if handoff else "")
             # Text streams may buffer the write and raise only while flushing
             # during interpreter shutdown, after this try block has returned.
             if sys.stdout is not None:  # fd 1 closed at start: nothing to flush
@@ -366,23 +410,17 @@ def main(argv: list[str] | None = None) -> int:
     except _DispatchInterrupted:
         sig = pending_signal or signal.SIGTERM
         terminate_group()
-        partial_out, partial_err = bounded_drain()
-        partial = "\n".join(part for part in (partial_out, partial_err) if part)
-        finish("failed", 128 + sig, "worker killed by signal" + ("\n" + partial if partial else ""))
+        finish("failed", 128 + sig, "worker killed by signal")
         return 128 + sig
     except OSError as exc:
         terminate_group()
-        partial_out, partial_err = bounded_drain()
-        partial = "\n".join(part for part in (partial_out, partial_err) if part)
         code = 128 + pending_signal if pending_signal is not None else 127
-        finish("failed", code, f"{type(exc).__name__}: {exc}" + ("\n" + partial if partial else ""))
+        finish("failed", code, f"dispatch runtime error: {type(exc).__name__}")
         return code
     except Exception as exc:
         terminate_group()
-        partial_out, partial_err = bounded_drain()
-        partial = "\n".join(part for part in (partial_out, partial_err) if part)
         code = 128 + pending_signal if pending_signal is not None else 1
-        finish("failed", code, f"{type(exc).__name__}: {exc}" + ("\n" + partial if partial else ""))
+        finish("failed", code, f"dispatch runtime error: {type(exc).__name__}")
         if not terminal_write_failed:
             print(f"agentops dispatch run: unexpected error: {type(exc).__name__}", file=sys.stderr)
         return code

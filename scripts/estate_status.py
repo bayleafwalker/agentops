@@ -19,9 +19,11 @@ an error. ``source`` is one of ``artifact`` (a file in Git or a recorded receipt
 ``live-api`` (an HTTP/Git-remote call), ``cluster`` (kubectl get), ``document``
 (a runbook statement) or ``derived`` (computed from named facts).
 
-The report is strictly read-only: kubectl is only ever called with ``get``, HTTP
-only with GET, and the host probes run diagnostics. No secret is decrypted:
-vuoro-cloud's tenant-runtime pin is read only from a digest-only rollout/status field, else unknown.
+The report is strictly read-only: cluster probes use only kubectl reads, and the
+Cloud desired workloads use a local kubectl kustomize build, isolated from the
+cluster. HTTP uses GET and the host probes run diagnostics. No secret is decrypted:
+vuoro-cloud's configured default pin is read from a digest-only rollout/status field;
+the actual controller-consumed pin remains unknown without a distinct owner observation.
 ``--fetch`` updates remote-tracking refs in the local clones (no working-tree change)
 so desired state is read at the deploying ref rather than at a stale local one.
 
@@ -52,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import http.client
 import errno
 import stat
@@ -60,11 +63,15 @@ import math
 import os
 import re
 import subprocess
+import tarfile
 import tempfile
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -135,7 +142,7 @@ HOSTS = {
         "ssh": "devbox-agent",
         "installed_profile": "~/.config/vuoro/profiles/devbox-agent-vuoro-shared.json",
         "repo_id": "agentops",
-        "inbox_policy": "~/.config/agentops/host-adapter/policy.json",
+        "inbox_policy": "/etc/agentops/host-adapter/policy.json",
         "agentops_checkout": "/projects/dev/agentops",
     },
     "infra": {
@@ -208,7 +215,8 @@ def _redact_token_fragments(value: Any, secrets: list[str]) -> Any:
                     else: merged.append((a, b))
                 for a, b in reversed(merged): value = value[:a] + "[REDACTED]" + value[b:]
         return redact(value)
-    if isinstance(value, dict): return {k: _redact_token_fragments(v, secrets) for k, v in value.items()}
+    if isinstance(value, dict):
+        return {_redact_token_fragments(k, secrets): _redact_token_fragments(v, secrets) for k, v in value.items()}
     if isinstance(value, list): return [_redact_token_fragments(v, secrets) for v in value]
     if isinstance(value, tuple): return tuple(_redact_token_fragments(v, secrets) for v in value)
     return value
@@ -455,6 +463,10 @@ class Probe:
                     "observed_at": None, "evidence": key}
         return json.loads(path.read_text(encoding="utf-8"))
 
+    def register_secret(self, value: str | None) -> None:
+        if value and value not in self._secrets:
+            self._secrets.append(value)
+
     def _store(self, key: str, result: dict[str, Any]) -> dict[str, Any]:
         result = _redact_token_fragments(result, self._secrets)
         if self.record:
@@ -493,6 +505,44 @@ class Probe:
         if not result["ok"] and "error" not in result:
             tail = result["stderr"].strip().splitlines()[-1:] or [f"exit {result['rc']}"]
             result["error"] = tail[0][:300]
+        return self._store(key, result)
+
+    def cloud_controller_pin_receipt(self, key: str, kubeconfig: Path, namespace: str,
+                                     pod: str) -> dict[str, Any]:
+        """Read only the current controller's log; never retain unrelated log text."""
+        if not is_dns1123(namespace) or not is_dns1123(pod):
+            return {"ok": False, "error": "invalid controller pod identity"}
+        if self.replay:
+            return self._replayed(key)
+        path = f"/api/v1/namespaces/{namespace}/pods/{pod}/log?container=controller"
+        argv = ["kubectl", "get", "--raw", path, "--request-timeout=15s"]
+        result = {"observed_at": _now(), "evidence": f"KUBECONFIG={kubeconfig} {' '.join(argv)}"}
+        try:
+            done = subprocess.run(argv, env={**os.environ, "KUBECONFIG": str(kubeconfig)},
+                                  text=True, capture_output=True, timeout=25, stdin=subprocess.DEVNULL)
+            if done.returncode != 0:
+                raise ValueError("controller log read failed")
+            result.update(ok=True, stdout=json.dumps(_controller_pin_receipt(done.stdout)))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            result.update(ok=False, error="controller startup pin receipt missing, malformed, or unavailable")
+        return self._store(key, result)
+
+    def cloud_app_workloads(self, key: str, repo: Path, commit: str) -> dict[str, Any]:
+        """Build the pinned Flux application tree; retain only workload metadata."""
+        if self.replay:
+            return self._replayed(key)
+        observed = _now()
+        evidence = f"git:{repo.name}@{commit} Flux vuoro-cloud-apps | local kubectl kustomize"
+        result: dict[str, Any] = {"observed_at": observed, "evidence": evidence}
+        try:
+            workloads = _compose_cloud_workloads(repo, commit)
+        except CompositionUnavailable as error:
+            result.update(ok=False, error=str(error))
+        except (OSError, ValueError, subprocess.TimeoutExpired, tarfile.TarError):
+            # Renderer/archiver errors can include manifest or Secret content.
+            result.update(ok=False, error="could not build the local Flux application tree")
+        else:
+            result.update(ok=True, stdout=redact(json.dumps(workloads, sort_keys=True)))
         return self._store(key, result)
 
     def http(self, key: str, url: str, *, headers: dict[str, str] | None = None,
@@ -725,30 +775,184 @@ def manifest_files(probe: Probe, key: str, repo: Path, ref: str,
 
 def declared_workloads(files: dict[str, str]) -> dict[str, Any]:
     """Deployments, CronJobs, Jobs and Flux Kustomizations declared in ``files``."""
-    out: dict[str, Any] = {"deployments": {}, "cronjobs": {}, "jobs": {}, "kustomizations": {}}
+    docs = []
     for path, text in sorted(files.items()):
         try:
-            docs = yaml_docs(text)
+            docs.extend((path, doc) for doc in yaml_docs(text))
         except Exception:  # noqa: BLE001 - a non-YAML-ish file is not a workload
             continue
-        for doc in docs:
-            kind, meta, spec = doc.get("kind"), doc.get("metadata") or {}, doc.get("spec") or {}
-            name = meta.get("name")
-            if kind == "Deployment":
-                containers = spec.get("template", {}).get("spec", {}).get("containers", [])
-                out["deployments"][name] = {
-                    "namespace": meta.get("namespace"), "replicas": spec.get("replicas", 1),
-                    "images": {c["name"]: c.get("image") for c in containers}, "path": path}
-            elif kind == "CronJob":
-                out["cronjobs"][name] = {"suspend": bool(spec.get("suspend", False)), "path": path}
-            elif kind == "Job":
-                containers = spec.get("template", {}).get("spec", {}).get("containers", [])
-                out["jobs"][name] = {"images": {c["name"]: c.get("image") for c in containers},
-                                     "path": path}
-            elif kind == "Kustomization" and "kustomize.toolkit.fluxcd.io" in str(doc.get("apiVersion")):
-                out["kustomizations"][name] = {"suspend": bool(spec.get("suspend", False)),
-                                               "path": path}
+    return _declared_workload_docs(docs)
+
+
+def _declared_workload_docs(docs: Iterable[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    out: dict[str, Any] = {"deployments": {}, "cronjobs": {}, "jobs": {}, "kustomizations": {}}
+    for path, doc in docs:
+        kind, meta, spec = doc.get("kind"), doc.get("metadata") or {}, doc.get("spec") or {}
+        name = meta.get("name")
+        if kind == "Deployment":
+            containers = spec.get("template", {}).get("spec", {}).get("containers", [])
+            out["deployments"][name] = {
+                "namespace": meta.get("namespace"), "replicas": spec.get("replicas", 1),
+                "images": {c["name"]: c.get("image") for c in containers}, "path": path}
+            annotations = meta.get("annotations") or {}
+            if "appservice.kotona.app/work-schema" in annotations:
+                # Retain only this explicitly modeled non-secret declaration.
+                out["deployments"][name]["work_schema_annotation"] = annotations["appservice.kotona.app/work-schema"]
+            if "appservice.kotona.app/work-migration-image-digest" in annotations:
+                out["deployments"][name]["work_migration_image_annotation"] = annotations["appservice.kotona.app/work-migration-image-digest"]
+        elif kind == "CronJob":
+            out["cronjobs"][name] = {"suspend": bool(spec.get("suspend", False)), "path": path}
+        elif kind == "Job":
+            containers = spec.get("template", {}).get("spec", {}).get("containers", [])
+            out["jobs"][name] = {"images": {c["name"]: c.get("image") for c in containers},
+                                 "path": path}
+        elif kind == "Kustomization" and "kustomize.toolkit.fluxcd.io" in str(doc.get("apiVersion")):
+            out["kustomizations"][name] = {"suspend": bool(spec.get("suspend", False)),
+                                           "path": path}
     return out
+
+
+class CompositionUnavailable(ValueError):
+    """A fixed, safe-to-record reason the local application build is inconclusive."""
+
+
+_KUSTOMIZATION_FILES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
+_FLUX_APP_SPEC = {
+    "path", "sourceRef", "interval", "retryInterval", "dependsOn", "prune",
+    "suspend", "wait", "timeout", "healthChecks", "decryption",
+}
+
+
+def _cloud_app_root(text: str) -> Path:
+    try:
+        specs = [doc["spec"] for doc in yaml_docs(text)
+                 if doc.get("kind") == "Kustomization"
+                 and str(doc.get("apiVersion")).startswith("kustomize.toolkit.fluxcd.io/")
+                 and (doc.get("metadata") or {}).get("name") == "vuoro-cloud-apps"
+                 and (doc.get("metadata") or {}).get("namespace") == "flux-system"]
+        spec, = specs
+        source = spec["sourceRef"]
+        root = Path(spec["path"])
+        if (set(spec) - _FLUX_APP_SPEC or source.get("kind") != "GitRepository"
+                or source.get("name") != "vuoro-cloud"
+                or source.get("namespace", "flux-system") != "flux-system"
+                or root.is_absolute() or ".." in root.parts or root.parts[:1] != ("clusters",)):
+            raise ValueError("unsupported Flux application specification")
+    except Exception as error:
+        raise CompositionUnavailable("Flux application path or source cannot be established") from error
+    return root
+
+
+def _regular_archive_member(member: tarfile.TarInfo, target: str) -> tarfile.TarInfo | None:
+    if not (member.isdir() or member.isreg()):
+        raise CompositionUnavailable("release archive contains a non-regular entry")
+    return tarfile.data_filter(member, target)
+
+
+def _check_local_kustomizations(tree: Path, root: Path) -> None:
+    """Validate resource references before the renderer can resolve remote bases."""
+    visiting: set[Path] = set()
+    visited: set[Path] = set()
+
+    def visit(directory: Path) -> None:
+        if directory in visiting:
+            raise ValueError("resource cycle")
+        if directory in visited:
+            return
+        kustomization, = [directory / name for name in _KUSTOMIZATION_FILES
+                          if (directory / name).is_file()]
+        doc, = yaml_docs(kustomization.read_text())
+        if doc.get("kind") not in ("Kustomization", "Component"):
+            raise ValueError("unexpected Kustomize document")
+        visiting.add(directory)
+        for field in ("resources", "bases", "components"):
+            paths = doc.get(field, [])
+            if not isinstance(paths, list):
+                raise ValueError("invalid resource paths")
+            for value in paths:
+                resource = Path(value)
+                candidate = (directory / resource).resolve()
+                if (resource.is_absolute() or not candidate.is_relative_to(tree)
+                        or not candidate.exists()):
+                    raise ValueError("resource not in the archived tree")
+                if candidate.is_dir():
+                    visit(candidate)
+        visiting.remove(directory)
+        visited.add(directory)
+
+    try:
+        visit(root)
+    except Exception as error:
+        raise CompositionUnavailable("Kustomize resources are not a complete local tree") from error
+
+
+def _read_composed_workloads(result: dict[str, Any]) -> dict[str, Any]:
+    data = _json_out(result)
+    if (not isinstance(data, dict) or not isinstance(data.get("deployments"), dict)
+            or not data["deployments"] or not isinstance(data.get("cronjobs"), dict)):
+        raise ValueError("no complete composed workload inventory")
+    for name, dep in data["deployments"].items():
+        if (not is_dns1123(name) or not isinstance(dep, dict)
+                or type(dep.get("replicas")) is not int or dep["replicas"] < 0
+                or not isinstance(dep.get("images"), dict) or not dep["images"]
+                or any(not isinstance(image, str) or not image for image in dep["images"].values())):
+            raise ValueError("invalid composed deployment")
+    for name, cron in data["cronjobs"].items():
+        if not is_dns1123(name) or not isinstance(cron, dict) or type(cron.get("suspend")) is not bool:
+            raise ValueError("invalid composed CronJob")
+    return data
+
+
+def _compose_cloud_workloads(repo: Path, commit: str) -> dict[str, Any]:
+    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        raise CompositionUnavailable("release commit is not a verified Git SHA")
+    if not callable(getattr(tarfile, "data_filter", None)):
+        raise CompositionUnavailable("safe tar extraction is unavailable in this Python")
+    source = VUORO_CLOUD["flux_source_file"]
+    raw = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{source}"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         check=False, timeout=30)
+    if raw.returncode:
+        raise CompositionUnavailable("cannot read the Flux application spec at the release commit")
+    root = _cloud_app_root(raw.stdout.decode("utf-8"))
+    archive = subprocess.run(["git", "-C", str(repo), "archive", commit, "--",
+                              VUORO_CLOUD["apps_dir"], str(root)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             check=False, timeout=30)
+    if archive.returncode:
+        raise CompositionUnavailable("cannot export the Flux application tree at the release commit")
+    with tempfile.TemporaryDirectory(prefix="estate-cloud-apps-") as tmp:
+        tree = Path(tmp).resolve()
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as exported:
+            exported.extractall(tree, filter=_regular_archive_member)
+        _check_local_kustomizations(tree, tree / root)
+        rendered = subprocess.run(
+            ["kubectl", "kustomize", str(tree / root), "--enable-alpha-plugins=false",
+             "--enable-helm=false", "--load-restrictor=LoadRestrictionsRootOnly"], cwd=tree,
+            env={**os.environ, "GIT_ALLOW_PROTOCOL": "", "KUBECONFIG": os.devnull},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=False, timeout=45)
+        if rendered.returncode:
+            raise CompositionUnavailable("local Kustomize application build failed")
+        # Parse before Probe redacts text and before any recording. No raw rendered
+        # manifest, stderr, YAML parser error, Secret, or env data leaves this function.
+        try:
+            docs = yaml_docs(rendered.stdout.decode("utf-8"))
+            workload_docs = [doc for doc in docs if doc.get("kind") in ("Deployment", "CronJob")]
+            identities = [(doc["kind"], doc["metadata"]["name"]) for doc in workload_docs]
+            if len(set(identities)) != len(identities):
+                raise ValueError("workload names are ambiguous")
+            workloads = _declared_workload_docs((str(root), doc) for doc in workload_docs)
+            if not workloads["deployments"] or any(not dep["images"] for dep in workloads["deployments"].values()):
+                raise ValueError("missing deployments or images")
+        except Exception as error:
+            raise CompositionUnavailable("composed application workload inventory is incomplete") from error
+        return {"deployments": {
+            name: {field: deploy[field] for field in ("replicas", "images")}
+            for name, deploy in workloads["deployments"].items()
+        }, "cronjobs": {
+            name: {"suspend": cron["suspend"]} for name, cron in workloads["cronjobs"].items()
+        }}
 
 
 # ---------------------------------------------------------------- kubectl
@@ -993,8 +1197,9 @@ def parse_rollback_marker(text: str) -> tuple[bool | None, int | None, str | Non
     return None, None, None
 
 
-def _forward_only_runbook(probe: Probe, repo: Path, ref: str, schema: int) -> dict[str, Any]:
-    path = f"docs/runbooks/sprintctl-work-schema-v{schema}-cutover.md"
+def _forward_only_runbook(probe: Probe, repo: Path, ref: str, schema: int, *, operational: bool = False) -> dict[str, Any]:
+    path = (f"docs/runbooks/vuoro-work{schema}-cutover.md" if operational
+            else f"docs/runbooks/sprintctl-work-schema-v{schema}-cutover.md")
     shown = git(probe, "vuoro-shared.runbook", repo, "show", f"{ref}:{path}")
     where = f"git:{repo.name}@{_short(ref)}:{path}"
     if not shown.get("ok"):
@@ -1086,6 +1291,23 @@ def collect_vuoro_shared(probe: Probe, *, fetch: bool) -> dict[str, Any]:
                 evidence + (" (CURRENT_SCHEMA_VERSION assertion)" if asserted else " (job name)"), at)
         else:
             desired["work_schema_pin"] = unknown("no vuoro-work-migrate-vN Job declared", "artifact", ev, at)
+        if deploy and "work_schema_annotation" in deploy:
+            annotation = deploy["work_schema_annotation"]
+            evidence = f"git:{repo.name}@{_short(ref)}:{deploy['path']} (work-schema annotation)"
+            desired["work_schema_pin_source"] = known("deployment-annotation", "artifact", evidence, at)
+            if isinstance(annotation, str) and re.fullmatch(r"[1-9][0-9]{0,5}", annotation):
+                desired["work_schema_pin"] = known(int(annotation), "artifact", evidence, at)
+            else:
+                desired["work_schema_pin"] = unknown("malformed explicit Work schema annotation", "artifact", evidence, at)
+            git_facts.append("work_schema_pin_source")
+        if deploy and "work_migration_image_annotation" in deploy:
+            annotation = deploy["work_migration_image_annotation"]
+            evidence = f"git:{repo.name}@{_short(ref)}:{deploy['path']} (work-migration-image-digest annotation)"
+            desired["work_migration_image_pin"] = (
+                known(annotation, "artifact", evidence, at)
+                if isinstance(annotation, str) and DIGEST.fullmatch(annotation)
+                else unknown("malformed explicit Work migration image digest", "artifact", evidence, at))
+            git_facts.append("work_migration_image_pin")
         git_facts += ["image", "image_digest", "replicas", "kustomizations", "migration_job",
                       "migration_job_image_digest", "work_schema_pin"]
     else:
@@ -1130,7 +1352,8 @@ def collect_vuoro_shared(probe: Probe, *, fetch: bool) -> dict[str, Any]:
     document = {}
     if is_known(desired.get("work_schema_pin")):
         document["schema_forward_only"] = _forward_only_runbook(probe, repo, ref,
-                                                                desired["work_schema_pin"]["value"])
+                                                                desired["work_schema_pin"]["value"],
+                                                                operational=_explicit_work_pin(desired))
         restamp(document, ["schema_forward_only"], content_at)
     else:
         document["schema_forward_only"] = _carry(desired.get("work_schema_pin"), "document")
@@ -1270,8 +1493,8 @@ def _gate(checks: list[tuple[str, Callable[[], tuple[bool | None, str]]]],
         if not passed:
             return known({"gate": name, "detail": detail + (tail if here else ""), **(extra if here else {})},
                          "derived", evidence, None)
-    return known({"gate": "none", "detail": "desired == running and usable; no hold present or "
-                  "unknown; nothing blocks" + tail, **extra}, "derived", evidence, None)
+    return known({"gate": "none", "detail": "all gate checks passed" + tail, **extra},
+                 "derived", evidence, None)
 
 
 def _need(*facts: dict[str, Any] | None) -> str | None:
@@ -1284,6 +1507,55 @@ def _need(*facts: dict[str, Any] | None) -> str | None:
 SHARED_HOLDS = ("suspended_kustomizations", "suspended_cronjobs", "scaled_below_declared")
 
 
+_SHARED_MIGRATION_NAME = re.compile(r"vuoro-work-migrate-v([1-9][0-9]*)(?:-[a-z0-9][a-z0-9-]*)?")
+
+
+def _explicit_work_pin(desired: dict[str, Any]) -> bool:
+    mark = desired.get("work_schema_pin_source")
+    return is_known(mark) and mark["value"] == "deployment-annotation"
+
+
+def _current_shared_migration(env: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+    """Return job, image digest and unknown reason; no numeric database claim.
+
+    Operational jobs can have unique attempt suffixes and are not replayed
+    by Flux. An explicit desired schema pin supersedes historical Git job
+    names but does not itself prove that a migration ran.
+    """
+    d, r = env["desired"], env["running"]
+    if not _explicit_work_pin(d):
+        if (why := _need(d.get("migration_job"))):
+            return None, None, why
+        digest = d.get("migration_job_image_digest")
+        return d["migration_job"]["value"], digest["value"] if is_known(digest) else None, None
+    if (why := _need(d.get("work_schema_pin"), d.get("image_digest"), r.get("jobs"))):
+        return None, None, why
+    target = d["work_schema_pin"]["value"]
+    newer = sorted(name for name in r["jobs"]["value"]
+                   if (match := _SHARED_MIGRATION_NAME.fullmatch(name)) and int(match.group(1)) > target)
+    if newer:
+        return None, None, f"observed newer migration Job(s) {', '.join(newer)} than explicit desired Work schema {target}"
+    candidates = [(name, value) for name, value in r["jobs"]["value"].items()
+                  if (match := _SHARED_MIGRATION_NAME.fullmatch(name))
+                  and int(match.group(1)) == target]
+    if len(candidates) != 1:
+        return None, None, f"explicit desired Work schema {target} requires exactly one observed current migration Job; found {len(candidates)}"
+    name, state = candidates[0]
+    images = state.get("images", {})
+    digests = [digest_of(image) for image in images.values()]
+    # With no separate pin, the migration image must still bind the
+    # desired rollout image. A reviewed image-only rollout can explicitly
+    # retain a different, already qualified migration image.
+    expected = d["image_digest"]["value"]
+    if "work_migration_image_pin" in d:
+        if (why := _need(d["work_migration_image_pin"])):
+            return None, None, why
+        expected = d["work_migration_image_pin"]["value"]
+    if len(digests) != 1 or digests[0] != expected:
+        return None, None, "observed current migration Job image does not bind the desired migration image"
+    return name, digests[0], None
+
+
 def migration_state(env: dict[str, Any]) -> tuple[str | None, str]:
     """State of the declared schema migration: ``committed``, ``pending`` (not started, so the
     change can still be cancelled), ``running``, ``failed``, or ``None`` when unknown.
@@ -1293,15 +1565,17 @@ def migration_state(env: dict[str, Any]) -> tuple[str | None, str]:
     handshake reports work compatibility ``compatible``.
     """
     d, r, u = env["desired"], env["running"], env["usable"]
-    if (why := _need(d.get("migration_job"), r.get("jobs"))):
+    if (why := _need(r.get("jobs"))):
         return None, why
-    job = d["migration_job"]["value"]
+    job, migration_digest, why = _current_shared_migration(env)
+    if why:
+        return None, why
     state = r["jobs"]["value"].get(job)
     if state is None:
-        if not _need(u.get("handshake"), r.get("image_digests"), d.get("migration_job_image_digest")):
+        if migration_digest and not _need(u.get("handshake"), r.get("image_digests")):
             work = (u["handshake"]["value"].get("domains") or {}).get("work", {})
             if (work.get("state") == "compatible"
-                    and r["image_digests"]["value"] == [d["migration_job_image_digest"]["value"]]):
+                    and r["image_digests"]["value"] == [migration_digest]):
                 return "committed", (f"Job {job} is absent from the cluster, but its image serves and the "
                                      "live handshake reports work compatibility 'compatible'")
         return None, (f"migration Job {job} is not in the cluster (TTL-deleted or never created) and the "
@@ -1362,8 +1636,8 @@ def derive_vuoro_shared_gate(env: dict[str, Any]) -> dict[str, Any]:
                   ("schema-migration", migration), ("image-rollout", rollout),
                   ("served-compatibility", served)],
                  ["desired.manifest_ref_is_remote_main", *(f"held.{n}" for n in SHARED_HOLDS),
-                  "running.kustomizations", "desired.deploying_repo_main_sha", "desired.migration_job",
-                  "running.jobs", "desired.image_digest", "running.image_digests", "usable.handshake",
+                  "running.kustomizations", "desired.deploying_repo_main_sha", "desired.migration_job", "desired.work_schema_pin",
+                  "running.jobs", "desired.work_migration_image_pin", "desired.image_digest", "running.image_digests", "usable.handshake",
                   "usable.catalog"])
     return {"next_blocking_gate": gate, "recovery_class": derive_vuoro_shared_recovery(env)}
 
@@ -1374,25 +1648,47 @@ def derive_vuoro_shared_recovery(env: dict[str, Any]) -> dict[str, Any]:
     is that schema forward-only, and which image is serving relative to the desired one and
     the one that introduced the schema."""
     d, r, doc = env["desired"], env["running"], env["document"]
-    inputs = ["desired.manifest_ref_is_remote_main", "desired.migration_job", "running.jobs",
-              "usable.handshake", "document.schema_forward_only", "desired.migration_job_image_digest",
+    inputs = ["desired.manifest_ref_is_remote_main", "desired.migration_job", "desired.work_schema_pin", "running.jobs",
+              "usable.handshake", "document.schema_forward_only", "desired.migration_job_image_digest", "desired.work_migration_image_pin",
               "desired.image_digest", "running.image_digests"]
     evidence = "derived from " + ", ".join(inputs)
     # Desired state read from a stale (or uncomparable) local ref cannot ground a recovery.
     fresh, why_stale = current_check(d.get("manifest_ref_is_remote_main"), "local origin/main")
     if fresh is None:
         return unknown(why_stale, "derived", evidence)
+    # A retained, completed GitOps Job is not necessarily the latest migration:
+    # operational cutovers can leave newer Jobs in the namespace outside Flux.
+    # Do not infer rollback compatibility from the older Job in that case.
+    if not _need(d.get("migration_job"), r.get("jobs")):
+        declared_job = d["migration_job"]["value"]
+        declared_version = _SHARED_MIGRATION_NAME.fullmatch(declared_job)
+        version = (d["work_schema_pin"]["value"] if _explicit_work_pin(d) and is_known(d.get("work_schema_pin"))
+                   else int(declared_version.group(1)) if declared_version else None)
+        if version is not None:
+            newer_jobs = sorted(
+                name for name in r["jobs"]["value"]
+                if (match := _SHARED_MIGRATION_NAME.fullmatch(name))
+                and int(match.group(1)) > version
+            )
+            if newer_jobs:
+                reference = f"explicit Work schema {version}" if _explicit_work_pin(d) else declared_job
+                return unknown(
+                    f"observed newer migration Job(s) {', '.join(newer_jobs)} than declared "
+                    f"{reference}; the declared migration cannot establish the current "
+                    "schema or rollback compatibility",
+                    "derived", evidence)
     state, detail = migration_state(env)
     if state is None or state in ("running", "failed"):
         return unknown(f"{detail}; no recovery class can be chosen until it is resolved", "derived", evidence)
     if state == "pending":
         return known({"class": "cancel", "basis": f"{detail}: revert the Git change and resume the "
                       "previous Kustomizations before it runs"}, "derived", evidence, None)
-    if (why := _need(doc.get("schema_forward_only"), d.get("migration_job_image_digest"),
-                     d.get("image_digest"), r.get("image_digests"))):
+    if (why := _need(doc.get("schema_forward_only"), d.get("image_digest"), r.get("image_digests"))):
         return unknown(why, "derived", evidence)
     running, desired_digest = r["image_digests"]["value"], d["image_digest"]["value"]
-    migration_digest = d["migration_job_image_digest"]["value"]
+    _, migration_digest, why = _current_shared_migration(env)
+    if why or not migration_digest:
+        return unknown(why or "migration image digest is not observed", "derived", evidence)
     if doc["schema_forward_only"]["value"]:
         if running == [migration_digest]:
             return known({"class": "forward-fix-or-restore",
@@ -1476,6 +1772,12 @@ def _parse_flux_source(r: dict[str, Any]) -> dict[str, Any]:
     raise ValueError("no GitRepository")
 
 
+def _minimize_flux_source(text: str) -> str:
+    """Keep only the GitRepository coordinates before probe redaction."""
+    spec = _parse_flux_source({"stdout": text})
+    return json.dumps({"kind": "GitRepository", "spec": spec})
+
+
 def _tag_tree_fact(probe: Probe, key: str, repo: Path, tag: str, remote_tags: dict[str, Any]
                    ) -> tuple[dict[str, Any], str | None]:
     """Whether the local tag is the remote's tag (same commit) and when that was observed."""
@@ -1500,7 +1802,7 @@ def collect_vuoro_cloud(probe: Probe, *, fetch: bool,
     desired: dict[str, Any] = {}
     canonical = _git_config(probe, "vuoro-cloud.canonical-remote", repo, "claude.canonicalRemote") or "origin"
     first = git(probe, "vuoro-cloud.flux-source.canonical", repo, "show",
-                f"{canonical}/main:{cfg['flux_source_file']}")
+                f"{canonical}/main:{cfg['flux_source_file']}", transform=_minimize_flux_source)
     source = from_probe(first, "artifact", _parse_flux_source)
     watched = None
     if is_known(source):
@@ -1517,7 +1819,7 @@ def collect_vuoro_cloud(probe: Probe, *, fetch: bool,
         if watched and watched != canonical:
             # The constraint Flux applies is the one on the remote it watches.
             second = git(probe, "vuoro-cloud.flux-source.watched", repo, "show",
-                         f"{watched}/main:{cfg['flux_source_file']}")
+                         f"{watched}/main:{cfg['flux_source_file']}", transform=_minimize_flux_source)
             source = from_probe(second, "artifact", _parse_flux_source)
         if watched:
             _, current, at = ref_current(probe, "vuoro-cloud.watched-main", repo, f"{watched}/main",
@@ -1564,14 +1866,15 @@ def collect_vuoro_cloud(probe: Probe, *, fetch: bool,
         desired["predicted_release_tag_tree_current"] = tree
         if is_known(tree):
             ref = f"refs/tags/{tag}"
-            files = manifest_files(probe, "vuoro-cloud.manifests", repo, ref, (cfg["apps_dir"],))
-            if is_known(files):
-                declared = declared_workloads(files["value"])
+            composition = probe.cloud_app_workloads(
+                "vuoro-cloud.composed-app-workloads", repo, desired["predicted_release_tag_sha"]["value"])
+            declared_fact = from_probe(composition, "artifact", _read_composed_workloads)
+            if is_known(declared_fact):
+                declared = declared_fact["value"]
                 desired["deployments"] = known(
-                    {n: {"replicas": v["replicas"], "images": v["images"]}
-                     for n, v in declared["deployments"].items()}, "artifact", files["evidence"], at)
+                    declared["deployments"], "artifact", declared_fact["evidence"], at)
             else:
-                desired["deployments"] = _carry(files, "artifact")
+                desired["deployments"] = declared_fact
             compat = git(probe, "vuoro-cloud.compat", repo, "show", f"{ref}:config/compatibility.json")
             desired["compatibility"] = from_probe(compat, "artifact", lambda r: json.loads(r["stdout"]))
             mirror = git(probe, "vuoro-cloud.compat-mirror", repo, "show",
@@ -1675,12 +1978,14 @@ def collect_vuoro_cloud(probe: Probe, *, fetch: bool,
     held["tenant_hold_review"] = _tenant_hold_review(
         _rollout_field(fleet, "maintenance_workspaces", lambda v: v, absent_maintenance),
         document["held_workspace_allowlist"])
-    running["tenant_runtime_pin"] = _rollout_field(
-        fleet, "runtime_image",
-        _runtime_digest,
-        "the tenant-runtime pin (VUORO_CLOUD_RUNTIME_IMAGE) exists only inside the SOPS-encrypted "
-        "vuoro-controller-runtime Secret and rollout/status has no digest-only `runtime_image` field "
-        "yet (requested from the vuoro-cloud lane); this report never decrypts secrets")
+    configured_pin, actual_pin = _tenant_runtime_pin_facts(fleet)
+    running["tenant_runtime_pin_configured"] = configured_pin
+    controller_pin = _observe_controller_pin(probe, cfg["kubeconfig"], cfg["namespace"], running)
+    if is_known(controller_pin):
+        actual_pin = controller_pin
+    else:
+        actual_pin["reason"] += "; " + controller_pin["reason"]
+    running["tenant_runtime_pin"] = actual_pin
     env = {"id": "vuoro-cloud", "kind": "cluster", "desired": desired, "running": running,
            "usable": usable, "held": held, "document": document, "receipts": {}}
     env["gate"] = derive_vuoro_cloud_gate(env)
@@ -1971,11 +2276,124 @@ def _self_use_result(status, expires, reason, first_failure, void, record_sha256
     return out
 
 
-def _runtime_digest(value: Any) -> str:
-    digest = value["digest"]
+CONFIGURED_RUNTIME_PIN_SOURCE = "compatibility-manifest:packages.vuoro-service"
+LEGACY_RUNTIME_PIN_SOURCE = "VUORO_CLOUD_RUNTIME_IMAGE"
+
+
+def _runtime_pin_configuration(value: Any) -> dict[str, str]:
+    """Validate only the two known reader-configuration wire contracts.
+
+    Neither response is a controller heartbeat or an applied runtime image.
+    A new owner observation type must be reviewed explicitly, not inferred
+    from a caller-supplied source string or extra fields.
+    """
+    if not isinstance(value, dict) or set(value) != {"digest", "source"}:
+        raise ValueError("runtime_image must contain exactly digest and source")
+    digest, pin_source = value["digest"], value["source"]
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
-        raise ValueError(f"not a sha256 digest: {digest!r}")
-    return digest
+        raise ValueError("runtime_image digest is not a complete sha256 digest")
+    if pin_source not in (CONFIGURED_RUNTIME_PIN_SOURCE, LEGACY_RUNTIME_PIN_SOURCE):
+        raise ValueError("runtime_image has an unreviewed source")
+    return {"digest": digest, "source": pin_source}
+
+
+def _controller_pin_receipt(logs: str) -> str:
+    """Only a unique, exact controller pin receipt paired with its manifest receipt."""
+    schemas = ("vuoro-controller-runtime-pin-loaded/v1", "vuoro-controller-manifest-loaded/v1")
+    rows: dict[str, list[dict]] = {schema: [] for schema in schemas}
+    for line in logs.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("schema_version"), str) and row["schema_version"] in rows:
+            rows[row["schema_version"]].append(row)
+    if any(len(values) != 1 for values in rows.values()):
+        raise ValueError("missing or duplicate controller startup receipt")
+    pin, manifest = (rows[schema][0] for schema in schemas)
+    if set(pin) != {"schema_version", "digest", "manifest_sha256"} or set(manifest) != {
+        "schema_version", "manifest_sha256", "tenant_schema_preferred"
+    } or not all(isinstance(pin[k], str) and DIGEST.fullmatch(pin[k]) for k in ("digest", "manifest_sha256")) or (
+        manifest["manifest_sha256"] != pin["manifest_sha256"]
+        or type(manifest["tenant_schema_preferred"]) is not int or manifest["tenant_schema_preferred"] <= 0
+    ):
+        raise ValueError("invalid controller startup receipt")
+    return pin["digest"]
+
+
+def _controller_identity(raw: dict[str, Any], pod: str) -> tuple:
+    meta, status = raw["metadata"], raw["status"]
+    owners = meta.get("ownerReferences", [])
+    containers = [c for c in status.get("containerStatuses", []) if c.get("name") == "controller"]
+    if (meta.get("name") != pod or meta.get("deletionTimestamp") or
+        meta.get("labels", {}).get("app.kubernetes.io/name") != "vuoro-tenant-controller" or
+        len(owners) != 1 or owners[0].get("kind") != "ReplicaSet" or
+        not owners[0].get("controller") or not owners[0].get("uid") or
+        status.get("phase") != "Running" or len(containers) != 1):
+        raise ValueError("not a live controller pod")
+    c = containers[0]
+    if (not meta.get("uid") or not c.get("ready") or not c.get("containerID") or
+        not digest_of(c.get("imageID")) or type(c.get("restartCount")) is not int or
+        not c.get("state", {}).get("running", {}).get("startedAt")):
+        raise ValueError("controller container identity unavailable")
+    return (meta["uid"], owners[0]["uid"], c["containerID"], c["imageID"],
+            c["restartCount"], c["state"]["running"]["startedAt"])
+
+
+def _observe_controller_pin(probe: Probe, kubeconfig: Path, namespace: str,
+                            running: dict[str, Any]) -> dict:
+    pods = running.get("pod_images")
+    if not is_known(pods):
+        return unknown("controller pods unavailable", "cluster", "controller startup pin")
+    candidates = [p["pod"] for p in pods["value"] if p.get("container") == "controller"
+                  and p.get("ready") and p.get("phase") == "Running"]
+    if len(candidates) != 1:
+        return unknown("expected one ready controller pod", "cluster", "controller startup pin")
+    pod = candidates[0]
+    before = kget(probe, "vuoro-cloud.controller-pin-before", kubeconfig, "pod", namespace, (pod,))
+    identity = from_probe(before, "cluster", lambda r: _controller_identity(_json_out(r), pod))
+    if not is_known(identity):
+        return identity
+    receipt = probe.cloud_controller_pin_receipt("vuoro-cloud.controller-pin-receipt", kubeconfig, namespace, pod)
+    actual = from_probe(receipt, "cluster", _json_out)
+    if not is_known(actual):
+        return actual
+    if not isinstance(actual["value"], str) or not DIGEST.fullmatch(actual["value"]):
+        return unknown("invalid controller runtime digest", "cluster", actual["evidence"])
+    after = kget(probe, "vuoro-cloud.controller-pin-after", kubeconfig, "pod", namespace, (pod,))
+    again = from_probe(after, "cluster", lambda r: _controller_identity(_json_out(r), pod))
+    if not is_known(again) or again["value"] != identity["value"]:
+        return unknown("controller pod/container changed during observation", "cluster", actual["evidence"])
+    return known(actual["value"], "cluster", f"{actual['evidence']} | stable pod/container identity before and after",
+                 actual["observed_at"])
+
+
+def _tenant_runtime_pin_facts(fleet: dict[str, Any]) -> tuple[dict, dict]:
+    # Preserve only what the authenticated reader actually says. Earlier
+    # releases emitted their own environment value; the new reader emits
+    # its mounted default manifest pin. Neither speaks for the controller
+    # process's consumed snapshot, even when all declared digests agree.
+    if not is_known(fleet):
+        configured = _carry(fleet, "live-api")
+    elif not isinstance(fleet["value"], dict) or fleet["value"].get("schema_version") != "vuoro-rollout-status/v1":
+        configured = unknown("rollout/status runtime_image schema is malformed or unreviewed",
+                             "live-api", fleet["evidence"], fleet["observed_at"])
+    elif fleet["value"].get("runtime_image") is None:
+        configured = unknown("rollout/status has no runtime_image observation; legacy SOPS values are not decrypted",
+                             "live-api", fleet["evidence"], fleet["observed_at"])
+    else:
+        configured = _rollout_field(fleet, "runtime_image", _runtime_pin_configuration,
+                                    "rollout/status has no runtime_image observation")
+
+    if is_known(configured):
+        label = configured["value"]["source"]
+        scope = ("reader's mounted default compatibility manifest" if label == CONFIGURED_RUNTIME_PIN_SOURCE
+                 else "legacy serving process's own environment")
+        reason = f"runtime_image describes the {scope}, not the controller's consumed pin; no controller-load observation"
+    else:
+        reason = "actual controller-consumed pin has no owner observation; " + configured["reason"]
+    actual = unknown(reason, "live-api", configured["evidence"], configured["observed_at"])
+    return configured, actual
 
 
 def _maintenance_labels(value: Any) -> list[str]:
@@ -2223,9 +2641,24 @@ def derive_vuoro_cloud_gate(env: dict[str, Any]) -> dict[str, Any]:
         return d["compatibility_mirror_agrees"]["value"], "compatibility mirror disagrees with config/compatibility.json"
 
     def pin():
-        if (why := _need(r.get("tenant_runtime_pin"), d.get("compatibility"))):
+        if (why := _need(d.get("compatibility"))):
             return None, why
         want = digest_of(d["compatibility"]["value"].get("packages", {}).get("vuoro-service"))
+        if want is None:
+            return None, "declared vuoro-service has no digest pin"
+        configured = r.get("tenant_runtime_pin_configured")
+        if is_known(configured):
+            try:
+                value = _runtime_pin_configuration(configured["value"])
+            except ValueError:
+                return None, "configured default runtime pin fact is malformed"
+            # Only the new common manifest source is authoritative for the
+            # configured default. Its mismatch is a concrete configuration
+            # drift; its match cannot establish the actually consumed pin.
+            if value["source"] == CONFIGURED_RUNTIME_PIN_SOURCE and value["digest"] != want:
+                return False, f"configured default tenant runtime pin {value['digest']} != declared {want} (not an applied-image observation)"
+        if (why := _need(r.get("tenant_runtime_pin"))):
+            return None, why
         have = r["tenant_runtime_pin"]["value"]
         return have == want, f"tenant runtime pin {have} != declared vuoro-service {want}"
 
@@ -2240,7 +2673,8 @@ def derive_vuoro_cloud_gate(env: dict[str, Any]) -> dict[str, Any]:
                  ["desired.flux_source_ref_is_remote_main", "desired.predicted_release_tag_tree_current", "desired.compatibility",
                   "running.served_compatibility", "desired.compatibility_mirror_agrees",
                   *(f"held.{n}" for n in CLOUD_HOLDS), "held.tenant_hold_review", "running.kustomizations",
-                  "desired.deployments", "running.pod_images", "usable.fleet_rollout", "running.tenant_runtime_pin"],
+                  "desired.deployments", "running.pod_images", "usable.fleet_rollout",
+                  "running.tenant_runtime_pin_configured", "running.tenant_runtime_pin"],
                  notes=tenant_hold_notes(h), notes_at="holds")
     return {"next_blocking_gate": gate, "recovery_class": derive_vuoro_cloud_recovery(env)}
 
@@ -2656,7 +3090,11 @@ def summarize(env: dict[str, Any]) -> dict[str, Any]:
     return {"facts": len(facts), "known": len(facts) - len(unknowns), "unknown": unknowns}
 
 
-def build_report(probe: Probe, envs: list[str], *, fetch: bool) -> dict[str, Any]:
+def build_report(probe: Probe, envs: list[str], *, fetch: bool,
+                 progress: Callable[[str, float], None] | None = None) -> dict[str, Any]:
+    if not probe.replay:  # every designated credential is known before any result is stored
+        probe.register_secret(_workspace_credential(VUORO_CLOUD["profile"])[0])
+        probe.register_secret(_read_credential(VUORO_CLOUD["operator_token_file"], "operator credential")[0])
     if fetch and any(e in HOSTS or e == "vuoro-cloud" for e in envs):
         git(probe, "agentops.fetch", ROOT, "fetch", "--quiet", "origin", "main", timeout=60)
     agentops_url = probe.run("agentops.remote-url", ["git", "-C", str(ROOT), "remote", "get-url", "origin"],
@@ -2667,31 +3105,172 @@ def build_report(probe: Probe, envs: list[str], *, fetch: bool) -> dict[str, Any
         agentops_main = unknown(agentops_url.get("error", "no origin remote"), "live-api",
                                 agentops_url.get("evidence", "git remote get-url origin"))
     head = _ref_sha(probe, "agentops.head", ROOT, "HEAD")
-    out = []
-    for env_id in envs:
+
+    def collect(env_id: str) -> dict[str, Any]:
+        started = time.monotonic()
         if env_id == "vuoro-shared":
             env = collect_vuoro_shared(probe, fetch=fetch)
         elif env_id == "vuoro-cloud":
             env = collect_vuoro_cloud(probe, fetch=fetch, agentops_main=agentops_main)
         else:
             env = collect_host(probe, env_id, agentops_main=agentops_main)
+        if progress:
+            progress(env_id, time.monotonic() - started)
+        return env
+
+    # Live probes are I/O bound (ssh, kubectl, http) and independent per environment, so run
+    # them side by side. A fetch rewrites shared refs and a replay is instant: stay sequential.
+    if len(envs) > 1 and not probe.replay and not fetch:
+        with ThreadPoolExecutor(max_workers=len(envs)) as pool:
+            out = list(pool.map(collect, envs))
+    else:
+        out = [collect(env_id) for env_id in envs]
+    # Stamped after collection, in input order, so a fact shared by environments (agentops_main)
+    # gets the same time on every run.
+    for env in out:
         stamp_derived(env)
         env["summary"] = summarize(env)
-        out.append(env)
     stamps = [f["observed_at"] for env in out for _, f in _walk_facts(env)]
     generated = max(stamps) if probe.replay and stamps else _now()
-    return {"schema_version": SCHEMA_VERSION, "generated_at": generated, "mode": probe.mode,
-            "generator": {"tool": "agentops estate status", "agentops_sha": head.get("value")},
-            "environments": out}
+    return with_overall({"schema_version": SCHEMA_VERSION, "generated_at": generated,
+                         "mode": probe.mode,
+                         "generator": {"tool": "agentops estate status", "agentops_sha": head.get("value")},
+                         "environments": out})
+
+
+REPORT_SCHEMA = "agentops.estate-status/v1"  # the operator-interface spelling of schema_version
+BRIEF_REASONS = 3
+BRIEF_ENVIRONMENTS = 12
+
+
+def render_brief(report: dict[str, Any], *, warning: str | None = None,
+                 elapsed: float | None = None) -> str:
+    """The default human view, at most 24 lines: verdict, one line per environment (blocked
+    first), the top reasons, the next command and where the full report is."""
+    roll = report.get("overall") or overall(report)
+    lines = render_verdict(report, elapsed)[:1]
+    if warning:
+        lines.append(_cell(warning.removeprefix("> **Warning:** "), 96))
+    order = {"blocked": 0, "unknown": 1, "clear": 2}
+    rows = sorted(roll["environments"], key=lambda r: order[r["state"]])  # stable within a state
+    width = max((len(_plain(row["id"])) for row in rows), default=0)
+    usable_by_env = {env["id"]: env.get("usable", {}) for env in report["environments"]}
+    cloud_access_unverified = False
+    for row in rows[:BRIEF_ENVIRONMENTS]:
+        gate = row["gate"] or ("unknown" if row["state"] == "unknown" else "none")
+        access = ""
+        if row["id"] == "vuoro-cloud" and row["state"] == "clear":
+            usable = usable_by_env[row["id"]]
+            for name in ("handshake", "catalog"):
+                fact = usable.get(name)
+                if not isinstance(fact, dict) or not is_known(fact):
+                    access = "; workspace access unverified"
+                    cloud_access_unverified = True
+                    break
+        lines.append(f"  {STATE_MARK[row['state']]} {_plain(row['id']):<{width}}  {row['state']:<8} "
+                     f"gate {_plain(gate)}; recovery {_plain(row['recovery_class'] or 'unknown')}{access}")
+    if len(rows) > BRIEF_ENVIRONMENTS:
+        lines.append(f"  … {len(rows) - BRIEF_ENVIRONMENTS} more (agentops estate status --all)")
+    open_rows = [r for r in rows if r["state"] != "clear"]
+    if open_rows:
+        lines.append("")
+        for row in open_rows[:BRIEF_REASONS]:
+            lines.append(f"  {_plain(row['id'])}: {_cell(row['detail'], 80)}")
+        if len(open_rows) > BRIEF_REASONS:
+            lines.append(f"  … {len(open_rows) - BRIEF_REASONS} more")
+    next_step = "nothing to fix"
+    if open_rows:
+        next_step = _plain(open_rows[0]["next"][0])
+    elif cloud_access_unverified:
+        next_step = "agentops estate status --env vuoro-cloud --all"
+    lines += ["", f"next: {next_step}", "full report: agentops estate status --all"]
+    return "\n".join(lines) + "\n"
+
+
+def with_overall(report: dict[str, Any]) -> dict[str, Any]:
+    """The report with its roll-up placed before the (long) environments, where a reader sees it."""
+    rest = {k: v for k, v in report.items() if k not in ("overall", "environments")}
+    version = rest.pop("schema_version", SCHEMA_VERSION)
+    rest.pop("schema", None)
+    head = {"schema_version": version, **({"schema": REPORT_SCHEMA} if version == SCHEMA_VERSION else {})}
+    return {**head, **rest, "overall": overall(report), "environments": report["environments"]}
+
+
+def _gates(env: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The environment's gate and recovery facts; a saved report lacking them reads as unknown."""
+    gate = env.get("gate") or {}
+    missing = unknown("not present in this report", "derived", "saved report")
+    return gate.get("next_blocking_gate") or missing, gate.get("recovery_class") or missing
+
+
+def overall(report: dict[str, Any]) -> dict[str, Any]:
+    """Roll the per-environment gates up: ``clear`` (no gate blocks), ``unknown`` (a gate could
+    not be evaluated) or ``blocked``, with the read-only command that shows why. Derived from
+    the gates, so a saved report that predates it can be given one."""
+    rows = []
+    for env in report["environments"]:
+        gate, recovery = _gates(env)
+        if not is_known(gate):
+            state, name, detail = "unknown", None, gate["reason"]
+        elif gate["value"]["gate"] == "none":
+            state, name, detail = "clear", None, None
+        else:
+            state, name, detail = "blocked", gate["value"]["gate"], gate["value"]["detail"]
+        row = {"id": env["id"], "state": state, "gate": name, "detail": detail,
+               "recovery_class": recovery["value"]["class"] if is_known(recovery) else None}
+        if state != "clear":
+            row["next"] = [f"agentops estate status --env {env['id']}"]
+            if name == "desired-current" or "remote-tracking" in (detail or ""):
+                row["next"].append(f"agentops estate status --env {env['id']} --fetch")
+        rows.append(row)
+    counts = {state: sum(r["state"] == state for r in rows) for state in ("clear", "unknown", "blocked")}
+    verdict = "blocked" if counts["blocked"] else "unknown" if counts["unknown"] else "clear"
+    return {"verdict": verdict, "counts": counts, "environments": rows}
 
 
 # ---------------------------------------------------------------- markdown
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CONTROL_KEEP_NL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+
+def _plain(value: Any) -> str:
+    """Text safe for a terminal: C0/C1 control characters and DEL become spaces."""
+    return _CONTROL.sub(" ", value if isinstance(value, str) else str(value))
+
+
+def _scalar(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value)
+
+
 def _cell(value: Any, limit: int = 160) -> str:
-    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
-    text = text.replace("|", "\\|").replace("\n", " ")
+    """One table cell. Text is clipped with an ellipsis; a structure is summarized whole
+    (`a=1, b=[3], +2 more`), never cut mid-JSON. The full value is in the --json report."""
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, dict):
+        parts = [f"{k}=" + (_scalar(v) if not isinstance(v, (dict, list)) else
+                            f"[{len(v)}]" if isinstance(v, list) else f"{{{len(v)}}}")
+                 for k, v in sorted(value.items())]
+        text = _fit(parts, limit)
+    elif isinstance(value, list):
+        text = _fit([_scalar(v) if not isinstance(v, (dict, list)) else "{…}" for v in value], limit) \
+            if all(not isinstance(v, (dict, list)) for v in value) else f"{len(value)} items"
+    else:
+        text = _scalar(value)
+    text = _plain(text).replace("|", "\\|")
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _fit(parts: list[str], limit: int) -> str:
+    """Join whole parts while they fit, then say how many were left out."""
+    shown: list[str] = []
+    for i, part in enumerate(parts):
+        if shown and len(", ".join([*shown, part])) + len(f", +{len(parts) - i} more") > limit:
+            return ", ".join(shown) + f", +{len(parts) - i} more"
+        shown.append(part)
+    return ", ".join(shown)
 
 
 def report_age_warning(report: dict[str, Any], now: datetime | None = None) -> str:
@@ -2721,8 +3300,31 @@ def saved_report_age(report: dict[str, Any], now: datetime | None = None) -> dic
             "warning": report_age_warning(report, now).removeprefix("> **Warning:** ")}
 
 
-def render_markdown(report: dict[str, Any], *, warning: str | None = None) -> str:
-    lines = [f"# Estate status ({report['generated_at']})", ""]
+STATE_MARK = {"clear": "●", "unknown": "◌", "blocked": "✗"}
+
+
+def render_verdict(report: dict[str, Any], elapsed: float | None = None) -> list[str]:
+    """The answer first: `Estate: ✗ blocked · 2 clear, 1 unknown, 1 blocked · 12.3s`, then one
+    line per environment that is not clear, each with the command that shows why."""
+    roll = report.get("overall") or overall(report)
+    counts = roll["counts"]
+    took = f" · {elapsed:.1f}s" if elapsed is not None else ""
+    lines = [f"Estate: {STATE_MARK[roll['verdict']]} {roll['verdict']} · "
+             f"{counts['clear']} clear, {counts['unknown']} unknown, {counts['blocked']} blocked "
+             f"of {len(roll['environments'])}{took}"]
+    width = max((len(_plain(row["id"])) for row in roll["environments"]), default=0)
+    for row in roll["environments"]:
+        if row["state"] == "clear":
+            continue
+        why = row["detail"] if row["state"] == "unknown" else f"{row['gate']}: {row['detail']}"
+        lines += [f"  {STATE_MARK[row['state']]} {_plain(row['id']):<{width}}  {row['state']:<8} {_cell(why, 96)}",
+                  *(f"    next: {_plain(cmd)}" for cmd in row["next"])]
+    return lines
+
+
+def render_markdown(report: dict[str, Any], *, warning: str | None = None,
+                    elapsed: float | None = None) -> str:
+    lines = [*render_verdict(report, elapsed), "", f"# Estate status ({report['generated_at']})", ""]
     if warning:
         lines += [warning, ""]
     lines += [f"Generated by `{report['generator']['tool']}` at agentops "
@@ -2731,16 +3333,16 @@ def render_markdown(report: dict[str, Any], *, warning: str | None = None) -> st
               "| Environment | Next blocking gate | Recovery class | Known / facts |",
               "|---|---|---|---|"]
     for env in report["environments"]:
-        gate, rec = env["gate"]["next_blocking_gate"], env["gate"]["recovery_class"]
-        gate_txt = gate["value"]["gate"] if is_known(gate) else "unknown"
-        rec_txt = rec["value"]["class"] if is_known(rec) else "unknown"
-        lines.append(f"| {env['id']} | {gate_txt} | {rec_txt} | "
+        gate, rec = _gates(env)
+        gate_txt = _cell(gate["value"]["gate"]) if is_known(gate) else "unknown"
+        rec_txt = _cell(rec["value"]["class"]) if is_known(rec) else "unknown"
+        lines.append(f"| {_cell(env['id'])} | {gate_txt} | {rec_txt} | "
                      f"{env['summary']['known']} / {env['summary']['facts']} |")
     for env in report["environments"]:
-        lines += ["", f"## {env['id']} ({env['kind']})", ""]
+        lines += ["", f"## {_plain(env['id'])} ({_plain(env['kind'])})", ""]
         if env.get("operator_self_use"):
             lines.append(f"- **Operator self-use:** {env['operator_self_use']['label']}")
-        gate, rec = env["gate"]["next_blocking_gate"], env["gate"]["recovery_class"]
+        gate, rec = _gates(env)
         lines.append(f"- **Next blocking gate:** " + (
             f"`{gate['value']['gate']}` — {gate['value']['detail']}" if is_known(gate)
             else f"unknown — {gate['reason']}"))
@@ -2753,10 +3355,13 @@ def render_markdown(report: dict[str, Any], *, warning: str | None = None) -> st
                 continue
             lines += ["", f"### {section.capitalize()}", "",
                       "| Fact | Value | Source | Observed | Evidence |", "|---|---|---|---|---|"]
+            previous = None
             for name, fact in facts.items():
                 value = fact["value"] if is_known(fact) else f"**unknown**: {fact['reason']}"
+                evidence = "ditto" if fact["evidence"] == previous else _cell(fact["evidence"], 120)
+                previous = fact["evidence"]
                 lines.append(f"| {name} | {_cell(value, 220 if not is_known(fact) else 160)} | "
-                             f"{fact['source']} | {fact['observed_at']} | {_cell(fact['evidence'], 120)} |")
+                             f"{fact['source']} | {fact['observed_at']} | {evidence} |")
         rows = [(name, fact) for name, fact in (env.get("receipts") or {}).items()]
         if rows:
             lines += ["", "### Qualification receipts", ""]
@@ -2771,10 +3376,48 @@ def render_markdown(report: dict[str, Any], *, warning: str | None = None) -> st
         if env["summary"]["unknown"]:
             lines += ["", "### Unknown facts", ""]
             lines += [f"- `{u['fact']}`: {u['reason']}" for u in env["summary"]["unknown"]]
-    return "\n".join(lines) + "\n"
+    return _CONTROL_KEEP_NL.sub(" ", "\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------- CLI
+
+
+def _saved_report_problem(report: Any) -> str | None:
+    """First structural reason a --from file cannot be rendered, or None. Only what the
+    renderers rely on is checked; unknown extra fields are left to the emit guard."""
+    if not isinstance(report, dict):
+        return f"top level is {type(report).__name__}, not an object"
+    if not isinstance(report.get("generated_at"), str):
+        return "generated_at is missing or not a string"
+    if not isinstance(report.get("environments"), list):
+        return "environments is missing or not a list"
+    for i, env in enumerate(report["environments"]):
+        if not isinstance(env, dict) or not isinstance(env.get("id"), str) or not env["id"]:
+            return f"environments[{i}] has no string id"
+        for section in ("desired", "running", "usable", "held", "document", "receipts"):
+            if not isinstance(env.get(section, {}), dict):
+                return f"environments[{i}].{section} is not an object"
+        for path, fact in _walk_facts(env):
+            if fact == GUARD_PLACEHOLDER:  # a field an earlier emission redacted
+                continue
+            if not isinstance(fact, dict) or fact.get("status") not in ("known", "unknown"):
+                return f"environments[{i}] fact {path} has no known/unknown status"
+            if fact["status"] == "unknown" and not isinstance(fact.get("reason"), str):
+                return f"environments[{i}] fact {path} is unknown without a reason"
+    return None
+
+
+def load_saved_report(path: Path) -> tuple[dict[str, Any] | None, str]:
+    """A saved report for --from, or the one-line reason it cannot be used. A report that
+    predates `gate` still loads (it reads as unknown)."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as error:
+        return None, f"cannot read {path}: {type(error).__name__}"
+    problem = _saved_report_problem(report)
+    if problem:
+        return None, f"{path} is not an estate-status/v1 report: {_plain(problem)}"
+    return report, ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2783,21 +3426,40 @@ def main(argv: list[str] | None = None) -> int:
         args = args[1:]
     parser = argparse.ArgumentParser(
         prog="agentops estate status",
-        description="Read-only per-environment desired/running/usable/held status with evidence.")
+        description="Read-only per-environment desired/running/usable/held status with evidence. "
+                    "Probes take 10-20 s live; --env scopes to one environment.",
+        epilog="Examples:\n"
+               "  agentops estate status                  # verdict, one line per environment, next step\n"
+               "  agentops estate status --all            # the full evidence report\n"
+               "  agentops estate status --env devbox     # one environment, faster\n"
+               "  agentops estate status --json           # estate-status/v1 for agents (has `overall`)\n"
+               "  agentops estate status --exit-code      # for scripts: 1 blocked, 3 unknown\n\n"
+               "Exit status: 0 ok; with --exit-code also 1 a gate blocks, 3 a gate is unknown;\n"
+               "2 usage.",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env", action="append", choices=ENVIRONMENTS,
                         help="environment to report (repeatable; default: all)")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="emit estate-status/v1 JSON")
     output.add_argument("--markdown", action="store_true", help="emit Markdown (the default)")
-    parser.add_argument("--from", dest="from_file", type=Path,
+    parser.add_argument("--exit-code", action="store_true",
+                        help="exit 1 when a gate blocks, 3 when one is unknown (default: always 0)")
+    parser.add_argument("--from", dest="from_file", type=Path, metavar="FILE",
                         help="render a saved estate-status/v1 JSON report instead of probing")
     parser.add_argument("--fetch", action="store_true",
                         help="git fetch the deploying repos' remote-tracking refs first")
-    parser.add_argument("--record", type=Path, help="write every probe result (redacted) to DIR")
-    parser.add_argument("--replay", type=Path, help="answer every probe from fixtures in DIR")
+    parser.add_argument("--all", action="store_true", dest="full",
+                        help="print the full Markdown report instead of the short summary")
+    parser.add_argument("--record", type=Path, metavar="DIR", help="write every probe result (redacted) to DIR")
+    parser.add_argument("--replay", type=Path, metavar="DIR", help="answer every probe from fixtures in DIR")
     ns = parser.parse_args(args)
+    started = time.monotonic()
+    elapsed = None
     if ns.from_file:
-        report = json.loads(ns.from_file.read_text(encoding="utf-8"))
+        report, problem = load_saved_report(ns.from_file)
+        if report is None:
+            print(f"agentops estate status: {problem}", file=sys.stderr)
+            return 2
         if ns.env:
             kept = [i for i, e in enumerate(report["environments"]) if e["id"] in ns.env]
             report["environments"] = [report["environments"][i] for i in kept]
@@ -2807,14 +3469,26 @@ def main(argv: list[str] | None = None) -> int:
         if ns.record and ns.replay:
             parser.error("--record and --replay are exclusive")
         probe = Probe(record=ns.record, replay=ns.replay)
-        report = build_report(probe, ns.env or list(ENVIRONMENTS), fetch=ns.fetch and not ns.replay)
+        envs = ns.env or list(ENVIRONMENTS)
+        progress = None
+        if sys.stderr.isatty() and not ns.replay:
+            print(f"probing {len(envs)} environment(s): {', '.join(envs)}", file=sys.stderr)
+            progress = lambda env_id, seconds: print(f"  ● {env_id} done in {seconds:.1f}s", file=sys.stderr)
+        report = build_report(probe, envs, fetch=ns.fetch and not ns.replay, progress=progress)
+        elapsed = None if ns.replay else time.monotonic() - started  # replays stay reproducible
     if ns.from_file:
         report["saved_report_age"] = saved_report_age(report)
+        report = with_overall(report)  # derived from the gates; older saved reports lack it
     report = guard_report(report)
     if ns.json:
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=False) + "\n")
     else:
-        sys.stdout.write(render_markdown(report, warning=report_age_warning(report) if ns.from_file else None))
+        render = render_markdown if ns.full else render_brief
+        sys.stdout.write(render(report, warning=report_age_warning(report) if ns.from_file else None,
+                                elapsed=elapsed))
+    if ns.exit_code:
+        verdict = report["overall"]["verdict"]
+        return {"blocked": 1, "unknown": 3}.get(verdict, 0)
     return 0
 
 

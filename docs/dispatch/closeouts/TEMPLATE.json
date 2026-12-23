@@ -21,5 +21,6 @@
     "findings": { "blocker": 0, "major": 0, "minor": 0 }
   },
   "repairs": { "count": 0, "by": "none" },
-  "cost": { "usd": null, "tokens": null, "basis": "unknown" }
+  "cost": { "usd": null, "tokens": null, "basis": "unknown" },
+  "artifact_sets": []
 }

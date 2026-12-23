@@ -13,6 +13,7 @@ import importlib.util
 import json
 import math
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,34 @@ OTHER = "sha256:" + "1" * 64
 
 
 class CloudCredentialHardeningTests(unittest.TestCase):
+    def test_flux_source_observation_survives_redaction_of_unrelated_document(self):
+        manifest = """\
+kind: GitRepository
+spec:
+  url: https://example.test/org/project
+  ref: {tag: v1}
+---
+kind: Kustomization
+metadata: {name: project-operators, namespace: flux-system}
+"""
+        probe = estate.Probe()
+        probe.register_secret("synthetic-operator-proof")
+        with mock.patch.object(estate.subprocess, "run", return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=manifest, stderr=""
+        )):
+            unfiltered = estate.git(probe, "unfiltered", Path("."), "show", "main:source.yaml")
+            self.assertFalse(estate.is_known(estate.from_probe(
+                unfiltered, "artifact", estate._parse_flux_source,
+            )))
+            result = estate.git(
+                probe, "flux-source", Path("."), "show", "main:source.yaml",
+                transform=estate._minimize_flux_source,
+            )
+        self.assertNotIn("operators", result["stdout"])
+        self.assertEqual(estate._parse_flux_source(result), {
+            "url": "https://example.test/org/project", "ref": {"tag": "v1"},
+        })
+
     def credential(self, raw, mode=0o600, symlink=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -304,6 +333,8 @@ class ReplayedLiveRunTests(unittest.TestCase):
         self.assertEqual(d["predicted_release_tag"]["value"], "v0.1.0-poc.76")
         self.assertIn("selected (predicted)", d["predicted_release_tag"]["evidence"])
         self.assertTrue(d["predicted_release_tag_tree_current"]["value"])
+        self.assertEqual(d["deployments"]["status"], "unknown")
+        self.assertIn("no recorded fixture", d["deployments"]["reason"])
         self.assertEqual(d["previous_release_tag"]["value"], "v0.1.0-poc.75")
         self.assertIs(d["compatibility_discriminates"]["value"], False)
         self.assertIs(d["compatibility_mirror_agrees"]["value"], True)
@@ -311,8 +342,11 @@ class ReplayedLiveRunTests(unittest.TestCase):
         self.assertIn("vuoro-cloud@v0.1.0-poc.76:src/vuoro_cloud/release.py", d["release_report_card"]["evidence"])
         pin = self.envs["vuoro-cloud"]["running"]["tenant_runtime_pin"]
         self.assertEqual(pin["status"], "unknown")
-        self.assertIn("SOPS", pin["reason"])
+        self.assertIn("controller-consumed", pin["reason"])
         self.assertIn("runtime_image", pin["reason"])
+        configured = self.envs["vuoro-cloud"]["running"]["tenant_runtime_pin_configured"]
+        self.assertEqual(configured["status"], "unknown")
+        self.assertIn("SOPS", configured["reason"])
 
     def test_no_secret_decryption_probe_was_recorded(self):
         names = {p.name for p in FIXTURES.iterdir()}
@@ -421,10 +455,112 @@ class VuoroSharedDerivationTests(unittest.TestCase):
         self.env["running"]["image_digests"] = k([OTHER])
         self.assertEqual(self.recovery()["value"]["class"], "image-revert")
 
+    def test_newer_runtime_migration_invalidates_declared_recovery_basis(self):
+        self.env["desired"]["image_digest"] = k(OTHER)
+        self.env["running"]["image_digests"] = k([OTHER])
+        jobs = self.env["running"]["jobs"]["value"]
+        for state in (
+            {"complete": True, "started": True},
+            {"active": 1, "started": True},
+            {"failed": True, "started": True},
+            {"complete": False, "started": False},
+        ):
+            with self.subTest(state=state):
+                jobs["vuoro-work-migrate-v27"] = state
+                result = self.recovery()
+                self.assertEqual(result["status"], "unknown")
+                self.assertIn("vuoro-work-migrate-v27", result["reason"])
+                self.assertIn("vuoro-work-migrate-v25", result["reason"])
+                # Deployment conformance and rollback assurance are independent.
+                self.assertEqual(self.gate()["value"]["gate"], "none")
+
+    def test_older_runtime_migration_does_not_invalidate_declared_basis(self):
+        jobs = self.env["running"]["jobs"]["value"]
+        jobs["vuoro-work-migrate-v18"] = {"complete": True}
+        self.assertEqual(self.recovery()["value"]["class"], "forward-fix-or-restore")
+
     def test_unknown_forward_only_is_unknown_not_assumed(self):
         self.env["document"]["schema_forward_only"] = estate.unknown("no marker", "document", "t", T)
         result = self.recovery()
         self.assertEqual((result["status"], result["reason"]), ("unknown", "no marker"))
+
+    def test_explicit_schema_pin_joins_exact_observed_operational_job(self):
+        d, r = self.env["desired"], self.env["running"]
+        d["work_schema_pin_source"] = k("deployment-annotation")
+        d["work_schema_pin"] = k(35)
+        # The historical declarative migration remains intact; it is not
+        # treated as the current operational migration or rollback basis.
+        self.assertEqual(d["migration_job"]["value"], "vuoro-work-migrate-v25")
+        jobs = r["jobs"]["value"]
+        name = "vuoro-work-migrate-v35-fixture-attempt"
+        jobs[name] = {"complete": True, "started": True,
+                      "images": {"owner": "example.invalid/service@" + d["image_digest"]["value"]}}
+        self.assertEqual(self.gate()["value"]["gate"], "none")
+        result = self.recovery()
+        self.assertEqual(result["value"]["class"], "forward-fix-or-restore")
+        self.assertIn(name, result["value"]["basis"])
+        self.assertEqual(self.env["usable"]["work_schema_version"]["status"], "unknown")
+
+    def test_same_schema_runtime_binds_retained_migration_image_separately(self):
+        d, r = self.env["desired"], self.env["running"]
+        d["work_schema_pin_source"] = k("deployment-annotation")
+        d["work_schema_pin"] = k(35)
+        d["work_migration_image_pin"] = k(OTHER)
+        name = "vuoro-work-migrate-v35-fixture-attempt"
+        r["jobs"]["value"][name] = {"complete": True, "started": True,
+                                      "images": {"owner": "example.invalid/service@" + OTHER}}
+        self.assertEqual(self.gate()["value"]["gate"], "none")
+        self.assertEqual(self.recovery()["value"]["class"], "image-revert")
+        d["work_migration_image_pin"] = estate.unknown("malformed migration image pin", "artifact", "t", T)
+        self.assertEqual(self.gate()["status"], "unknown")
+        d["work_migration_image_pin"] = k(d["image_digest"]["value"])
+        self.assertEqual(self.gate()["status"], "unknown")
+
+    def test_explicit_schema_pin_is_not_migration_evidence_by_itself(self):
+        d, r = self.env["desired"], self.env["running"]
+        d["work_schema_pin_source"] = k("deployment-annotation")
+        d["work_schema_pin"] = k(35)
+        self.assertEqual(self.gate()["status"], "unknown")
+        self.assertEqual(self.recovery()["status"], "unknown")
+        self.assertIn("exactly one", self.gate()["reason"])
+        jobs = r["jobs"]["value"]
+        name = "vuoro-work-migrate-v35-fixture-attempt"
+        jobs[name] = {"complete": True, "started": True, "images": {"owner": "example.invalid/service@" + OTHER}}
+        self.assertIn("image does not bind", self.gate()["reason"])
+        jobs[name]["images"] = {"owner": "example.invalid/service@" + d["image_digest"]["value"]}
+        jobs["vuoro-work-migrate-v35-another"] = dict(jobs[name])
+        self.assertEqual(self.gate()["status"], "unknown")
+        del jobs["vuoro-work-migrate-v35-another"]
+        jobs["vuoro-work-migrate-v36-newer"] = {"complete": True}
+        self.assertIn("newer migration", self.gate()["reason"])
+        self.assertIn("explicit Work schema 35", self.recovery()["reason"])
+
+    def test_legacy_recovery_recognizes_operational_attempt_suffix(self):
+        self.env["running"]["jobs"]["value"]["vuoro-work-migrate-v35-fixture"] = {"complete": True}
+        recovery = self.recovery()
+        self.assertEqual(recovery["status"], "unknown")
+        self.assertIn("vuoro-work-migrate-v35-fixture", recovery["reason"])
+
+    def test_declared_workloads_retains_only_explicit_work_schema_annotation(self):
+        y = """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture
+  annotations:
+    appservice.kotona.app/work-schema: "35"
+    appservice.kotona.app/work-migration-image-digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    irrelevant: fixture
+spec:
+  template:
+    spec:
+      containers:
+      - name: service
+        image: example.invalid/service
+"""
+        deploy = estate.declared_workloads({"deployment.yaml": y})["deployments"]["fixture"]
+        self.assertEqual(deploy["work_schema_annotation"], "35")
+        self.assertEqual(deploy["work_migration_image_annotation"], "sha256:" + "a" * 64)
+        self.assertNotIn("annotations", deploy)
 
     def test_holds(self):
         cases = [
@@ -485,6 +621,9 @@ def cloud_full_env(**overrides):
     env = env_copy("vuoro-cloud")
     d, r, h, us = env["desired"], env["running"], env["held"], env["usable"]
     tag, sha = d["predicted_release_tag"]["value"], d["predicted_release_tag_sha"]["value"]
+    # The historical capture does not contain a composition probe. Explicitly
+    # supply the observed workload needed by these synthetic gate scenarios.
+    d["deployments"] = k({"vuoro-gateway": {"replicas": 1, "images": {"gateway": f"gateway@{OTHER}"}}})
     r["kustomizations"] = k({n: {"suspend": False, "ready": "True", "reason": "ReconciliationSucceeded",
                                  "last_applied_revision": f"{tag}@sha1:{sha}"}
                              for n in estate.VUORO_CLOUD["kustomizations"]})
@@ -500,6 +639,132 @@ def cloud_full_env(**overrides):
     r["tenant_runtime_pin"] = k(estate.digest_of(d["compatibility"]["value"]["packages"]["vuoro-service"]))
     us["fleet_rollout"]["value"]["converged"] = True
     return env
+
+
+class CloudCompositionTests(unittest.TestCase):
+    def make_release(self, repo: Path, *, resource="../../apps/active") -> str:
+        def write(relative, text):
+            path = repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        write(estate.VUORO_CLOUD["flux_source_file"], """apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: vuoro-cloud-apps, namespace: flux-system}
+spec:
+  path: ./clusters/app-release
+  sourceRef: {kind: GitRepository, name: vuoro-cloud}
+""")
+        write("clusters/app-release/kustomization.yaml", f"""apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [{resource}]
+replicas: [{{name: active, count: 3}}]
+""")
+        for name in ("active", "staged"):
+            write(f"apps/{name}/kustomization.yaml", """apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml, secret.yaml]
+""")
+            write(f"apps/{name}/deployment.yaml", f"""apiVersion: apps/v1
+kind: Deployment
+metadata: {{name: {name}}}
+spec:
+  selector: {{matchLabels: {{app: {name}}}}}
+  template:
+    metadata: {{labels: {{app: {name}}}}}
+    spec:
+      containers:
+        - name: service
+          image: service@{OTHER}
+          env: [{{name: PASSWORD, value: fixture-not-for-recording}}]
+""")
+            write(f"apps/{name}/secret.yaml", """apiVersion: v1
+kind: Secret
+metadata: {name: test-secret}
+stringData: {opaque: fixture-not-for-recording}
+""")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "--", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+                        "commit", "-qm", "fixture"], check=True)
+        return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                       text=True).strip()
+
+    @unittest.skipUnless(shutil.which("kubectl"), "local Kustomize renderer unavailable")
+    def test_composition_uses_pinned_root_and_keeps_only_effective_workloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "source"
+            sha = self.make_release(repo)
+            # Uncommitted changes are not source evidence.
+            (repo / "clusters/app-release/kustomization.yaml").write_text("invalid: worktree")
+            record = root / "fixtures"
+            fact = estate.Probe(record=record).cloud_app_workloads("composition", repo, sha)
+            self.assertTrue(fact["ok"], fact.get("error"))
+            value = estate._read_composed_workloads(fact)
+            self.assertEqual(value, {"deployments": {
+                "active": {"replicas": 3, "images": {"service": f"service@{OTHER}"}},
+            }, "cronjobs": {}})
+            self.assertNotIn("fixture-not-for-recording", (record / "composition.json").read_text())
+
+    def test_missing_safe_archive_support_is_unknown_without_running_commands(self):
+        with mock.patch.object(estate.tarfile, "data_filter", None), \
+             mock.patch.object(estate.subprocess, "run") as run:
+            fact = estate.Probe().cloud_app_workloads("composition", Path("."), "a" * 40)
+        self.assertFalse(fact["ok"])
+        self.assertIn("safe tar extraction", fact["error"])
+        run.assert_not_called()
+
+    def test_external_base_fails_before_renderer_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "source"
+            sha = self.make_release(repo, resource="https://example.invalid/repo/manifests")
+            run = estate.subprocess.run
+            with mock.patch.object(estate.subprocess, "run", wraps=run) as traced:
+                fact = estate.Probe().cloud_app_workloads("composition", repo, sha)
+            self.assertFalse(fact["ok"])
+            self.assertIn("complete local tree", fact["error"])
+            self.assertEqual([call.args[0][0] for call in traced.call_args_list], ["git", "git"])
+
+    def test_renderer_failure_cannot_record_manifest_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "source"
+            sha = self.make_release(repo)
+            run = estate.subprocess.run
+
+            def run_with_failed_renderer(argv, **kwargs):
+                if argv[0] == "kubectl":
+                    return subprocess.CompletedProcess(argv, 1, stdout=b"fixture-not-for-recording",
+                                                       stderr=b"fixture-not-for-recording")
+                return run(argv, **kwargs)
+
+            record = root / "fixtures"
+            with mock.patch.object(estate.subprocess, "run", side_effect=run_with_failed_renderer):
+                fact = estate.Probe(record=record).cloud_app_workloads("composition", repo, sha)
+            self.assertFalse(fact["ok"])
+            self.assertEqual(fact["error"], "local Kustomize application build failed")
+            self.assertNotIn("fixture-not-for-recording", (record / "composition.json").read_text())
+
+    def test_replayed_composition_feeds_desired_and_empty_evidence_is_unknown(self):
+        for deployments, expected in (({"active": {"replicas": 3, "images": {"service": "service"}}},
+                                       "known"), ({}, "unknown")):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                record = Path(tmp)
+                for path in FIXTURES.iterdir():
+                    (record / path.name).write_text(path.read_text())
+                (record / "vuoro-cloud.composed-app-workloads.json").write_text(json.dumps({
+                    "ok": True, "stdout": json.dumps({"deployments": deployments, "cronjobs": {}}),
+                    "evidence": "composed fixture", "observed_at": T,
+                }))
+                env = by_id(replay(["vuoro-cloud"], directory=record))["vuoro-cloud"]
+                fact = env["desired"]["deployments"]
+                self.assertEqual(fact["status"], expected)
+                if expected == "known":
+                    self.assertEqual(fact["value"], deployments)
+                else:
+                    self.assertEqual(env["gate"]["next_blocking_gate"]["status"], "unknown")
 
 
 class VuoroCloudDerivationTests(unittest.TestCase):
@@ -582,31 +847,118 @@ class VuoroCloudDerivationTests(unittest.TestCase):
         env["running"]["tenant_runtime_pin"] = k("sha256:" + "3" * 64)
         self.assertEqual(gate_of(estate.derive_vuoro_cloud_gate, env)["value"]["gate"], "tenant-runtime-pin")
 
-    def test_requested_rollout_fields_make_both_facts_observable(self):
-        want = None
-
-        def edit(fixture):
-            body = json.loads(fixture["body"])
-            body["maintenance_workspaces"] = [{"id": "ws1", "state": "MAINTENANCE", "maintenance_mode": True,
-                                                    "since": "2026-10-13T00:00:00Z"}]
-            body["runtime_image"] = {"digest": want, "source": "VUORO_CLOUD_RUNTIME_IMAGE"}
-            fixture["body"] = json.dumps(body)
-
+    def test_runtime_image_reports_only_reader_configuration_on_each_known_source(self):
         base = env_copy("vuoro-cloud")
         want = estate.digest_of(base["desired"]["compatibility"]["value"]["packages"]["vuoro-service"])
-        env = by_id(replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit}))["vuoro-cloud"]
-        self.assertEqual(env["held"]["tenants_in_maintenance"]["value"],
-                         ["ws1 (state=MAINTENANCE, maintenance_mode=True, since=2026-10-13T00:00:00Z)"])
-        self.assertEqual(env["running"]["tenant_runtime_pin"]["value"], want)
+        for label, scope in (
+            (estate.LEGACY_RUNTIME_PIN_SOURCE, "legacy serving process"),
+            (estate.CONFIGURED_RUNTIME_PIN_SOURCE, "mounted default compatibility manifest"),
+        ):
+            with self.subTest(source=label):
+                def edit(fixture):
+                    body = json.loads(fixture["body"])
+                    body["maintenance_workspaces"] = [{"id": "ws1", "state": "MAINTENANCE", "maintenance_mode": True,
+                                                        "since": "2026-10-13T00:00:00Z"}]
+                    body["runtime_image"] = {"digest": want, "source": label}
+                    fixture["body"] = json.dumps(body)
 
-    def test_malformed_runtime_image_is_unknown(self):
+                report = replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit})
+                self.assertEqual(schema_check.validate(report, SCHEMA), [])
+                env = by_id(report)["vuoro-cloud"]
+                self.assertEqual(env["held"]["tenants_in_maintenance"]["value"],
+                                 ["ws1 (state=MAINTENANCE, maintenance_mode=True, since=2026-10-13T00:00:00Z)"])
+                configured = env["running"]["tenant_runtime_pin_configured"]
+                actual = env["running"]["tenant_runtime_pin"]
+                self.assertEqual(configured["value"], {"digest": want, "source": label})
+                self.assertEqual(configured["source"], "live-api")
+                self.assertFalse(estate.is_known(actual))
+                self.assertIn(scope, actual["reason"])
+                self.assertIn("no controller-load observation", actual["reason"])
+                self.assertIsNone(actual["value"])
+                self.assertIn("tenant_runtime_pin_configured", estate.render_markdown(report))
+
+    def test_malformed_and_unreviewed_runtime_image_is_unknown(self):
+        good = {"digest": "sha256:" + "a" * 64, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE}
+        for value in ({"digest": "latest"}, {"digest": good["digest"]},
+                      good | {"digest": "latest"}, good | {"source": "controller-loaded"},
+                      good | {"instance_id": "fabricated-controller"}, [], None):
+            with self.subTest(value=value):
+                def edit(fixture):
+                    body = json.loads(fixture["body"])
+                    body["runtime_image"] = value
+                    fixture["body"] = json.dumps(body)
+
+                report = replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit})
+                self.assertEqual(schema_check.validate(report, SCHEMA), [])
+                running = by_id(report)["vuoro-cloud"]["running"]
+                for fact in ("tenant_runtime_pin_configured", "tenant_runtime_pin"):
+                    self.assertFalse(estate.is_known(running[fact]))
+                    self.assertIn("malformed" if value is not None else "no runtime_image observation",
+                                  running[fact]["reason"])
+
+    def test_unreviewed_rollout_schema_cannot_establish_configured_pin(self):
         def edit(fixture):
             body = json.loads(fixture["body"])
-            body["runtime_image"] = {"digest": "latest"}
+            body["schema_version"] = "vuoro-rollout-status/v99"
+            body["runtime_image"] = {"digest": "sha256:" + "a" * 64,
+                                     "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE}
             fixture["body"] = json.dumps(body)
+        report = replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit})
+        self.assertEqual(schema_check.validate(report, SCHEMA), [])
+        running = by_id(report)["vuoro-cloud"]["running"]
+        self.assertFalse(estate.is_known(running["tenant_runtime_pin_configured"]))
+        self.assertIn("schema is malformed or unreviewed", running["tenant_runtime_pin"]["reason"])
 
-        env = by_id(replay_edited(["vuoro-cloud"], {"vuoro-cloud.rollout-status.json": edit}))["vuoro-cloud"]
-        self.assertIn("malformed", env["running"]["tenant_runtime_pin"]["reason"])
+    def test_legacy_reader_mismatch_is_not_an_actual_running_pin_mismatch(self):
+        env = cloud_full_env()
+        env["running"]["tenant_runtime_pin"] = u("no controller-load observation")
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": "sha256:" + "3" * 64, "source": estate.LEGACY_RUNTIME_PIN_SOURCE,
+        })
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["status"], "unknown")
+        self.assertIn("no controller-load observation", gate["reason"])
+
+    def test_malformed_known_configured_fact_refuses_gate_without_crash(self):
+        env = cloud_full_env()
+        env["running"]["tenant_runtime_pin_configured"] = k({"digest": "latest"})
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["status"], "unknown")
+        self.assertIn("configured default runtime pin fact is malformed", gate["reason"])
+
+    def test_matching_configured_pin_cannot_pass_actual_pin_gate(self):
+        env = cloud_full_env()
+        want = env["running"]["tenant_runtime_pin"]["value"]
+        env["running"]["tenant_runtime_pin"] = u("no controller-load observation")
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": want, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE,
+        })
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["status"], "unknown")
+        self.assertIn("tenant-runtime-pin", gate["reason"])
+        self.assertIn("no controller-load observation", gate["reason"])
+
+    def test_configured_default_mismatch_is_known_drift_not_applied_image(self):
+        env = cloud_full_env()
+        env["running"]["tenant_runtime_pin"] = u("no controller-load observation")
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": "sha256:" + "3" * 64, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE,
+        })
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["value"]["gate"], "tenant-runtime-pin")
+        self.assertIn("configured default", gate["value"]["detail"])
+        self.assertIn("not an applied-image observation", gate["value"]["detail"])
+
+    def test_configured_match_does_not_override_independent_actual_mismatch(self):
+        env = cloud_full_env()
+        want = env["running"]["tenant_runtime_pin"]["value"]
+        env["running"]["tenant_runtime_pin_configured"] = k({
+            "digest": want, "source": estate.CONFIGURED_RUNTIME_PIN_SOURCE,
+        })
+        env["running"]["tenant_runtime_pin"] = k("sha256:" + "3" * 64)
+        gate = gate_of(estate.derive_vuoro_cloud_gate, env)
+        self.assertEqual(gate["value"]["gate"], "tenant-runtime-pin")
+        self.assertIn("tenant runtime pin", gate["value"]["detail"])
 
     def test_tag_match_is_anchored(self):
         sha = "a" * 40
@@ -876,6 +1228,14 @@ class HostDerivationTests(unittest.TestCase):
                     self.assertEqual(gate["status"], "unknown")
                 self.assertTrue(hold["evidence"].startswith("observed on host:"))
 
+    def test_devbox_probe_uses_system_owned_policy_not_retired_user_copy(self):
+        expected = "/etc/agentops/host-adapter/policy.json"
+        self.assertEqual(estate.HOSTS["devbox"]["inbox_policy"], expected)
+        env = by_id(replay_edited(["devbox"], {}))["devbox"]
+        self.assertIn(expected, env["held"]["inbox_launches_disabled"]["evidence"])
+        self.assertNotIn("~/.config/agentops/host-adapter/policy.json",
+                         env["held"]["inbox_launches_disabled"]["evidence"])
+
     def test_remote_policy_probe_emits_only_boolean_or_null(self):
         code = estate._DEVBOX_SCRIPT.split("<<'PY_POLICY'\n", 1)[1].split("\nPY_POLICY", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
@@ -1144,6 +1504,59 @@ class SecretTests(unittest.TestCase):
                 self.assertEqual(find_secrets(path.read_text()), [])
 
 
+class ControllerPinObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.digest = "sha256:" + "a" * 64
+        self.manifest = {"schema_version": "vuoro-controller-manifest-loaded/v1",
+                         "manifest_sha256": "sha256:" + "b" * 64,
+                         "tenant_schema_preferred": 4}
+        self.pin = {"schema_version": "vuoro-controller-runtime-pin-loaded/v1",
+                    "manifest_sha256": self.manifest["manifest_sha256"], "digest": self.digest}
+        self.pod = "vuoro-tenant-controller-test"
+        self.pod_json = {"metadata": {"name": self.pod, "uid": "pod-uid",
+                                     "labels": {"app.kubernetes.io/name": "vuoro-tenant-controller"},
+                                     "ownerReferences": [{"kind": "ReplicaSet", "uid": "rs-uid", "controller": True}]},
+                         "status": {"phase": "Running", "containerStatuses": [
+                             {"name": "controller", "ready": True, "containerID": "containerd://one",
+                              "imageID": "repo@" + self.digest, "restartCount": 0,
+                              "state": {"running": {"startedAt": "2026-12-07T12:00:00Z"}}}]}}
+
+    def test_receipt_filter(self):
+        lines = lambda *rows: "\n".join(json.dumps(row) for row in rows)
+        self.assertEqual(estate._controller_pin_receipt("private log\n" + lines(self.manifest, self.pin)), self.digest)
+        for rows in [(self.manifest,), (self.pin,), (self.manifest, self.pin, self.pin),
+                     (self.manifest, self.pin | {"digest": "latest"}),
+                     (self.manifest, self.pin | {"manifest_sha256": self.digest}),
+                     (self.manifest, self.pin | {"extra": "private"})]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                estate._controller_pin_receipt(lines(*rows))
+
+    def test_observation_requires_stable_controller_identity(self):
+        import copy
+        result = lambda value: {"ok": True, "stdout": json.dumps(value), "evidence": "test", "observed_at": "now"}
+        running = {"pod_images": k([{"pod": self.pod, "container": "controller", "ready": True, "phase": "Running"}])}
+        for churn in (False, True):
+            updated = copy.deepcopy(self.pod_json)
+            if churn:
+                updated["status"]["containerStatuses"][0]["containerID"] = "containerd://two"
+            probe = mock.Mock()
+            probe.cloud_controller_pin_receipt.return_value = result(self.digest)
+            with mock.patch.object(estate, "kget", side_effect=[result(self.pod_json), result(updated)]):
+                fact = estate._observe_controller_pin(probe, Path("/tmp/config"), "vuoro-system", running)
+            self.assertEqual(estate.is_known(fact), not churn)
+            if not churn:
+                self.assertEqual(fact["value"], self.digest)
+            else:
+                self.assertIn("changed", fact["reason"])
+
+    def test_failed_log_probe_never_retains_log_contents(self):
+        proc = mock.Mock(returncode=1, stdout="private log", stderr="private error")
+        with mock.patch.object(estate.subprocess, "run", return_value=proc):
+            result = estate.Probe().cloud_controller_pin_receipt("test", Path("/tmp/config"), "vuoro-system", self.pod)
+        self.assertFalse(result["ok"])
+        self.assertNotIn("private", json.dumps(result))
+
+
 class SafetyAndHelperTests(unittest.TestCase):
     def test_redaction(self):
         raw = ("Authorization: Bearer abcdef0123456789 vuo_operator_abcdefgh "
@@ -1343,10 +1756,25 @@ class CliTests(unittest.TestCase):
         self.assertEqual(schema_check.validate(report, SCHEMA), [])
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
             handle.write(done.stdout)
-        rendered = self.run_cli("estate", "status", "--from", handle.name).stdout
+        rendered = self.run_cli("estate", "status", "--from", handle.name, "--all").stdout
         Path(handle.name).unlink()
         self.assertIn("## vuoro-shared (cluster)", rendered)
         self.assertIn("rendered from a saved report", rendered)
+
+    def test_clear_cloud_brief_reports_unverified_workspace_access(self):
+        env = cloud_full_env()
+        env["usable"].update(handshake=u("HTTP 401"), catalog=u("HTTP 401"))
+        env["gate"] = estate.derive_vuoro_cloud_gate(env)
+        report = {"environments": [env], "generated_at": T}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "estate.json"
+            path.write_text(json.dumps(report))
+            done = self.run_cli("estate", "status", "--from", str(path), "--exit-code")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("gate none", done.stdout)
+        self.assertIn("workspace access unverified", done.stdout)
+        self.assertIn("next: agentops estate status --env vuoro-cloud --all", done.stdout)
+        self.assertNotIn("running and usable", env["gate"]["next_blocking_gate"]["value"]["detail"])
 
     def test_from_json_carries_its_age(self):
         saved = self.run_cli("estate", "status", "--replay", str(FIXTURES), "--json", "--env", "devbox").stdout
