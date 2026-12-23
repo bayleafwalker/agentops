@@ -78,9 +78,11 @@ no retirement date is set. It was brought into line with TS-2, TS-3 and the
   `self_candidate`). Harness and model choice are native (TS-2), and hybrid
   dispatch retired in S2 item 6. The self-candidate ruling moved to
   [a decision record](../decisions/2026-08-26-mechanical-bulk-self-candidate-ruling.md).
-  `hybrid.enabled` is `false`. `hybrid.worker_routes` stays only because the
-  fleet schema requires it. `hybrid.protected_paths` and `hand_pass_actors`
-  still drive the protected-paths gate.
+  The schema no longer requires `hybrid.enabled`, `worker_routes` or
+  `commands`, nor `verification`, and this repository's manifest dropped them
+  with the unread worktree and limit fields (agentops#2488). Other manifests may
+  still carry them. `hybrid.protected_paths` and `hand_pass_actors` still drive
+  the protected-paths gate.
 
 ## Routing Precedence
 
