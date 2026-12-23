@@ -281,6 +281,22 @@ model, another replaces the reviewer, and the harness plays operator and reposit
 owner. Host commissioning, a real model run and live enrollment are not covered.
 
 It changes the system CA bundle, so it runs only as root in a throwaway container
-with `DISPOSABLE_CONTAINER=1`. The `repository-delivery-end-to-end` job in
-`.github/workflows/scripts-tests.yml` has the exact commands. For a local run, use
-`python:3.12-bookworm` and a disposable PostgreSQL 16 on one Docker network.
+with `DISPOSABLE_CONTAINER=1`. Use `python:3.12-bookworm` with a full clone of this
+repository, and a disposable PostgreSQL 16 on the same Docker network. In the clone:
+
+```bash
+python -m pip install uv
+for name in owners execution; do
+  uv venv "/opt/$name"
+  uv pip install --python "/opt/$name/bin/python" \
+    -r "scripts/qualification/delivery_end_to_end/requirements-$name.txt"
+done
+git config --global --add safe.directory '*'
+DISPOSABLE_CONTAINER=1 /opt/execution/bin/python \
+  scripts/qualification/delivery_end_to_end/run.py \
+  --dsn postgresql://postgres:postgres@postgres:5432 --history "$PWD" \
+  --owners-python /opt/owners/bin/python --execution-python /opt/execution/bin/python \
+  --receipt /tmp/receipt.json
+```
+
+It needs empty databases, so use a new PostgreSQL container for each run.
