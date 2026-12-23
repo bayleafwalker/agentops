@@ -74,7 +74,8 @@ owner opens one, this section and the original EE row are the plan of record.
   belongs to `mta-sts.kotona.app` (`184bb19`, 2023-11-13), whose policy URL
   answered on 2026-12-22. DNS and policy content were not checked.
 - **S3, Counterfactual Ops.** AL-K02 now names it as an experiment-only method
-  in one of its two campaigns.
+  in one of its two campaigns, using a real Vuoro or household outcome as EE-22e
+  requires.
 - **S4, flow measurement.** ADR-0001's next step, explicit session, blocker and
   verification events, stays with the retained FlowLab; AO-K02 does not cover it.
   It resumes only if someone wants the answer. The ten-session and

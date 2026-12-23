@@ -902,9 +902,9 @@
       "goal": "G01",
       "feature": "F14",
       "sourcing": "build",
-      "baseline": "Existing plan requires observed consequences; fixtures do not establish household value.",
-      "activities": "Link decision or non-decision to exact publication; record follow-up, result, baseline, confounders, attribution hypothesis and missingness; conduct two real reviews.",
-      "acceptance": "A signed-in household member records the decision they actually made, including keeping the current plan, or an explicit deferral. Measured result differs from estimated avoided cost, or is recorded as unmeasured; real follow-up and continue/stop decision are evidenced; recommendation does not authorize actuation. No agent enters the decision or fills in a missing saving. HLA-K04 code may be delivered while this is open; its real event still needs a real decision.",
+      "baseline": "The batteries are already bought (operator, 23 December 2026), so there is no decision to wait for. The app publishes an assessment per closed month; results on live household data have not been reviewed here.",
+      "activities": "Assess closed months retrospectively from published evidence; for each, record the result, baseline, confounders, attribution hypothesis and missingness.",
+      "acceptance": "At least two closed months have a published assessment that keeps measured values, estimates and the monthly cost apart, and states coverage, tariff basis and gaps. A month with insufficient evidence says so and claims no saving. No household decision, follow-up or sign-in is required, and nothing authorizes actuation.",
       "depends_on": [
         "HLA-K02"
       ],
