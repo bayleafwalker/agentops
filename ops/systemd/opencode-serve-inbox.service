@@ -41,6 +41,10 @@ Environment=PATH=%h/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin
 # config/config.ts, config/paths.ts). Side effect: the repo AGENTS.md is not loaded either;
 # the adapter prompt carries the successor instructions.
 Environment=OPENCODE_DISABLE_PROJECT_CONFIG=1
+# Sessions get a shell that runs only their two sprintctl commands. A `shell` in
+# ~/.config/opencode would win over SHELL, so the config content sets it as well.
+Environment=SHELL=/projects/dev/agentops/scripts/successor_shell.py
+Environment='OPENCODE_CONFIG_CONTENT={"shell":"/projects/dev/agentops/scripts/successor_shell.py"}'
 # OPENCODE_SERVER_PASSWORD=...; generated on the host, mode 0600, never committed.
 EnvironmentFile=%h/.config/agentops/opencode-inbox-server.env
 # Own opencode data/state/cache (session database included); created by systemd.

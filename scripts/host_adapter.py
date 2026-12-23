@@ -96,7 +96,8 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # assigns, and a BASH_ENV set that way ran arbitrary code inside sprintctl's bash
 # wrapper. The unit that serves these sessions must set SHELL to
 # scripts/successor_shell.py, which passes no command to a real shell; without it,
-# a session can read its own credential. It also keeps `*` and `?` in a note literal.
+# a session can read its own credential. A `shell` in OpenCode's config wins over
+# SHELL, so the unit must also fix that. It also keeps `*` and `?` in a note literal.
 SHELL_METACHARACTERS = (">", "<", "$", "`", ";", "&", "|", "[")
 SUCCESSOR_PERMISSION = [
     {"permission": "*", "pattern": "*", "action": "deny"},
@@ -110,7 +111,8 @@ SUCCESSOR_PERMISSION_V2 = [
     {"action": "shell" if rule["permission"] == "bash" else rule["permission"],
      "resource": rule["pattern"], "effect": rule["action"]} for rule in SUCCESSOR_PERMISSION]
 DEFAULT_MAX_RUN_SECONDS = 3600
-# How long an overdue v2 run may take to show its end after the interruption.
+# How long an overdue v2 run may take to show its end, counted from the first time
+# the adapter found it overdue on a server that answers.
 V2_ABORT_GRACE_SECONDS = 120
 MAX_DELEGATION_TTL_SECONDS = 4 * 60 * 60
 DELEGATION_TOKEN_RE = re.compile(r"vrd_[A-Z2-7]{52}\Z")
@@ -962,7 +964,7 @@ CREATE TABLE IF NOT EXISTS messages (
   v2_launch_binding TEXT, v2_launch_binding_sha256 TEXT, prompt_launch_binding_sha256 TEXT,
   execution_selection TEXT, v2_registration_intent TEXT, v2_registration_intent_sha256 TEXT,
   v2_cancel_intent TEXT, v2_cancel_intent_sha256 TEXT, v2_delete_state TEXT, v2_interrupt_state TEXT,
-  v2_terminal_evidence TEXT, v2_terminal_evidence_sha256 TEXT,
+  v2_terminal_evidence TEXT, v2_terminal_evidence_sha256 TEXT, v2_overdue_seen_at REAL,
   PRIMARY KEY (repo_id, message_id));
 """
 _COLUMNS = ("state decision reason_code reason_text run_id session_id prompt_sent abort_requested "
@@ -972,9 +974,10 @@ _COLUMNS = ("state decision reason_code reason_text run_id session_id prompt_sen
             "v2_launch_binding v2_launch_binding_sha256 prompt_launch_binding_sha256 "
             "execution_selection v2_registration_intent v2_registration_intent_sha256 "
             "v2_cancel_intent v2_cancel_intent_sha256 v2_delete_state v2_interrupt_state "
-            "v2_terminal_evidence v2_terminal_evidence_sha256").split()
+            "v2_terminal_evidence v2_terminal_evidence_sha256 v2_overdue_seen_at").split()
 # Columns added after the first deployed schema; added in place on open.
-_ADDED_COLUMNS = (("launched_at", "REAL"), ("model_id", "TEXT"), ("delegation_id", "TEXT"),
+_ADDED_COLUMNS = (("v2_overdue_seen_at", "REAL"), ("launched_at", "REAL"),
+                  ("model_id", "TEXT"), ("delegation_id", "TEXT"),
                   ("delegation_expires_at", "TEXT"),
                   ("delegation_generation", "INTEGER NOT NULL DEFAULT 0"),
                   ("handoff_state", "TEXT NOT NULL DEFAULT 'none'"),
@@ -2444,24 +2447,29 @@ class Adapter:
         self._checkpoint("launched_persisted")
         return True
 
-    def _v2_overdue(self, rec, grace: float = 0) -> bool:
+    def _v2_overdue(self, rec) -> bool:
         policy = load_policy(self.policy_path, trusted=self.config.trusted_config)
-        return (rec["launched_at"] is not None
-                and self.clock() - rec["launched_at"] >= policy.max_run_seconds + grace)
+        # An unreadable policy has no limit to apply; its default could be shorter.
+        return (not policy.error and rec["launched_at"] is not None
+                and self.clock() - rec["launched_at"] >= policy.max_run_seconds)
 
     def _on_v2_launched(self, rec) -> bool:
-        """Send the prompt, cancel or time out, and observe the end; True once the run has one."""
+        """Send the prompt, cancel or time out, and observe the end; True once the run has one.
+
+        The end is read first and needs no owner call: a run that finished while
+        the owner or this adapter was down is reported as it ended.
+        """
         if not self._v2_prompt:
             return False
         key = (rec["repo_id"], rec["message_id"])
         try:
-            if not (self._v2_terminal and (rec["v2_terminal_evidence"] is not None
-                    or rec["v2_terminal_evidence_sha256"] is not None)):
-                self._on_v2_admission(rec)
+            if self._v2_terminal and self._on_v2_terminal(rec):
+                return True
+            self._on_v2_admission(rec)
+            rec = self.state.get(*key)
+            if self._v2_cancellation and rec["state"] == S_LAUNCHED:
+                self._on_v2_cancellation(rec)
                 rec = self.state.get(*key)
-                if self._v2_cancellation and rec["state"] == S_LAUNCHED:
-                    self._on_v2_cancellation(rec)
-                    rec = self.state.get(*key)
             if self._v2_terminal and rec["state"] == S_LAUNCHED and self._on_v2_terminal(rec):
                 return True
         except Exception as exc:
@@ -2473,16 +2481,26 @@ class Adapter:
         return self._on_v2_abort_unconfirmed(self.state.get(*key))
 
     def _on_v2_abort_unconfirmed(self, rec) -> bool:
-        """As on v1: past the deadline and a grace period, without an observed end, say so and close."""
+        """As on v1: an overdue run whose end does not show is closed as failed, and says so.
+
+        Only on a server that answers, so an outage or a restart is waited out.
+        An operator can abandon a run whose server does not come back.
+        """
         if (not self._v2_cancellation or rec["state"] != S_LAUNCHED
                 or rec["prompt_admission"] not in ("unknown", "admitted")
                 or rec["v2_terminal_evidence"] is not None or rec["v2_terminal_evidence_sha256"] is not None
-                or not self._v2_overdue(rec, V2_ABORT_GRACE_SECONDS)):
+                or not self._v2_overdue(rec) or not self._v2_ready()):
             return False
-        requested = "requested" if rec["v2_interrupt_state"] == "unknown" else "not possible"
-        text = f"run exceeded its time limit; interruption {requested}, end not observed"
+        key = (rec["repo_id"], rec["message_id"])
+        if rec["v2_overdue_seen_at"] is None:
+            self.state.update(*key, v2_overdue_seen_at=self.clock())
+            return False
+        if self.clock() - rec["v2_overdue_seen_at"] < V2_ABORT_GRACE_SECONDS:
+            return False
+        attempted = "attempted" if rec["v2_interrupt_state"] == "unknown" else "not possible"
+        text = f"run exceeded its time limit; interruption {attempted}, end not observed"
         self.state.update(
-            rec["repo_id"], rec["message_id"], state=S_FINISHED, outcome="failed",
+            *key, state=S_FINISHED, outcome="failed",
             reason_code="run-timeout-abort-unconfirmed", reason_text=text,
             summary=f"session {rec['session_id']}: {text}",
             evidence=canonical([{"kind": "run", "ref": rec["run_id"]},
@@ -2621,17 +2639,24 @@ class Adapter:
         return True
 
     def _on_v2_cancellation(self, rec) -> None:
-        """Interrupt a running prompt once: the sender cancelled, or the run is overdue."""
+        """Interrupt a running prompt: the sender cancelled, or the run is overdue.
+
+        Repeated while the same single prompt is still seen running, as on v1.
+        """
         if rec["prompt_admission"] not in ("unknown", "admitted"):
             return
         key = (rec["repo_id"], rec["message_id"])
-        status = self.owner.message_status(rec["repo_id"], message_id=rec["message_id"])
-        receipts = status.get("receipts") or (status.get("message") or {}).get("receipts") or []
+
+        def sender_canceled():
+            status = self.owner.message_status(rec["repo_id"], message_id=rec["message_id"])
+            return _has_cancel(status.get("receipts") or (status.get("message") or {}).get("receipts") or [])
+
         if rec["v2_cancel_intent"] is None and rec["v2_cancel_intent_sha256"] is None:
-            if not _has_cancel(receipts) and not self._v2_overdue(rec):
+            # The time limit holds without the owner.
+            reason = "timeout" if self._v2_overdue(rec) else "cancel-requested" if sender_canceled() else None
+            if reason is None:
                 return
-            self.state.prepare_v2_cancellation(
-                *key, reason="cancel-requested" if _has_cancel(receipts) else "timeout")
+            self.state.prepare_v2_cancellation(*key, reason=reason)
         cancel = self.state.load_v2_cancellation(*key)
         if not self._v2_ready():
             return
@@ -2642,28 +2667,18 @@ class Adapter:
                 or registration["model_id"] != binding["model_id"]):
             raise HarnessError("v2 registration binding mismatch")
         args = (rec["session_id"], prompt["id"], prompt["sha256"], binding["directory"], binding["model_id"], binding["permissions"])
-        observed = self._v2.inspect_cancellation_target(*args)
-        action = {"queued": "delete", "running": "interrupt"}.get(observed.get("status"))
-        if action == "delete":
+        status = self._v2.inspect_cancellation_target(*args).get("status")
+        if status == "queued":
             self.state.update(*key, last_error="v2 queued deletion is unqualified")
-            return
-        if action is None or cancel[f"{action}_state"] != "not_requested":
-            return
-        if self._v2.inspect_cancellation_target(*args).get("status") != observed["status"]:
-            return
-        status = self.owner.message_status(rec["repo_id"], message_id=rec["message_id"])
-        receipts = status.get("receipts") or (status.get("message") or {}).get("receipts") or []
-        if cancel["intent"]["reason"] == "cancel-requested" and not _has_cancel(receipts):
+        if status != "running" or self._v2.inspect_cancellation_target(*args).get("status") != "running":
             return
         if not self._v2_ready():
             return
-        self.state.begin_v2_cancellation_action(*key, action=action)
-        self._checkpoint(f"v2_{action}_unknown_persisted")
-        if action == "delete":
-            self._v2.request_pending_deletion(rec["session_id"], prompt["id"])
-        else:
-            self._v2.interrupt_session(rec["session_id"])
-        self._checkpoint(f"v2_{action}_acknowledged")
+        if cancel["interrupt_state"] == "not_requested":
+            self.state.begin_v2_cancellation_action(*key, action="interrupt")
+        self._checkpoint("v2_interrupt_unknown_persisted")
+        self._v2.interrupt_session(rec["session_id"])
+        self._checkpoint("v2_interrupt_acknowledged")
 
     def _on_launch_intent(self, rec) -> bool:
         """Recovery only: an intent with no session id. Never creates a session."""
@@ -2819,7 +2834,7 @@ class Adapter:
 
     def _finish_abandon_intent(self, rec) -> None:
         fields = self._abandon_intent(rec)
-        if fields is None or rec["state"] not in (S_AMBIGUOUS, S_LAUNCHED) or rec["closed"]:
+        if fields is None or rec["state"] not in (S_AMBIGUOUS, S_LAUNCH_INTENT, S_LAUNCHED) or rec["closed"]:
             raise OwnerError("local-abandon-intent-invalid", "saved abandonment intent is not resumable")
         # Both owner writes are idempotent on the frozen intent. If either
         # response is lost, the still-open local record resumes these exact
@@ -2841,15 +2856,17 @@ class Adapter:
         if len(rows) != 1:
             raise SystemExit(f"host-adapter: {len(rows)} records match {message_id}; pass --repo")
         rec = rows[0]
-        if rec["state"] not in (S_AMBIGUOUS, S_LAUNCHED) or rec["closed"]:
+        # A v2 launch may stay unresolved, for example after a server upgrade.
+        abandonable = (S_AMBIGUOUS, S_LAUNCHED) + ((S_LAUNCH_INTENT,) if rec["execution_selection"] == V2_SELECTION else ())
+        if rec["state"] not in abandonable or rec["closed"]:
             raise SystemExit(f"host-adapter: {message_id} is {rec['state']}, not ambiguous or launched")
         if self._abandon_intent(rec) is None:
             on_v2 = rec["execution_selection"] is not None or rec["harness_api"] not in (None, "opencode-v1")
-            if rec["state"] == S_LAUNCHED and (on_v2 != (self._v2 is not None)
+            if rec["state"] in (S_LAUNCH_INTENT, S_LAUNCHED) and (on_v2 != (self._v2 is not None)
                     or (on_v2 and rec["execution_selection"] != V2_SELECTION)):
                 raise SystemExit("host-adapter: unsupported harness API for this transport")
             evidence = [{"kind": "run", "ref": rec["run_id"]}] if rec["run_id"] else []
-            what = "an ambiguous launch"
+            what = "an unresolved launch" if rec["state"] == S_LAUNCH_INTENT else "an ambiguous launch"
             if rec["state"] == S_LAUNCHED:
                 # A stuck run: stop the session before fixing the owner result fields.
                 evidence.append({"kind": "harness-session", "ref": rec["session_id"]})

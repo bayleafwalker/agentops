@@ -878,7 +878,8 @@ def sc_terminal_cursor_cycle(m):
         observe(server, m)
 
 
-STAMP = "or len(idles) != 1 or not rows or rows[0] is not users[0] or rows[-1] is not idles[0]"
+STAMP = ("or not idles or rows[0] is not users[0] or rows[-1] is not idles[-1]\n"
+         "                or not self._turns_continue(rows)")
 RETRY_CREATE = 'data = self._request("POST", "/api/session", body={"title": title, **binding}).get("data")'
 RETRY_PROMPT = ('data = self._request("POST", f"/api/session/{sid}/prompt",\n'
                 '                             body={"id": pid, "text": text}).get("data")')
@@ -909,8 +910,8 @@ CONTROLS = {
                          "if False:", sc_admission_digest, pytest.fail.Exception, "DID NOT RAISE"),
     "terminal-prompt-identity": ('or users[0].get("id") != pid', "", sc_wrong_prompt_identity, AssertionError, "terminal-observed"),
     "terminal-stale-idle": (STAMP, "", sc_stale_idle, AssertionError, "terminal-observed"),
-    # idles[0] on an empty list: the guard is what keeps a missing idle row from being read as an outcome
-    "terminal-needs-idle": ("or len(idles) != 1 or not rows", "or len(idles) > 1 or not rows",
+    # idles[-1] on an empty list: the guard is what keeps a missing idle row from being read as an outcome
+    "terminal-needs-idle": ("or not idles or", "or",
                             sc_no_idle_after_assistant, IndexError, "list index out of range"),
     "active-map": ("        if sid not in data:\n            return False", "        return False",
                    sc_active_is_not_terminal, AssertionError, "terminal-observed"),
@@ -932,3 +933,63 @@ def test_negative_control_fails_without_its_protection(name):
     scenario(v2)  # the real module satisfies the scenario
     with pytest.raises(exception, match=reason):
         scenario(mutant)
+
+
+def background_rows(kinds, *, source="shell", outcome="succeeded"):
+    """A session as kinds: u input, b background call, w plain work, s its result, x another result, i idle."""
+    assistant = {"type": "assistant", "agent": "build", "model": {"providerID": "local", "id": "model"}}
+    def call(status):
+        metadata = {"status": status} if status == "completed" else {"status": status, "shellID": "sh_1"}
+        return [{"type": "tool", "name": "shell", "state": {"status": "completed", "metadata": metadata}}]
+    shapes = {"u": {"type": "user", "text": "input"}, "b": {**assistant, "content": call("running")},
+              "w": {**assistant, "content": call("completed")},
+              "s": {"type": "synthetic", "text": "result", "metadata": {"source": source, "shellID": "sh_1"}},
+              "x": {"type": "synthetic", "text": "result", "metadata": {"source": source, "shellID": "sh_2"}},
+              "i": {"type": "idle", "outcome": outcome}}
+    return [{"id": "msg_input" if kind == "u" else f"msg_{n}", "time": {"created": n}, **shapes[kind]}
+            for n, kind in enumerate(kinds, 1)]
+
+
+def observe_background(monkeypatch, operation, rows, active):
+    c = client()
+    def request(method, path, **kwargs):
+        if path == "/api/session/ses_1": return {"data": ROW}
+        if path == "/api/session/active": return {"data": {"ses_1": {"type": "running"}} if active else {}}
+        if path.endswith("/inbox"): return {"data": []}
+        return {"data": rows, "cursor": {"next": None}}
+    monkeypatch.setattr(c, "_request", request)
+    return getattr(c, operation)("ses_1", "msg_input", hashlib.sha256(b"input").hexdigest(),
+                                 "/work", "local/model", PERMISSIONS)
+
+
+@pytest.mark.parametrize("kinds,status", [
+    ("ubwi", "active"),            # the turn ended, the command has not reported
+    ("ubwis", "unknown"),          # reported, the next turn has not ended
+    ("ubwiswi", "terminal-observed"), ("ubswi", "terminal-observed"),
+    ("ubwiwi", "unknown"),         # a turn nothing explains
+    ("ubwisii", "unknown")])
+def test_terminal_waits_for_background_commands(monkeypatch, kinds, status):
+    rows = background_rows(kinds)
+    result = observe_background(monkeypatch, "observe_terminal", rows, active=False)
+    assert result["status"] == status
+    if status == "terminal-observed":
+        assert result["terminal_id"] == rows[-1]["id"]
+
+
+def test_the_last_turn_decides_the_outcome(monkeypatch):
+    rows = background_rows("ubwiswi")
+    rows[-1]["outcome"] = "failed"
+    assert observe_background(monkeypatch, "observe_terminal", rows, active=False)["outcome"] == "failed"
+
+
+@pytest.mark.parametrize("operation,active", [("observe_terminal", False), ("inspect_cancellation_target", True)])
+@pytest.mark.parametrize("kinds,source", [("uwsw", "shell"), ("ubxw", "shell"), ("ubssw", "shell"), ("ubsw", "agent")])
+def test_unexplained_synthetic_messages_are_refused(monkeypatch, operation, active, kinds, source):
+    rows = background_rows(kinds + ("i" if not active else ""), source=source)
+    with pytest.raises(v2.V2Error, match="unexpected synthetic message"):
+        observe_background(monkeypatch, operation, rows, active)
+
+
+@pytest.mark.parametrize("kinds,status", [("ubwisw", "running"), ("ubsw", "running"), ("ubwi", "unknown"), ("ubwiw", "unknown")])
+def test_turn_after_a_background_result_stays_cancellable(monkeypatch, kinds, status):
+    assert observe_background(monkeypatch, "inspect_cancellation_target", background_rows(kinds), True)["status"] == status

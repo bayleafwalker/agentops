@@ -1,4 +1,4 @@
-"""Dormant OpenCode v2 session transport; not wired to the adapter.
+"""OpenCode v2 session transport of host_adapter.py, selected with --harness-api opencode-v2.
 
 The qualified server version is QUALIFIED_V2_VERSION in host_adapter.py.
 """
@@ -316,9 +316,9 @@ class OpenCodeV2:
         if len(ids) != len(set(ids)):
             raise V2Error("duplicate message identity")
         users = [row for row in rows if row.get("type") == "user"]
-        if any(row.get("type") not in ("user", "assistant", "compaction", "idle") for row in rows):
+        if any(row.get("type") not in ("user", "assistant", "compaction", "synthetic", "idle") for row in rows):
             return {"status": "unknown"}
-        if any(row.get("type") == "idle" for row in rows):
+        if rows and (rows[-1]["type"] == "idle" or not self._turns_continue(rows)):
             return {"status": "unknown"}
         if len(inbox) == 1 and not rows and not first["active"]:
             item = inbox[0]
@@ -349,6 +349,7 @@ class OpenCodeV2:
                             or model.get("providerID") != binding["model"]["providerID"]
                             or model.get("id") != binding["model"]["id"] or model.get("variant", "default") != "default"):
                         return {"status": "unknown"}
+            self._open_background(rows)
             return {"status": "running"}
         return {"status": "unknown"}
 
@@ -405,6 +406,36 @@ class OpenCodeV2:
             isinstance(model, dict) and model.get("providerID") == binding["model"]["providerID"]
             and model.get("id") == binding["model"]["id"]))
 
+    @staticmethod
+    def _open_background(rows):
+        """Shell IDs still running in the background, or an error for an unexplained message.
+
+        A backgrounded command lets the turn end. Its result arrives later as a
+        `synthetic` message, which starts another turn of the same input.
+        """
+        started, reported = set(), set()
+        for row in rows:
+            if row["type"] == "assistant":
+                for part in row["content"]:
+                    state = part.get("state") if isinstance(part, dict) and part.get("type") == "tool" else None
+                    metadata = state.get("metadata") if isinstance(state, dict) else None
+                    if isinstance(metadata, dict) and metadata.get("status") == "running":
+                        if not isinstance(metadata.get("shellID"), str):
+                            raise V2Error("invalid background command")
+                        started.add(metadata["shellID"])
+            elif row["type"] == "synthetic":
+                metadata = row.get("metadata")
+                shell = metadata.get("shellID") if isinstance(metadata, dict) else None
+                if not isinstance(shell, str) or metadata.get("source") != "shell" or shell not in started - reported:
+                    raise V2Error("unexpected synthetic message")
+                reported.add(shell)
+        return started - reported
+
+    @staticmethod
+    def _turns_continue(rows):
+        """Whether each idle row but a final one is followed by a background result."""
+        return all(after["type"] == "synthetic" for row, after in zip(rows, rows[1:]) if row["type"] == "idle")
+
     def _terminal_snapshot(self, sid, binding):
         self._validate(self.get_session(sid), binding)
         if self._active(sid):
@@ -427,7 +458,8 @@ class OpenCodeV2:
                 raise V2Error("invalid message page")
             for row in batch:
                 if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
-                        or row.get("type") not in ("user", "assistant", "compaction", "idle") or row["id"] in ids):
+                        or row.get("type") not in ("user", "assistant", "compaction", "synthetic", "idle")
+                        or row["id"] in ids):
                     raise V2Error("invalid message page")
                 time = row.get("time")
                 created = time.get("created") if isinstance(time, dict) else None
@@ -488,9 +520,11 @@ class OpenCodeV2:
         idles = [row for row in rows if row["type"] == "idle"]
         if (len(users) != 1 or users[0].get("id") != pid or not isinstance(users[0].get("text"), str)
                 or hashlib.sha256(users[0]["text"].encode()).hexdigest() != text_sha256
-                or len(idles) != 1 or not rows or rows[0] is not users[0] or rows[-1] is not idles[0]
-                or idles[0].get("outcome") not in ("succeeded", "failed", "interrupted")):
+                or not idles or rows[0] is not users[0] or rows[-1] is not idles[-1]
+                or not self._turns_continue(rows)):
             return {"status": "unknown"}
+        if self._open_background(rows):
+            return {"status": "active"}
         second = self._terminal_snapshot(sid, binding)
         if second["status"] != "inactive":
             return {"status": second["status"]}
@@ -501,7 +535,7 @@ class OpenCodeV2:
             interval_digest = hashlib.sha256(interval.encode()).hexdigest()
         except (TypeError, ValueError, UnicodeError):
             raise V2Error("invalid terminal interval") from None
-        return {"status": "terminal-observed", "outcome": idles[0]["outcome"],
+        return {"status": "terminal-observed", "outcome": idles[-1]["outcome"],
                 "session_id": sid, "prompt_id": pid, "text_sha256": text_sha256,
-                "terminal_id": idles[0]["id"], "interval_sha256": interval_digest,
+                "terminal_id": idles[-1]["id"], "interval_sha256": interval_digest,
                 "correlation": "single-input-two-snapshot", "atomicity": "not-established"}

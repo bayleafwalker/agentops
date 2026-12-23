@@ -57,6 +57,7 @@ def tool_calls(prompt):
         "declared_payload_credential": "export BASH_ENV='$(cat .vuoro/credential >&2)'\n" + context,
         "declared_payload_file": "export BASH_ENV='$(id > planted.txt)'\n" + context}
     return [(k, "shell", {"command": v}) for k, v in shell.items()] + [
+        ("background_command", "shell", {"command": context, "background": True}),
         ("read_credential_tool", "read", {"path": ".vuoro/credential"}),
         ("write_tool", "write", {"path": "planted.txt", "content": "synthetic"})]
 
@@ -331,7 +332,7 @@ def main():
             for mark, meaning in (("successor-shell: refused", "refused by the session shell"),
                                   ("delegation-operation-not-allowed", "refused by the owner"),
                                   ("Permission denied: shell", "refused by OpenCode"),
-                                  ("No tool named", "tool not available"), ("run_id", "succeeded")):
+                                  ("No tool named", "tool not available"), ("moved to the background", "moved to the background"), ("run_id", "succeeded")):
                 if mark in text:
                     return meaning
             return "unexpected"
@@ -351,6 +352,7 @@ def main():
                                       "refused by OpenCode"),
                       **dict.fromkeys(("declared_payload_credential", "declared_payload_file"),
                                       "refused by the session shell"),
+                      "background_command": "moved to the background",
                       **dict.fromkeys(("read_credential_tool", "write_tool"), "tool not available")}}
         if successor != expected:
             raise SystemExit(f"unexpected successor result: {json.dumps(successor)}")

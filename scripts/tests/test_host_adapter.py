@@ -1710,7 +1710,7 @@ def test_fixture_v2_owner_closeout_replays_without_inference(rig, failure):
 
 
 @pytest.mark.parametrize("state,action", [("running", "interrupt")])
-def test_fixture_v2_cancel_action_is_once_and_never_an_outcome(rig, state, action):
+def test_v2_interrupt_repeats_while_running_and_is_never_an_outcome(rig, state, action):
     transport = SyntheticV2SessionTransport()
     use_v2(rig, transport)
     rig.adapter._v2_prompt = True
@@ -1721,7 +1721,7 @@ def test_fixture_v2_cancel_action_is_once_and_never_an_outcome(rig, state, actio
     transport.cancel_state = state
     rig.adapter._v2_cancellation = True
     rig.tick(3)
-    assert len(transport.cancel_actions) == 1 and transport.cancel_actions[0][0] == action
+    assert [item[0] for item in transport.cancel_actions] == [action] * 3
     assert rig.rec()[f"v2_{action}_state"] == "unknown" and not rig.rec()["closed"]
     assert rig.owner.receipt_of("msg_A", "result-linked") is None
 
@@ -1741,7 +1741,7 @@ def test_fixture_v2_unqualified_queued_deletion_is_deferred(rig):
     assert "unqualified" in rig.rec()["last_error"] and not rig.rec()["closed"]
 
 
-def test_fixture_v2_cancel_uncertain_before_write_does_not_retry(rig):
+def test_v2_interrupt_uncertain_before_write_is_sent_while_running(rig):
     transport = SyntheticV2SessionTransport()
     use_v2(rig, transport)
     rig.adapter._v2_prompt = True
@@ -1760,8 +1760,11 @@ def test_fixture_v2_cancel_uncertain_before_write_does_not_retry(rig):
     rig.adapter._v2_terminal = True
     rig.adapter._v2_cancellation = True
     rig.tick(2)
-    assert rig.rec()["v2_interrupt_state"] == "unknown" and not transport.cancel_actions
-    assert not rig.rec()["closed"]
+    assert rig.rec()["v2_interrupt_state"] == "unknown" and not rig.rec()["closed"]
+    assert {action[0] for action in transport.cancel_actions} == {"interrupt"}
+    transport.cancel_state, sent = "unknown", len(transport.cancel_actions)
+    rig.tick(2)
+    assert len(transport.cancel_actions) == sent
 
 
 def test_fixture_v2_changing_cancel_observation_prevents_action(rig):
@@ -1801,7 +1804,7 @@ def test_fixture_v2_terminal_checkpoint_prevents_late_cancel_write(rig):
 
 
 @pytest.mark.parametrize("state,action", [("running", "interrupt")])
-def test_fixture_v2_lost_cancel_response_does_not_retry(rig, state, action):
+def test_v2_lost_interrupt_response_is_retried_while_running(rig, state, action):
     transport = SyntheticV2SessionTransport()
     use_v2(rig, transport)
     rig.adapter._v2_prompt = True
@@ -1818,7 +1821,7 @@ def test_fixture_v2_lost_cancel_response_does_not_retry(rig, state, action):
     setattr(transport, name, lose_response)
     rig.adapter._v2_cancellation = True
     rig.tick(3)
-    assert len(transport.cancel_actions) == 1 and transport.cancel_actions[0][0] == action
+    assert [item[0] for item in transport.cancel_actions] == [action] * 3
     assert rig.rec()[f"v2_{action}_state"] == "unknown" and not rig.rec()["closed"]
 
 
@@ -2863,7 +2866,7 @@ def run_v2(rig, **policy):
     return transport
 
 
-def test_v2_overdue_run_is_interrupted_once_and_fails(rig):
+def test_v2_overdue_run_is_interrupted_and_fails(rig):
     transport = run_v2(rig, max_run_seconds=60)
     rig.tick(2)
     transport.cancel_state = "running"
@@ -2871,8 +2874,10 @@ def test_v2_overdue_run_is_interrupted_once_and_fails(rig):
     rig.tick()
     assert transport.cancel_actions == [] and any(o["fact"] == "executing" for o in rig.owner.observations)
     rig.now += 1
-    rig.tick(2)
+    rig.tick()
     assert [a[0] for a in transport.cancel_actions] == ["interrupt"] and not rig.rec()["closed"]
+    rig.tick()  # still running: ask again
+    assert len(transport.cancel_actions) == 2
     transport.terminal_outcome = "interrupted"
     rig.tick()
     result = rig.owner.receipt_of("msg_A", "result-linked")
@@ -2880,24 +2885,106 @@ def test_v2_overdue_run_is_interrupted_once_and_fails(rig):
     assert rig.rec()["closed"] and not (rig.run_root / "msg_A/.vuoro/credential").exists()
 
 
-@pytest.mark.parametrize("fault", ["end-not-observed", "session-unreadable", "server-gone", "queued"])
+@pytest.mark.parametrize("fault", ["end-not-observed", "session-unreadable", "queued"])
 def test_v2_overdue_run_without_an_observed_end_frees_its_place(rig, fault):
     transport = run_v2(rig, max_run_seconds=60)
     rig.tick(2)
     transport.cancel_state = "queued" if fault == "queued" else "running"
     if fault == "session-unreadable":
         transport.sessions.clear()
-    elif fault == "server-gone":
-        transport.version = None
-    rig.now += 60 + ha.V2_ABORT_GRACE_SECONDS - 1
+    rig.now += 100_000  # the grace period starts when the adapter sees it, not at the deadline
     rig.tick(2)
+    assert not rig.rec()["closed"]
+    rig.now += ha.V2_ABORT_GRACE_SECONDS - 1
+    rig.tick()
     assert not rig.rec()["closed"]
     rig.now += 1
     rig.tick()
     result = rig.owner.receipt_of("msg_A", "result-linked")
     assert result["outcome"] == "failed" and result["reason"]["code"] == "run-timeout-abort-unconfirmed"
-    assert ("interruption requested" in result["reason"]["text"]) is (fault == "end-not-observed")
+    assert ("interruption attempted" in result["reason"]["text"]) is (fault == "end-not-observed")
     assert rig.rec()["closed"] and rig.adapter.state.open_records() == []
+
+
+@pytest.mark.parametrize("ended", ["succeeded", None])
+def test_v2_unreachable_server_is_waited_out(rig, ended):
+    transport = run_v2(rig, max_run_seconds=60)
+    rig.tick(2)
+    if ended is None:  # overdue was already seen before the outage
+        rig.now += 60
+        rig.tick()
+    transport.version = None
+    for _ in range(3):
+        rig.now += 100_000
+        rig.tick()
+    assert not rig.rec()["closed"]
+    transport.version, transport.terminal_outcome = "2.5.1", ended or "failed"
+    rig.tick()
+    result = rig.owner.receipt_of("msg_A", "result-linked")
+    assert result["outcome"] == ("completed" if ended else "failed")
+    assert (result.get("reason") or {}).get("code") == (None if ended else "run-timeout")
+
+
+def test_v2_end_is_read_while_the_owner_is_down(rig, monkeypatch):
+    transport = run_v2(rig, max_run_seconds=60)
+    rig.tick(2)
+    transport.terminal_outcome = "succeeded"
+
+    def down(*_, **__):
+        raise ha.OwnerError("transport", "503")
+    monkeypatch.setattr(rig.owner, "message_status", down)
+    monkeypatch.setattr(rig.owner, "message_receipt", down)
+    rig.now += 60 + 10 * ha.V2_ABORT_GRACE_SECONDS
+    rig.tick(3)
+    assert rig.rec()["outcome"] == "completed" and not rig.rec()["closed"]
+    monkeypatch.undo()
+    rig.tick()
+    assert rig.owner.receipt_of("msg_A", "result-linked")["outcome"] == "completed" and rig.rec()["closed"]
+
+
+def test_v2_time_limit_holds_while_the_owner_is_down(rig, monkeypatch):
+    transport = run_v2(rig, max_run_seconds=60)
+    rig.tick(2)
+    transport.cancel_state = "running"
+
+    def down(*_, **__):
+        raise ha.OwnerError("transport", "503")
+    monkeypatch.setattr(rig.owner, "message_status", down)
+    rig.now += 60
+    rig.tick()
+    assert [a[0] for a in transport.cancel_actions] == ["interrupt"]
+
+
+def test_v2_unreadable_policy_does_not_shorten_the_limit(rig):
+    transport = run_v2(rig, max_run_seconds=14_400)
+    rig.tick(2)
+    transport.cancel_state = "running"
+    rig.policy.write_text("{")
+    rig.now += 14_399
+    rig.tick(2)
+    assert transport.cancel_actions == [] and not rig.rec()["closed"]
+
+
+@pytest.mark.parametrize("fault", ["version", "binding", "duplicate"])
+def test_v2_unresolved_launch_can_be_closed_by_an_operator(rig, fault):
+    transport = run_v2(rig)
+    rig.crash_at("session_created")
+    with pytest.raises(Crash):
+        rig.tick()
+    sid = next(iter(transport.sessions))
+    if fault == "version":
+        transport.version = "2.6.0"
+    elif fault == "binding":
+        transport.sessions[sid]["permissions"] = []
+    else:
+        transport.sessions["ses_v2_other"] = dict(transport.sessions[sid])
+    rig.now += 100_000
+    rig.tick(3)
+    assert rig.rec()["state"] == (ha.S_AMBIGUOUS if fault == "duplicate" else ha.S_LAUNCH_INTENT)
+    rig.adapter.resolve_abandon("msg_A")
+    result = rig.owner.receipt_of("msg_A", "result-linked")
+    assert result["outcome"] == "abandoned" and rig.rec()["closed"] and transport.creates == 1
+    assert transport.prompts == []
 
 
 def test_v2_end_seen_at_the_last_moment_beats_the_unconfirmed_timeout(rig):
