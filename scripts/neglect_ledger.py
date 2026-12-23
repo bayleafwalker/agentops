@@ -90,6 +90,10 @@ def text_field(value: Any, name: str) -> str:
     return value
 
 
+def one_of(value: Any, allowed: set[str]) -> bool:
+    return isinstance(value, str) and value in allowed
+
+
 def fields(value: Any, allowed: set[str], name: str) -> None:
     if not isinstance(value, dict) or set(value) - allowed:
         raise InvalidInput(f"unexpected fields in {name}")
@@ -117,7 +121,7 @@ def validate_inventory(inventory: Any) -> dict:
         if not isinstance(identifier, str) or not ID_PATTERN.fullmatch(identifier) or identifier in identifiers:
             raise InvalidInput("obligation IDs must be unique, bounded identifiers")
         identifiers.add(identifier)
-        if item.get("kind") not in KINDS:
+        if not one_of(item.get("kind"), KINDS):
             raise InvalidInput("unsupported obligation kind")
         text_field(item.get("source_ref"), "source_ref")
         age = item.get("max_age_seconds")
@@ -129,7 +133,7 @@ def validate_inventory(inventory: Any) -> dict:
         kind = probe.get("kind")
         if kind == "none":
             fields(probe, {"kind"}, "none probe")
-        elif kind in {"receipt", "certificate"}:
+        elif one_of(kind, {"receipt", "certificate"}):
             allowed = {"kind", "path"} | ({"collect_on"} if kind == "certificate" else set())
             fields(probe, allowed, "file probe")
             text_field(probe.get("path"), "probe path")
@@ -140,7 +144,7 @@ def validate_inventory(inventory: Any) -> dict:
                     continue
                 if not isinstance(probe.get(key), str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*\." + suffix, probe[key]):
                     raise InvalidInput("timer and service must be literal systemd unit names")
-            if probe.get("scope") not in {"user", "system"}:
+            if not one_of(probe.get("scope"), {"user", "system"}):
                 raise InvalidInput("systemd scope must be user or system")
         else:
             raise InvalidInput("unsupported probe; arbitrary commands are not accepted")
@@ -163,7 +167,7 @@ def validate_inventory(inventory: Any) -> dict:
             for edge in edges:
                 fields(edge, {"id", "basis", "evidence_ref"}, "dependency edge")
                 text_field(edge.get("id"), "dependency ID")
-                if edge.get("basis") not in {"source", "observed", "unknown"}:
+                if not one_of(edge.get("basis"), {"source", "observed", "unknown"}):
                     raise InvalidInput("dependency basis must be source, observed or unknown")
                 if edge.get("evidence_ref") is not None:
                     text_field(edge["evidence_ref"], "dependency evidence_ref")
@@ -185,7 +189,7 @@ def validate_receipt(receipt: Any, subject_id: str) -> dict:
     if receipt.get("subject_id") != subject_id:
         raise InvalidInput("receipt subject does not match its inventory entry")
     state, basis = receipt.get("state"), receipt.get("basis")
-    if not isinstance(state, str) or state not in STATES or not isinstance(basis, str) or basis not in {"runtime", "source"}:
+    if not one_of(state, STATES) or not one_of(basis, {"runtime", "source"}):
         raise InvalidInput("invalid receipt state or basis")
     for field in ("observed_at", "due_at", "last_success_at", "latest_recovery_point_at"):
         value = receipt.get(field)
@@ -281,7 +285,11 @@ def collect_one(item: dict, base: Path, now: datetime, host: str, runner: Callab
         if "service" in probe:
             service = run_read_only(prefix + ["show", probe["service"], "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp"], runner)
             values = dict(line.split("=", 1) for line in service.stdout.splitlines() if "=" in line)
-            if service.returncode == 0 and values.get("Result") == "success" and values.get("ExecMainStatus") == "0":
+            result = values.get("Result") if service.returncode == 0 else None
+            # A running timer says nothing about whether the work it starts succeeds.
+            if state == "available" and result != "success":
+                receipt.update(state="blocked" if result else "unknown", reason="timer_service_failed" if result else "service_probe_failed")
+            if result == "success" and values.get("ExecMainStatus") == "0":
                 success = parse_systemd_date(values.get("ExecMainExitTimestamp", ""))
                 if success is not None:
                     receipt["last_success_at"] = success
@@ -334,6 +342,7 @@ def normalise(item: dict, receipt: dict | None, at: datetime) -> dict:
 
 
 def deadline(item: dict, observation: dict) -> tuple[datetime | None, str, str | None]:
+    """The one date that governs: observed, else derived, else configured."""
     if observation["state"] != "unknown":
         if observation.get("due_at"):
             return timestamp(observation["due_at"]), "observed", observation["evidence_ref"]

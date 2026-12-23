@@ -390,6 +390,49 @@ class ReviewRegressionTests(LedgerFixtureCase):
         self.assertNotIn("last_success_at", self.collect_timer("active", result="exit-code"))
         self.assertNotIn("last_success_at", self.collect_timer("active", status="1"))
 
+    def test_failed_service_blocks_an_active_timer_and_paths_through_it(self):
+        observed = self.collect_timer("active", result="exit-code", status="1")
+        self.assertEqual((observed["state"], observed["reason"]), ("blocked", "timer_service_failed"))
+        self.assertEqual(self.collect_timer("inactive", result="exit-code")["reason"], "timer_inactive")
+        self.assertEqual(self.collect_timer("active", result="")["reason"], "service_probe_failed")
+        self.assertEqual(self.collect_timer("active")["state"], "available")
+        self.inventory["obligations"][1]["kind"] = "prerequisite"
+        self.snapshot["observations"][1] = observed
+        self.inventory["obligations"][2]["recovery_path"] = [{"id": "renewal", "basis": "source", "evidence_ref": "fixture:timer"}]
+        del self.inventory["obligations"][0]["renewer_id"]
+        self.assertEqual(self.row(self.evaluate(), "network")["recovery"]["status"], "blocked")
+
+    def test_observed_date_governs_over_lapsed_derived_or_configured_dates(self):
+        item = self.retention(latest_recovery_point_at="2026-10-01T00:00:00Z", due_at="2026-12-01T00:00:00Z")
+        item["due"] = {"at": "2026-10-01T00:00:00Z", "basis": "configured", "evidence_ref": "fixture:old"}
+        row = self.row(self.evaluate(), "certificate")
+        self.assertEqual((row["observation"]["state"], row["due_basis"], row["overdue"]), ("available", "observed", False))
+        del self.snapshot["observations"][0]["due_at"]
+        row = self.row(self.evaluate(), "certificate")
+        self.assertEqual((row["observation"]["state"], row["due_basis"]), ("blocked", "derived"))
+
+    def test_boundary_instants(self):
+        self.snapshot["observations"][0]["observed_at"] = ledger.iso(self.at - timedelta(seconds=self.inventory["obligations"][0]["max_age_seconds"]))
+        self.assertEqual(self.row(self.evaluate(), "certificate")["observation"]["state"], "available")
+        self.snapshot["observations"][0]["due_at"] = ledger.iso(self.at)
+        self.assertTrue(self.row(self.evaluate(), "certificate")["overdue"])
+
+    def test_future_recovery_point_is_not_evidence(self):
+        self.retention(latest_recovery_point_at=ledger.iso(self.at + timedelta(seconds=1)))
+        self.assertEqual(self.row(self.evaluate(), "certificate")["observation"]["reason"], "future_receipt_fact")
+
+    def test_unhashable_values_are_refused_cleanly(self):
+        original = deepcopy(self.inventory)
+        for path in (("kind",), ("probe", "kind"), ("probe", "scope")):
+            with self.subTest(path=path):
+                self.inventory = deepcopy(original)
+                item = self.inventory["obligations"][1]
+                item["probe"] = {"kind": "systemd_timer", "unit": "fixture.timer", "scope": "user", "collect_on": "fixture-host"}
+                target = item if len(path) == 1 else item["probe"]
+                target[path[-1]] = []
+                with self.assertRaises(ledger.InvalidInput):
+                    ledger.validate_inventory(self.inventory)
+
     def test_unit_names_must_be_literal(self):
         for key, value in (("unit", "-H.timer"), ("unit", "a b.timer"), ("unit", "*.timer"), ("unit", "fixture.service"), ("service", "--all.service")):
             with self.subTest(value=value):

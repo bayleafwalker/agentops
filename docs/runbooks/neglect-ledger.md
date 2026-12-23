@@ -139,7 +139,9 @@ evaluator also requires a recent `last_success_at`, no later than its observatio
 time, plus an available prerequisite trace. The service probe obtains success
 from `Result=success`, `ExecMainStatus=0`, and `ExecMainExitTimestamp`. This proves
 what that service reports; choose a service whose successful exit represents the
-operation you intend to track. A failed service query cannot supply success.
+operation you intend to track. With `service` set, an active timer whose service last
+failed is `blocked` (`timer_service_failed`) for every obligation kind, and one whose
+service cannot be read is unknown (`service_probe_failed`).
 
 For domains without a built-in collector, produce a receipt using an appropriate
 read-only domain tool or a documented inspection. A minimal **synthetic** example:
@@ -193,8 +195,11 @@ the evidenced dependency declarations and explicitly does not prove a runtime
 deadlock. Remove evidence for either edge and that trace stops as unknown. Paths
 over 64 levels stop as unknown rather than exhausting the evaluator.
 
-A deadline at or before the cutoff never reads as available, whether it is
-observed, derived or configured, and dependency paths through that entry see it as
+One date governs each entry: an observed `due_at`, else the boundary derived from a
+recovery point, else the configured `due`. A later observed date therefore replaces a
+lapsed configured or derived one, because renewal moves the real date and the inventory
+still holds the old one. A governing date at or before the cutoff never reads as
+available, and dependency paths through that entry see it as
 `blocked` (`expiry_reached_at_cutoff` or `due_reached_at_cutoff`). The Markdown
 `Overdue` column shows it. An `expiry` needs an observed `due_at`; a `retention`
 needs an observed `due_at`, or `latest_recovery_point_at` with
