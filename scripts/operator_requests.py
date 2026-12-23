@@ -483,6 +483,25 @@ class LocalRequestOutbox:
         return self._locked(run)
 
 
+def _describe_refusal(exc: Exception, arguments: dict[str, Any]) -> str:
+    """Name the argument and the schema rule it broke, without repeating its value."""
+    found: Any = arguments
+    where = "arguments"
+    for part in getattr(exc, "absolute_path", ()):
+        found = found[part]
+        where += f"[{part}]" if isinstance(part, int) else f".{part}"
+    keyword, schema = getattr(exc, "validator", None), getattr(exc, "schema", None)
+    detail = ""
+    if isinstance(found, dict) and isinstance(schema, dict):
+        if keyword == "additionalProperties":
+            names = sorted(set(found) - set(schema.get("properties", {})))
+            detail = ": not accepted here: " + ", ".join(names)
+        elif keyword == "required":
+            names = sorted(set(schema.get("required", [])) - set(found))
+            detail = ": missing: " + ", ".join(names)
+    return f"{where} does not satisfy the operation's '{keyword}' rule{detail}"[:400]
+
+
 def continuation_ready_packet(owner: Any, repo_id: str, request_id: str) -> dict[str, Any]:
     """Read one owner continuation aggregate; never compose partial owner reads."""
     if not isinstance(request_id, str) or not re.fullmatch(r"req_[0-9A-HJKMNP-TV-Z]{26}", request_id):
@@ -622,6 +641,8 @@ def _profile_path(raw: str | None) -> Path:
 class VuoroRequestOwner:
     """Lazy transport adapter for the released transport-only Vuoro client."""
 
+    _validator_type: Any = None
+
     def __init__(self, profile_path: Path) -> None:
         self.profile_path = profile_path
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -637,6 +658,7 @@ class VuoroRequestOwner:
             from vuoro_client import AsyncVuoroClient
             from vuoro_client.profile import load_profile
             from execution_authority import _file_credential
+            from jsonschema import Draft202012Validator  # a dependency of vuoro_client
 
             loop = asyncio.new_event_loop()
             client = AsyncVuoroClient(load_profile(self.profile_path), _file_credential)
@@ -648,6 +670,7 @@ class VuoroRequestOwner:
                 item["name"] for item in operations
                 if isinstance(item, dict) and isinstance(item.get("name"), str)
             }
+            self._validator_type = Draft202012Validator
         except BaseException as exc:
             if client is not None and loop is not None:
                 try:
@@ -667,6 +690,24 @@ class VuoroRequestOwner:
         self._loop, self._client = loop, client
         return client
 
+    def _check_arguments(self, client: Any, operation: str, arguments: dict[str, Any]) -> None:
+        """Refuse arguments the owner's schema refuses, before anything is sent.
+
+        The client also validates the owner's result, after a write may have committed, so a
+        schema error from its call must stay owner-transport-failed. The catalog is read per
+        call, as the client does: a long-lived MCP server must not keep an old schema."""
+        if self._validator_type is None:
+            return
+        catalog = self._loop.run_until_complete(client.catalog())  # type: ignore[union-attr]
+        schema = next((item.get("input_schema") for item in catalog["operations"]
+                       if item["name"] == operation), None)
+        if schema is None:
+            return
+        try:
+            self._validator_type(schema).validate(arguments)
+        except Exception as exc:
+            raise RequestClientError("invalid-arguments", _describe_refusal(exc, arguments)) from None
+
     def invoke(self, suffix: str, repo_id: str, arguments: Any) -> Any:
         if suffix not in OPERATIONS:
             raise RequestClientError("operation-unsupported", "unknown operator-request operation")
@@ -685,9 +726,12 @@ class VuoroRequestOwner:
                 "the selected Vuoro owner lacks a required operator-request capability",
             )
         try:
+            self._check_arguments(client, operation, arguments)
             return self._loop.run_until_complete(
                 client.invoke(operation, arguments, repo_id=repo_id)  # type: ignore[union-attr]
             )
+        except RequestClientError:
+            raise
         except Exception as exc:
             code = getattr(exc, "code", None)
             if isinstance(code, str):
