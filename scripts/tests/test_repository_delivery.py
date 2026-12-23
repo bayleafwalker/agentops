@@ -74,6 +74,97 @@ class DeliveryArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(DeliveryError, 'area-denied'):
             import_candidate(self.root/'denied', str(self.source), self.data, self.bundle, ['docs'])
 
+    def import_links(self, name, base_links, candidate_links):
+        """Import a candidate whose base and tip hold the given symlinks ({path: target})."""
+        source = self.root/name; source.mkdir()
+        git(source, 'init', '-b', 'main')
+        git(source, 'config', 'user.name', 'Test'); git(source, 'config', 'user.email', 'test@example.invalid')
+        (source/'src').mkdir(); commits = []
+        for text, links in (('base', base_links), ('candidate', candidate_links)):
+            for path in source.rglob('*'):
+                if path.is_symlink(): path.unlink()
+            for path, target in links.items(): (source/path).symlink_to(target)
+            (source/'src'/'value.txt').write_text(text)
+            git(source, 'add', '-A'); git(source, 'commit', '-m', text)
+            commits.append(git(source, 'rev-parse', 'HEAD').decode().strip())
+        base, tip = commits
+        git(source, 'update-ref', 'refs/heads/candidate', tip); git(source, 'update-ref', 'refs/heads/main', base)
+        bundle = self.root/(name+'.bundle')
+        git(source, 'bundle', 'create', str(bundle), 'refs/heads/candidate', '^'+base)
+        patch = git(source, 'diff', '--no-ext-diff', '--no-textconv', '--binary', '--no-renames', base, tip, '--')
+        data = {'base_sha':base, 'tip_sha':tip, 'patch_sha256':hashlib.sha256(patch).hexdigest()}
+        return import_candidate(self.root/(name+'-checkout'), str(source), data, bundle.read_bytes(), ['src'])
+
+    def test_unchanged_canonical_symlink_inside_the_checkout_is_accepted(self):
+        self.assertTrue(self.import_links('kept', {'src/link':'value.txt', 'up':'src/value.txt'}, {'src/link':'value.txt', 'up':'src/value.txt'}))
+
+    def test_candidate_cannot_add_or_retarget_a_symlink_or_keep_an_escaping_one(self):
+        for name, base, tip in (('added', {}, {'src/link':'value.txt'}),
+                                ('retargeted', {'src/link':'value.txt'}, {'src/link':'other.txt'}),
+                                ('relative-escape', {'src/link':'../../outside'}, {'src/link':'../../outside'}),
+                                ('chained-escape', {'src/a':'..', 'src/b':'a/../outside'}, {'src/a':'..', 'src/b':'a/../outside'}),
+                                ('absolute-escape', {'src/link':'/etc/passwd'}, {'src/link':'/etc/passwd'})):
+            with self.subTest(name), self.assertRaisesRegex(DeliveryError, 'file-mode-denied'):
+                self.import_links(name, base, tip)
+
+    def successor(self, *, run=None, **task):
+        """A continuation bound to work-run-2 whose first execution was interrupted."""
+        adapter = RepositoryDelivery.__new__(RepositoryDelivery)
+        adapter.root = Path(tempfile.mkdtemp(dir=self.root)); adapter.store = Store(adapter.root/'scheduler')
+        self.addCleanup(adapter.close)
+        packet = {'workspace_id':'workspace', 'base_sha':self.base}
+        adapter.spec = {'run_id':'work-run-2', 'packet':packet, 'repository_id':'project'}
+        key = 'delivery-' + digest({'run':'work-run-1', 'packet':packet})
+        adapter.owner_run = {'id':'lost', 'idempotency_key':key, 'repository_id':'project', 'workspace_id':'workspace', 'state':'blocked',
+                             'attempts':[{'id':'lost-1', 'state':'uncertain'}], 'evidence':[], **(run or {})}
+        adapter.calls = []; adapter.current = lambda: adapter.calls.append('current')
+        class Execution:
+            def call(self, method, path, **kwargs):
+                adapter.calls.append((method, path)); return {'run':adapter.owner_run}
+        adapter.execution = Execution()
+        adapter.store.save({'id':'delivery', 'state':'BLOCKED', 'cause':'execution-failed-or-uncertain', 'resume':'PLANNED', 'attempt':'sovite:'+key,
+                            'execution_id':'lost', 'submission':{'old':True}, 'submission_key':key, 'submission_run_id':'work-run-1', **task})
+        return adapter
+
+    def test_successor_plans_one_execution_after_a_reconciled_interruption(self):
+        adapter = self.successor(); old = adapter.store.tasks()[0]['submission_key']
+        task = adapter.reexecute_after('lost')
+        self.assertEqual((task['state'], task['execution_id'], task['submission_key'], task['cause']), ('PLANNED', None, None, None))
+        [entry] = task['execution_history']
+        self.assertEqual((entry['work_run_id'], entry['execution_id'], entry['submission_key']), ('work-run-1', 'lost', old))
+        self.assertEqual(entry['run'], adapter.owner_run)
+        self.assertNotEqual(adapter.submission_key(), old)
+        calls = list(adapter.calls)
+        self.assertEqual(adapter.reexecute_after('lost'), task)  # a repeated invocation changes nothing
+        self.assertEqual(adapter.calls, calls)
+        self.assertEqual([c for c in calls if c != 'current'], [('GET', '/runs/lost')])
+
+    def test_successor_reexecutes_after_a_stale_controller_cancelled_the_lost_run(self):
+        adapter = self.successor(run={'state':'cancelled', 'attempts':[]}, cause='stale-work-run', work_stop='stale-work-run',
+                                 cancellation_state='cancelled', execution_id=None, cancellation_receipt={'id':'lost'})
+        task = adapter.reexecute_after('lost')
+        self.assertEqual((task['state'], task['work_stop'], task['cancellation_receipt']), ('PLANNED', None, None))
+        self.assertEqual(task['execution_history'][0]['work_stop'], 'stale-work-run')
+
+    def test_reexecution_refuses_anything_not_exactly_reconciled(self):
+        for reason, run, task in (
+                ('predecessor-unresolved', {'state':'running'}, {}),
+                ('predecessor-unresolved', {'state':'completed'}, {}),
+                ('predecessor-unresolved', {'attempts':[{'id':'lost-1', 'state':'running'}]}, {}),
+                ('source-mismatch', {'idempotency_key':'another-submission'}, {}),
+                ('source-mismatch', {'repository_id':'another'}, {}),
+                ('predecessor-mismatch', {}, {'execution_id':'another'}),
+                ('predecessor-mismatch', {}, {'execution_id':None}),
+                ('not-blocked', {}, {'cause':'verification-failed'}),
+                ('not-blocked', {}, {'state':'RUNNING'}),
+                ('after-repair-unsupported', {}, {'repair_count':1})):
+            adapter = self.successor(run=run, **task); before = adapter.store.tasks()
+            with self.subTest(reason, run=run, task=task), self.assertRaisesRegex(DeliveryError, reason):
+                adapter.reexecute_after('lost')
+            self.assertEqual(adapter.store.tasks(), before)
+        adapter = self.successor(); adapter.spec['run_id'] = 'work-run-1'
+        with self.assertRaisesRegex(DeliveryError, 'successor-required'): adapter.reexecute_after('lost')
+
     def test_driver_does_not_inherit_credentials_and_missing_result_is_unknown(self):
         adapter = RepositoryDelivery.__new__(RepositoryDelivery)
         adapter.root = self.root/'protected'; adapter.root.mkdir(mode=0o700)
