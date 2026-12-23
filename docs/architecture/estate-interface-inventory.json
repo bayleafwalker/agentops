@@ -28,7 +28,7 @@
   "repositories_private_named": 20,
   "repositories_private_withheld": 7,
   "boundaries": 118,
-  "family_members": 123,
+  "family_members": 89,
   "dispositions": {
    "migrate": 24,
    "adapt": 49,
@@ -7854,80 +7854,6 @@
       ".forgejo/workflows/*"
      ],
      "count": 1
-    },
-    {
-     "repository": "vuoro-cloud",
-     "owner": "vuoro-cloud",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 4
-    },
-    {
-     "repository": "appservice",
-     "owner": "appservice",
-     "covers": [
-      ".forgejo/workflows/*",
-      ".github/workflows/*"
-     ],
-     "count": 5
-    },
-    {
-     "repository": "gitops-nixos",
-     "owner": "gitops-nixos",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "frontier-weave",
-     "owner": "frontier-weave",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "render-fabric",
-     "owner": "render-fabric",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "knowledge-base",
-     "owner": "knowledge-base",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 2
-    },
-    {
-     "repository": "charterfall",
-     "owner": "charterfall",
-     "covers": [
-      ".forgejo/workflows/*"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "mars-founder",
-     "owner": "mars-founder",
-     "covers": [
-      ".forgejo/workflows/*",
-      ".github/workflows/*"
-     ],
-     "count": 2
-    },
-    {
-     "repository": "against-the-shape-of-the-world",
-     "owner": "against-the-shape-of-the-world",
-     "covers": [
-      ".github/workflows/*"
-     ],
-     "count": 1
     }
    ]
   },
@@ -8231,86 +8157,6 @@
       "worldwindow-kernel.dispatch.json"
      ],
      "count": 1
-    },
-    {
-     "repository": "vuoro-cloud",
-     "owner": "vuoro-cloud",
-     "covers": [
-      "vuoro-cloud.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "appservice",
-     "owner": "appservice",
-     "covers": [
-      "appservice.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "gitops-nixos",
-     "owner": "gitops-nixos",
-     "covers": [
-      "gitops-nixos.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "datacluster",
-     "owner": "datacluster",
-     "covers": [
-      "datacluster.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "local-inference",
-     "owner": "local-inference",
-     "covers": [
-      "local-inference.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "frontier-weave",
-     "owner": "frontier-weave",
-     "covers": [
-      "frontier-weave.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "hostproto",
-     "owner": "hostproto",
-     "covers": [
-      "hostproto.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "render-fabric",
-     "owner": "render-fabric",
-     "covers": [
-      "render-fabric.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "charterfall",
-     "owner": "charterfall",
-     "covers": [
-      "charterfall.dispatch.json"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "wizard-valley-world-window",
-     "owner": "wizard-valley-world-window",
-     "covers": [
-      "wizard-valley-world-window.dispatch.json"
-     ],
-     "count": 1
     }
    ]
   },
@@ -8448,30 +8294,6 @@
     {
      "repository": "bindery-core",
      "owner": "bindery-core",
-     "covers": [
-      ".agents/skills/*"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "appservice",
-     "owner": "appservice",
-     "covers": [
-      ".agents/skills/*"
-     ],
-     "count": 13
-    },
-    {
-     "repository": "frontier-weave",
-     "owner": "frontier-weave",
-     "covers": [
-      ".agents/skills/*"
-     ],
-     "count": 7
-    },
-    {
-     "repository": "hostproto",
-     "owner": "hostproto",
      "covers": [
       ".agents/skills/*"
      ],
@@ -8692,107 +8514,6 @@
     {
      "repository": "worldwindow-kernel",
      "owner": "worldwindow-kernel",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 4
-    },
-    {
-     "repository": "vuoro-cloud",
-     "owner": "vuoro-cloud",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 47
-    },
-    {
-     "repository": "appservice",
-     "owner": "appservice",
-     "covers": [
-      "bin/*",
-      "scripts/*"
-     ],
-     "count": 23
-    },
-    {
-     "repository": "gitops-nixos",
-     "owner": "gitops-nixos",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 79
-    },
-    {
-     "repository": "datacluster",
-     "owner": "datacluster",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 5
-    },
-    {
-     "repository": "local-inference",
-     "owner": "local-inference",
-     "covers": [
-      "ops/*",
-      "scripts/*"
-     ],
-     "count": 26
-    },
-    {
-     "repository": "frontier-weave",
-     "owner": "frontier-weave",
-     "covers": [
-      "scripts/*",
-      "tools/*"
-     ],
-     "count": 29
-    },
-    {
-     "repository": "hostproto",
-     "owner": "hostproto",
-     "covers": [
-      "tools/*"
-     ],
-     "count": 3
-    },
-    {
-     "repository": "render-fabric",
-     "owner": "render-fabric",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 17
-    },
-    {
-     "repository": "knowledge-base",
-     "owner": "knowledge-base",
-     "covers": [
-      "scripts/*"
-     ],
-     "count": 1
-    },
-    {
-     "repository": "charterfall",
-     "owner": "charterfall",
-     "covers": [
-      "scripts/*",
-      "tools/*"
-     ],
-     "count": 12
-    },
-    {
-     "repository": "mars-founder",
-     "owner": "mars-founder",
-     "covers": [
-      "scripts/*",
-      "tools/*"
-     ],
-     "count": 31
-    },
-    {
-     "repository": "against-the-shape-of-the-world",
-     "owner": "against-the-shape-of-the-world",
      "covers": [
       "scripts/*"
      ],

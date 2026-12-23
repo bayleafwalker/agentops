@@ -310,6 +310,9 @@ def check(data: dict, root: Path = ROOT, companion: dict | None = None) -> list[
                 if member.get("repository") not in repos or unset(member.get("owner")):
                     bad.append(f"{entry.get('id')}: member {member.get('repository')} needs a listed "
                                "repository and an owner")
+                elif document is data and repos[member["repository"]].get("visibility") != "public":
+                    bad.append(f"{entry.get('id')}: member {member['repository']} is private; "
+                               "record it in the companion")
 
     earlier: set[str] = set()
     for path, groups in PRIOR.items():

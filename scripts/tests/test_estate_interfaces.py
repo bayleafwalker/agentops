@@ -180,3 +180,10 @@ def test_the_companion_must_match_the_withheld_count(data):
         {"name": "hidden", "owner": "x", "visibility": "private", "revision": "a" * 40,
          "no_interface_reason": "nothing"}]}
     assert any("withholds" in line for line in inventory.check(data, companion=companion))
+
+
+def test_source_detail_about_a_private_repository_is_refused(data):
+    private = next(r["name"] for r in data["repositories"] if r["visibility"] == "private")
+    family = next(b for b in data["boundaries"] if b.get("members"))
+    family["members"].append({"repository": private, "owner": private, "covers": ["path:x/*"], "count": 1})
+    assert refused(data, "is private; record it in the companion")

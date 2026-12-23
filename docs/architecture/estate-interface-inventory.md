@@ -13,7 +13,7 @@ The records are in [estate-interface-inventory.json](estate-interface-inventory.
 | Repositories listed | 67 (47 public, 20 private and already named in this repository) |
 | Private repositories, inventoried privately | 7 |
 | Boundaries | 118 |
-| Repository memberships in shared families | 123 |
+| Repository memberships in shared families | 89 |
 | Disposition: migrate | 24 |
 | Disposition: adapt | 49 |
 | Disposition: retain | 44 |
