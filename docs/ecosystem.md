@@ -110,8 +110,11 @@ skills a member repo selects directly.
 frozen discovery artifact, not an adjacent live component or project member.
 New harness-evidence work belongs at the native runtime boundary and targets
 standard OpenTelemetry plus Langfuse (selected 2026-09-14) and the
-object-storage path. Those observations remain non-authoritative and require
-explicit redaction and retention policy.
+object-storage path. Those observations remain non-authoritative and follow the
+[redaction and retention policy](architecture/harness-evidence-policy.md). The
+receiver and Langfuse are deployed. Continuous export from native sessions is
+still off, and [live acceptance](evidence/packets/2376-live-acceptance.json) is
+incomplete.
 
 Before retirement (`aa555d6`), the deployed Dispatches pane rendered
 historical/current compatibility ActionQ queue rows. The target cockpit
