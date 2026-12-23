@@ -227,7 +227,7 @@ class CollectionTests(LedgerFixtureCase):
     def test_timer_collects_last_success_without_executing_service(self):
         result, calls = self.collect_item({"kind": "systemd_timer", "unit": "fixture.timer", "service": "fixture.service", "scope": "user", "collect_on": "fixture-host"}, [
             subprocess.CompletedProcess([], 0, "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n", ""),
-            subprocess.CompletedProcess([], 0, "Result=success\nExecMainStatus=0\nExecMainExitTimestamp=Fri 2026-11-13 09:55:00 UTC\n", ""),
+            subprocess.CompletedProcess([], 0, "LoadState=loaded\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=Fri 2026-11-13 09:55:00 UTC\n", ""),
         ], kind="renewal")
         self.assertEqual(result["last_success_at"], "2026-11-13T09:55:00Z")
         self.assertTrue(all(call[0][0:3] == ["systemctl", "--user", "show"] for call in calls))
@@ -373,12 +373,12 @@ class ReviewRegressionTests(LedgerFixtureCase):
         self.assertEqual(self.row(report, "renewal")["observation"]["reason"], "renewal_success_stale")
         self.assertEqual(self.row(report, "certificate")["renewal"]["status"], "unknown")
 
-    def collect_timer(self, active, result="success", status="0"):
+    def collect_timer(self, active, result="success", status="0", load="loaded", ended="Fri 2026-11-13 09:55:00 UTC"):
         item = deepcopy(self.inventory["obligations"][1])
         item["probe"] = {"kind": "systemd_timer", "unit": "fixture.timer", "service": "fixture.service", "scope": "user", "collect_on": "fixture-host"}
         queue = [
             subprocess.CompletedProcess([], 0, f"LoadState=loaded\nActiveState={active}\n", ""),
-            subprocess.CompletedProcess([], 0, f"Result={result}\nExecMainStatus={status}\nExecMainExitTimestamp=Fri 2026-11-13 09:55:00 UTC\n", ""),
+            subprocess.CompletedProcess([], 0, f"LoadState={load}\nResult={result}\nExecMainStatus={status}\nExecMainExitTimestamp={ended}\n", ""),
         ]
         return ledger.collect_one(item, Path("/nonexistent-fixture-root"), self.at, "fixture-host", lambda argv, **kwargs: queue.pop(0))
 
@@ -394,7 +394,10 @@ class ReviewRegressionTests(LedgerFixtureCase):
         observed = self.collect_timer("active", result="exit-code", status="1")
         self.assertEqual((observed["state"], observed["reason"]), ("blocked", "timer_service_failed"))
         self.assertEqual(self.collect_timer("inactive", result="exit-code")["reason"], "timer_inactive")
-        self.assertEqual(self.collect_timer("active", result="")["reason"], "service_probe_failed")
+        for missing in ({"result": ""}, {"load": "not-found", "ended": ""}, {"ended": ""}, {"load": "not-found"}):
+            with self.subTest(missing=missing):
+                absent = self.collect_timer("active", **missing)
+                self.assertEqual((absent["state"], absent["reason"]), ("unknown", "service_probe_failed"))
         self.assertEqual(self.collect_timer("active")["state"], "available")
         self.inventory["obligations"][1]["kind"] = "prerequisite"
         self.snapshot["observations"][1] = observed

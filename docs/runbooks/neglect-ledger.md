@@ -141,7 +141,8 @@ from `Result=success`, `ExecMainStatus=0`, and `ExecMainExitTimestamp`. This pro
 what that service reports; choose a service whose successful exit represents the
 operation you intend to track. With `service` set, an active timer whose service last
 failed is `blocked` (`timer_service_failed`) for every obligation kind, and one whose
-service cannot be read is unknown (`service_probe_failed`).
+service is missing, never finished or cannot be read is unknown
+(`service_probe_failed`).
 
 For domains without a built-in collector, produce a receipt using an appropriate
 read-only domain tool or a documented inspection. A minimal **synthetic** example:

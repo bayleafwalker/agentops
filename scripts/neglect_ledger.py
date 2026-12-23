@@ -283,9 +283,11 @@ def collect_one(item: dict, base: Path, now: datetime, host: str, runner: Callab
             "reason": reason, "timer_state": properties.get("ActiveState", "unknown"),
         }
         if "service" in probe:
-            service = run_read_only(prefix + ["show", probe["service"], "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp"], runner)
+            service = run_read_only(prefix + ["show", probe["service"], "-p", "LoadState", "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp"], runner)
             values = dict(line.split("=", 1) for line in service.stdout.splitlines() if "=" in line)
-            result = values.get("Result") if service.returncode == 0 else None
+            # systemd answers success, status 0 for a unit that does not exist or never finished.
+            finished = values.get("LoadState") == "loaded" and values.get("ExecMainExitTimestamp")
+            result = values.get("Result") if service.returncode == 0 and finished else None
             # A running timer says nothing about whether the work it starts succeeds.
             if state == "available" and result != "success":
                 receipt.update(state="blocked" if result else "unknown", reason="timer_service_failed" if result else "service_probe_failed")
