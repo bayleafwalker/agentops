@@ -66,6 +66,7 @@ import signal
 import subprocess
 import tarfile
 import tempfile
+import threading
 import sys
 import time
 import urllib.error
@@ -432,26 +433,58 @@ REPORT_LIMIT_SECONDS = 90  # below the 120 s every MCP client and estate_mcp.liv
 
 
 def _run_child(argv: list[str], *, timeout: float, stdin: str | None = None,
+               children: set[subprocess.Popen] | None = None,
                **kwargs: Any) -> subprocess.CompletedProcess:
-    """``subprocess.run`` for text output whose timeout also holds when the child leaves a
-    background process behind. ``subprocess.run`` kills only the direct child and then waits
-    for the output pipes to close, so a surviving ssh or credential helper blocks it forever."""
+    """``subprocess.run`` for text output that on a timeout kills the child's whole process
+    group, so an ssh or credential helper it started does not outlive the report. ``children``
+    holds the running child, for a caller that must stop it from another thread."""
     child = subprocess.Popen(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
                              start_new_session=True, **kwargs)
+    if children is not None:
+        children.add(child)
     try:
         stdout, stderr = child.communicate(stdin, timeout=timeout)
     except BaseException:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _kill_group(child)
         try:
             child.communicate(timeout=2)
         except (subprocess.TimeoutExpired, OSError, ValueError):
             pass  # a process that left the group still holds a pipe; do not wait for it
         raise
+    finally:
+        if children is not None:
+            children.discard(child)
     return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+
+
+def _kill_group(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _within(seconds: float, call: Callable[[], Any]) -> Any:
+    """``call()`` under a wall-clock limit. A socket timeout restarts with every read and every
+    address tried, so a trickling server can hold one request far longer than it says. The
+    abandoned thread is a daemon and cannot delay exit."""
+    outcome: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            outcome["value"] = call()
+        except BaseException as error:  # noqa: BLE001 - raised again in the caller
+            outcome["error"] = error
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise TimeoutError
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
 
 
 class Probe:
@@ -464,6 +497,7 @@ class Probe:
                  limit_seconds: float | None = None) -> None:
         self.limit_seconds = limit_seconds
         self._deadline = None if limit_seconds is None else time.monotonic() + limit_seconds
+        self._children: set[subprocess.Popen] = set()
         self.record = record
         self.replay = replay
         self._secrets: list[str] = []
@@ -480,7 +514,15 @@ class Probe:
             return timeout
         return max(0.0, min(timeout, self._deadline - time.monotonic()))
 
+    def stop(self) -> None:
+        """End running probes and start no more (Ctrl-C: children are in their own sessions)."""
+        self._deadline = 0.0
+        for child in list(self._children):
+            _kill_group(child)
+
     def _timeout_reason(self, timeout: float, allowed: float) -> str:
+        if self.limit_seconds is None:
+            return f"timed out after {timeout}s"
         if allowed <= 0:
             return f"not probed: the report reached its {self.limit_seconds:g}s limit"
         if allowed < timeout:
@@ -538,7 +580,8 @@ class Probe:
                 raise subprocess.TimeoutExpired(argv, 0)
             # Never inherit our stdin: under `agentops estate mcp` it is the JSON-RPC
             # channel, and a child (ssh, kubectl) reading it would eat protocol messages.
-            done = _run_child(argv, cwd=cwd, env=full_env, timeout=allowed, stdin=stdin)
+            done = _run_child(argv, cwd=cwd, env=full_env, timeout=allowed, stdin=stdin,
+                              children=self._children)
             stdout = _apply(transform, done.stdout) if done.returncode == 0 else done.stdout
             result = {"ok": done.returncode == 0, "rc": done.returncode,
                       "stdout": redact(stdout), "stderr": redact(done.stderr[-2000:])}
@@ -568,7 +611,8 @@ class Probe:
             allowed = self._allowed(25)
             if allowed <= 0:
                 raise subprocess.TimeoutExpired(argv, 0)
-            done = _run_child(argv, env={**os.environ, "KUBECONFIG": str(kubeconfig)}, timeout=allowed)
+            done = _run_child(argv, env={**os.environ, "KUBECONFIG": str(kubeconfig)}, timeout=allowed,
+                              children=self._children)
             if done.returncode != 0:
                 raise ValueError("controller log read failed")
             result.update(ok=True, stdout=json.dumps(_controller_pin_receipt(done.stdout)))
@@ -622,14 +666,25 @@ class Probe:
                         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", response_headers, fp)
                     return super().redirect_request(req, fp, code, msg, response_headers, newurl)
             opener = urllib.request.build_opener(NoSecretRedirect())
-            with opener.open(request, timeout=allowed) as response:
-                status, body, hdrs = response.status, response.read(400_001), dict(response.headers)
-        except urllib.error.HTTPError as error:
-            if error.code in (301, 302, 303, 307, 308) and secret_headers:
-                error.close()
-                return self._store(key, {"ok": False, "status": None, "body": "", "error": "redirect refused",
-                                         "observed_at": observed, "evidence": evidence})
-            status, body, hdrs = error.code, error.read(400_001), dict(error.headers or {})
+
+            def exchange() -> tuple[int, bytes, dict[str, str]]:
+                try:
+                    with opener.open(request, timeout=allowed) as response:
+                        return response.status, response.read(400_001), dict(response.headers)
+                except urllib.error.HTTPError as error:
+                    if error.code in (301, 302, 303, 307, 308) and secret_headers:
+                        raise
+                    return error.code, error.read(400_001), dict(error.headers or {})
+
+            status, body, hdrs = _within(allowed, exchange)
+        except TimeoutError:
+            return self._store(key, {"ok": False, "status": None, "body": "",
+                                     "error": f"unreachable: {self._timeout_reason(timeout, allowed)}",
+                                     "observed_at": observed, "evidence": evidence})
+        except urllib.error.HTTPError as error:  # only a refused redirect gets here
+            error.close()
+            return self._store(key, {"ok": False, "status": None, "body": "", "error": "redirect refused",
+                                     "observed_at": observed, "evidence": evidence})
         except (ValueError, UnicodeError):
             return self._store(key, {"ok": False, "status": None, "body": "",
                                      "error": "request header rejected", "observed_at": observed, "evidence": evidence})
@@ -3177,7 +3232,11 @@ def build_report(probe: Probe, envs: list[str], *, fetch: bool,
     # them side by side. A fetch rewrites shared refs and a replay is instant: stay sequential.
     if len(envs) > 1 and not probe.replay and not fetch:
         with ThreadPoolExecutor(max_workers=len(envs)) as pool:
-            out = list(pool.map(collect, envs))
+            try:
+                out = list(pool.map(collect, envs))
+            except KeyboardInterrupt:
+                probe.stop()  # or leaving the pool waits for every running probe
+                raise
     else:
         out = [collect(env_id) for env_id in envs]
     # Stamped after collection, in input order, so a fact shared by environments (agentops_main)
