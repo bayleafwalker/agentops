@@ -120,10 +120,11 @@ sprintctl session resume --json
 sprintctl reservation reserve --item-id 1 --actor codex-session-1 \
   --role execution --session-id "$SPRINTCTL_RUNTIME_SESSION_ID" --json
 sprintctl item show --id 1 --json   # read status_revision; re-read after each change
+# --expected-revision is for local mode; served mode rejects it, so leave it out there
 sprintctl item status --id 1 --status active --actor codex-session-1 \
   --expected-revision 'item:<uuid>@status:pending'
 sprintctl item status --id 1 --status done --actor codex-session-1 \
-  --expected-revision 'item:<uuid>@status:active'   # local mode; served mode rejects this flag
+  --expected-revision 'item:<uuid>@status:active'
 
 # Record durable notes during work
 sprintctl item note --id 1 --type decision --summary "Chose X over Y because Z"
@@ -311,7 +312,7 @@ Clusters declared in appservice for the work substrate:
 
 - `vuoro-postgres` (namespace `vuoro-shared`): the served authority behind `vuoro-shared`.
 - `sprintctl-cnpg-main` (namespace `vscode`): the legacy direct-access sprintctl database.
-  Client write access was revoked on 2026-07-25. Do not point a client at it.
+  Client write access is revoked. Do not point a client at it.
 
 `actionq-cnpg-main` was removed in S2 item 7. Clients use the served Vuoro
 profile; do not set `SPRINTCTL_URL`.
@@ -344,8 +345,7 @@ the owning served systems.
 ```
 
 The TrueNAS NFS copy of the workspace is tombstoned; never work there. Its consumer
-inventory is appservice
-`docs/migrations/2026-09-20-nfs-workspace-consumer-inventory.md`.
+inventory is kept in appservice.
 
 ---
 
@@ -372,6 +372,7 @@ sprintctl usage --context --json      # check context at session start
 sprintctl reservation reserve --item-id 1 --actor me --role execution \
   --session-id "$SPRINTCTL_RUNTIME_SESSION_ID" --json
 sprintctl item show --id 1 --json     # read status_revision; re-read after each change
+# --expected-revision is for local mode, as configured here; served mode rejects it
 sprintctl item status --id 1 --status active --actor me \
   --expected-revision 'item:<uuid>@status:pending'
 # ... do work ...

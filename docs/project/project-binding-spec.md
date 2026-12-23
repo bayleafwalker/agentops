@@ -423,7 +423,6 @@ backlog = true
 render = "none"
 path_notes = [
   "Home repo: hosts the project's backlog (sprintctl sprint #380) and render sources (.project/sources/).",
-  "Also hosts the agent-cockpit operator UI at apps/web — not a separate project member.",
 ]
 
 [[members]]
