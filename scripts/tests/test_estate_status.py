@@ -9,7 +9,9 @@ cluster or a remote host.
 from __future__ import annotations
 
 import copy
+import http.server
 import importlib.util
+import io
 import json
 import math
 import re
@@ -57,7 +59,7 @@ metadata: {name: project-operators, namespace: flux-system}
 """
         probe = estate.Probe()
         probe.register_secret("synthetic-operator-proof")
-        with mock.patch.object(estate.subprocess, "run", return_value=subprocess.CompletedProcess(
+        with mock.patch.object(estate, "_run_child", return_value=subprocess.CompletedProcess(
             args=[], returncode=0, stdout=manifest, stderr=""
         )):
             unfiltered = estate.git(probe, "unfiltered", Path("."), "show", "main:source.yaml")
@@ -1551,10 +1553,98 @@ class ControllerPinObservationTests(unittest.TestCase):
 
     def test_failed_log_probe_never_retains_log_contents(self):
         proc = mock.Mock(returncode=1, stdout="private log", stderr="private error")
-        with mock.patch.object(estate.subprocess, "run", return_value=proc):
+        with mock.patch.object(estate, "_run_child", return_value=proc):
             result = estate.Probe().cloud_controller_pin_receipt("test", Path("/tmp/config"), "vuoro-system", self.pod)
         self.assertFalse(result["ok"])
         self.assertNotIn("private", json.dumps(result))
+
+
+class ReportLimitTests(unittest.TestCase):
+    def test_a_timeout_also_ends_what_the_child_started(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            result = estate.Probe().run("held", ["bash", "-c", f"sleep 30 & echo $! > {pid_file}; wait"],
+                                        timeout=1)
+            self.assertEqual(result["error"], "timed out after 1s")
+            pid = int(pid_file.read_text())
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                    if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                        return
+                except (ProcessLookupError, FileNotFoundError):
+                    return
+                time.sleep(0.1)
+            os.kill(pid, 9)
+            self.fail("the background child outlived the timeout")
+
+    def test_a_trickling_server_is_cut_by_the_wall_clock(self):
+        class Trickle(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(500 if self.path == "/error" else 200)
+                self.end_headers()
+                try:
+                    for _ in range(40):
+                        self.wfile.write(b"x")
+                        time.sleep(0.25)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+        server.daemon_threads = True
+        server.block_on_close = False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for path in ("/ok", "/error"):
+            with self.subTest(path=path):
+                started = time.monotonic()
+                result = estate.Probe(limit_seconds=30).http(
+                    "web", f"http://127.0.0.1:{server.server_port}{path}", timeout=1)
+                self.assertLess(time.monotonic() - started, 5)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error"], "unreachable: timed out after 1s")
+
+    def test_stop_ends_running_probes_and_starts_no_more(self):
+        probe = estate.Probe(limit_seconds=60)
+        results = []
+        worker = threading.Thread(target=lambda: results.append(probe.run("slow", ["sleep", "30"])))
+        worker.start()
+        while not probe._children:
+            time.sleep(0.01)
+        probe.stop()
+        worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(results[0]["ok"])
+        self.assertIn("not probed", probe.run("later", ["true"])["error"])
+
+    def test_a_slow_probe_is_cut_at_the_report_limit_and_later_ones_are_not_run(self):
+        probe = estate.Probe(limit_seconds=1)
+        started = time.monotonic()
+        slow = probe.run("slow", ["sleep", "30"], timeout=120)
+        with mock.patch.object(estate, "_run_child") as child, \
+             mock.patch.object(estate.urllib.request, "build_opener") as opener:
+            later = [probe.run("later", ["true"]), probe.http("web", "https://example.invalid/"),
+                     probe.cloud_controller_pin_receipt("pin", Path("/x"), "ns", "pod")]
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("the report reached its 1s limit", slow["error"])
+        self.assertFalse(slow["ok"] or any(r["ok"] for r in later))
+        self.assertIn("not probed", later[0]["error"])
+        self.assertIn("not probed", later[1]["error"])
+        opener.assert_not_called()
+        child.assert_not_called()
+
+    def test_the_default_limit_is_below_the_mcp_timeout(self):
+        self.assertLess(estate.REPORT_LIMIT_SECONDS, 110)
+
+    def test_limit_must_be_a_positive_number(self):
+        for value in ("0", "-1", "nan", "inf", "x"):
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+                estate.main(["--limit", value])
+            self.assertIn("argument --limit", err.getvalue())
 
 
 class SafetyAndHelperTests(unittest.TestCase):

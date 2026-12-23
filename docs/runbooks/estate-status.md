@@ -253,7 +253,7 @@ args = ["estate", "mcp"]
 tool_timeout_sec = 120
 ```
 
-A full run takes about 10 seconds. With `fetch: true` it takes longer.
+A full run takes about 10 seconds. With `fetch: true` it takes longer. Probing stops after 90 seconds (`--limit SECONDS`), below the 120 seconds a client allows: a source that hangs is reported as `unknown` with the reason, and the rest of the report still arrives.
 
 ### Smoke test
 

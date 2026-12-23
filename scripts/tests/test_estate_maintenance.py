@@ -55,6 +55,20 @@ class MaintenanceFacts(unittest.TestCase):
         data["jobs"]["talos-etcd-backup.service"]["last_success_at"] = "2026-10-28T12:00:00Z"
         self.assertEqual(estate.maintenance_fact(probe(data), "infra")["status"], "unknown")
 
+    def test_freshness_limit_must_be_a_positive_number_and_not_a_boolean(self):
+        def status(limit):
+            data = report()
+            data["jobs"]["talos-etcd-backup.service"]["max_age_hours"] = limit
+            result = probe({})
+            result["stdout"] = json.dumps(data)
+            return estate.maintenance_fact(result, "infra")["status"]
+        for limit in (True, False, 0, -1, "30", None, float("nan"), float("inf")):
+            with self.subTest(limit=limit):
+                self.assertEqual(status(limit), "unknown")
+        for limit in (30, 30.5):
+            with self.subTest(limit=limit):
+                self.assertEqual(status(limit), "known")
+
     def test_genuine_incident_is_known_and_blocks_readiness(self):
         data = report()
         data["status"] = "degraded"

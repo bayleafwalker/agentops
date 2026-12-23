@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -350,7 +351,13 @@ Runner = Callable[[list[str], str], "subprocess.CompletedProcess[str]"]
 
 
 def _default_runner(argv: list[str], cwd: str) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=60)
+    # The owners' items are only in the served tracker. A shell without the repository's .envrc
+    # would read the local backend and report every reference as an error.
+    env = dict(os.environ)
+    env.setdefault("SPRINTCTL_BACKEND", "served")
+    env.setdefault("SPRINTCTL_VUORO_PROFILE",
+                   str(REPO_ROOT / "environment-record/profiles/workstation-vuoro-shared.json"))
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=60, env=env)
 
 
 def reconcile(trace: dict, sprintctl: str = "sprintctl", runner: Runner = _default_runner) -> list[dict]:
