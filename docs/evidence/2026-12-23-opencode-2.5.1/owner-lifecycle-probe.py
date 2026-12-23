@@ -4,7 +4,7 @@
 Real: the adapter state machine and VuoroOwner client, the released owner service
 with PostgreSQL, and the OpenCode server. Synthetic: identities, the message, the
 model provider. Run through run-owner-probe.sh, which puts everything in one
-network namespace without a route out.
+network namespace without a route out (the Docker host stays reachable).
 """
 
 import hashlib

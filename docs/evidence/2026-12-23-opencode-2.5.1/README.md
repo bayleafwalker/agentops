@@ -37,7 +37,8 @@ fix (`--client`).
 `run-owner-probe.sh` runs the adapter's v2 path against the released owner
 service (0.1.110) with PostgreSQL, using the deployed adapter's Python and
 client (vuoro-client 0.1.1). The owner, the client and OpenCode 2.5.1 are real;
-the identities, the message and the model are synthetic. Nothing has a route out.
+the identities, the message and the model are synthetic. The network has no
+route out, but the Docker host itself is reachable from it.
 
 | Case | Result |
 |---|---|
@@ -45,14 +46,18 @@ the identities, the message and the model are synthetic. Nothing has a route out
 | Crash after linking the run, minting the delegation, creating the session, sending the prompt, or recording the end | Recovers to `completed` |
 | Cancelled by the sender while the model is answering | `canceled` |
 
-Every case created one session, sent one prompt, revoked the delegated token and
-left no credential file. As a control, `CONTROL=lose-session` hides the created
+Every case created one session and sent one prompt, and ended with the delegated
+token revoked and no credential file. The owner also revokes at settlement, so
+this does not prove that the adapter's own revocation at closing works. As a control, `CONTROL=lose-session` hides the created
 session: the run ends `ambiguous`, is not relaunched, and the probe fails. In
-that open state the delegated token is revoked but its file is still present.
+that state the delegated token is revoked but its file is still present, and it
+stays after an operator abandons the run: `_on_closing` keeps the files of a run
+whose session may still be alive, and the abandon path never removes them.
 
 The real owner refuses several inputs that the unit tests' fake owner accepts:
 free-form message ids, a non-integer `item_id`, a message without `created_at`,
-an unregistered recipient, and `observed_profile` without digests.
+an unregistered recipient, and `observed_profile` without digests
+(the released client rejects that one before sending).
 
 ## Not established
 
