@@ -1076,7 +1076,7 @@ class SyntheticV2SessionTransport:
     permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
 
     def __init__(self):
-        self.version = "2.0.32"
+        self.version = "2.5.1"
         self.sessions = {}
         self.creates = 0
         self.prompts = []
@@ -1137,7 +1137,7 @@ class SyntheticV2SessionTransport:
 
 
 def use_fixture_v2(rig, transport):
-    write_policy(rig.policy, harness={"harness_id": "opencode", "harness_build": "2.0.32",
+    write_policy(rig.policy, harness={"harness_id": "opencode", "harness_build": "2.5.1",
                                     "model_id": "prov/model", "recipe_id": "inbox-continue-v1",
                                     "observed_profile": {"sandbox": "none"}})
     rig.adapter._fixture_v2 = transport
@@ -1212,7 +1212,7 @@ def test_fixture_v2_replays_frozen_registration_after_lost_response(rig):
     rig.tick(2)
     assert len(seen) == 2 and seen[0] == seen[1] and len(rig.owner.runs) == 1
     assert rig.rec()["state"] == ha.S_RUN_REGISTERED and transport.creates == 0
-    transport.version = "2.0.32"
+    transport.version = "2.5.1"
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCHED and transport.creates == 1
 
@@ -1274,7 +1274,7 @@ def test_fixture_v2_version_change_defers_recovery(rig):
     rig.adapter._fixture_v2 = transport
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCH_INTENT and transport.creates == 1
-    transport.version = "2.0.32"
+    transport.version = "2.5.1"
     rig.tick(2)
     assert rig.rec()["state"] == ha.S_LAUNCHED and transport.creates == 1
 
@@ -1321,7 +1321,7 @@ def test_fixture_v2_policy_change_does_not_rewrite_registration(rig):
         rig.tick()
     rig.boot()
     rig.adapter._fixture_v2 = transport
-    write_policy(rig.policy, harness={"harness_id": "opencode", "harness_build": "2.0.32",
+    write_policy(rig.policy, harness={"harness_id": "opencode", "harness_build": "2.5.1",
                                      "model_id": "prov/changed", "recipe_id": "inbox-continue-v1",
                                      "observed_profile": {"sandbox": "none"}})
     rig.tick(2)

@@ -19,7 +19,7 @@ def prepared_state(tmp_path):
     state.update("repo", "msg_A", state=ha.S_RUN_REGISTERED, run_id="run_A", model_id="opencode-go/model")
     state.prepare_v2_launch_binding("repo", "msg_A", directory="/work/run", title="test",
                                     permissions=[{"action": "*", "resource": "*", "effect": "deny"}],
-                                    server_version="2.0.32")
+                                    server_version="2.5.1")
     state.update("repo", "msg_A", state=ha.S_LAUNCHED, session_id="ses_A")
     yield state
     state.close()
@@ -76,7 +76,7 @@ def observation(state, sources=None):
     prompt = state.load_v2_prompt("repo", "msg_A")
     row = state.get("repo", "msg_A")
     return {"status": "observed", "id": prompt["id"], "session_id": row["session_id"],
-            "sha256": prompt["sha256"], "sources": sources or ["inbox"], "server_version": "2.0.32",
+            "sha256": prompt["sha256"], "sources": sources or ["inbox"], "server_version": "2.5.1",
             "prompt_binding_sha256": row["prompt_binding_sha256"]}
 
 

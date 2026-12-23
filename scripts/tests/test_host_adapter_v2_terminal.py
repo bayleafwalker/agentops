@@ -22,18 +22,18 @@ def state(tmp_path):
     s = ha.State(tmp_path)
     s.ingest("repo", [{"message_id": "msg_A", "inbox_seq": 1, "body": {"text": "synthetic"}}], 1, fixture_v2=True)
     s.update("repo", "msg_A", state=ha.S_DECIDED, decision="accepted")
-    s.prepare_v2_registration_intent("repo", "msg_A", {"harness_id": "opencode", "harness_build": "2.0.32",
+    s.prepare_v2_registration_intent("repo", "msg_A", {"harness_id": "opencode", "harness_build": "2.5.1",
         "model_id": "provider/model", "recipe_id": "fixture", "observed_profile": {}, "idempotency_key": "inbox.msg_A"})
     s.update("repo", "msg_A", state=ha.S_RUN_REGISTERED, run_id="run_A", model_id="provider/model")
     s.prepare_v2_launch_binding("repo", "msg_A", directory="/work/run", title="test",
-        permissions=[{"action": "*", "resource": "*", "effect": "deny"}], server_version="2.0.32")
+        permissions=[{"action": "*", "resource": "*", "effect": "deny"}], server_version="2.5.1")
     s.update("repo", "msg_A", state=ha.S_LAUNCHED, session_id="ses_A")
     s.prepare_v2_prompt("repo", "msg_A")
     prompt = s.begin_v2_submission("repo", "msg_A")
     row = s.get("repo", "msg_A")
     s.record_v2_admission("repo", "msg_A", {"status": "observed", "id": prompt["id"],
         "session_id": row["session_id"], "sha256": prompt["sha256"], "sources": ["message"],
-        "server_version": "2.0.32", "prompt_binding_sha256": row["prompt_binding_sha256"]})
+        "server_version": "2.5.1", "prompt_binding_sha256": row["prompt_binding_sha256"]})
     yield s
     s.close()
 

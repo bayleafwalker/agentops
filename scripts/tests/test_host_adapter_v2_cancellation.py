@@ -16,7 +16,7 @@ def state(tmp_path):
     s.update("repo", "msg_A", state=ha.S_RUN_REGISTERED, run_id="run_A", model_id="provider/model")
     s.prepare_v2_launch_binding("repo", "msg_A", directory="/work/run", title="test",
                                 permissions=[{"action": "*", "resource": "*", "effect": "deny"}],
-                                server_version="2.0.32")
+                                server_version="2.5.1")
     s.update("repo", "msg_A", state=ha.S_LAUNCHED, session_id="ses_A")
     s.prepare_v2_prompt("repo", "msg_A")
     s.begin_v2_submission("repo", "msg_A")
@@ -98,7 +98,7 @@ def test_admission_reconciliation_preserves_cancellation_intent(state):
     row = state.get("repo", "msg_A")
     state.record_v2_admission("repo", "msg_A", {"status": "observed", "id": prompt["id"],
         "session_id": row["session_id"], "sha256": prompt["sha256"], "sources": ["message"],
-        "server_version": "2.0.32", "prompt_binding_sha256": row["prompt_binding_sha256"]})
+        "server_version": "2.5.1", "prompt_binding_sha256": row["prompt_binding_sha256"]})
     assert state.load_v2_cancellation("repo", "msg_A")["intent"] == intent
     assert state.load_v2_prompt("repo", "msg_A")["admission"] == "admitted"
 

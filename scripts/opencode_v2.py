@@ -1,4 +1,7 @@
-"""Dormant OpenCode 2.0.32 session transport; not wired to the adapter."""
+"""Dormant OpenCode v2 session transport; not wired to the adapter.
+
+The qualified server version is QUALIFIED_V2_VERSION in host_adapter.py.
+"""
 
 import base64
 import http.client
@@ -310,7 +313,7 @@ class OpenCodeV2:
         if len(ids) != len(set(ids)):
             raise V2Error("duplicate message identity")
         users = [row for row in rows if row.get("type") == "user"]
-        if any(row.get("type") not in ("user", "assistant", "idle") for row in rows):
+        if any(row.get("type") not in ("user", "assistant", "compaction", "idle") for row in rows):
             return {"status": "unknown"}
         if any(row.get("type") == "idle" for row in rows):
             return {"status": "unknown"}
@@ -333,6 +336,9 @@ class OpenCodeV2:
                 and isinstance(users[0].get("text"), str)
                 and hashlib.sha256(users[0]["text"].encode()).hexdigest() == text_sha256):
             for row in rows:
+                # A turn stays interruptible while its context is being compacted.
+                if row["type"] == "compaction" and not self._compaction_ok(row, binding, ("running", "completed", "failed")):
+                    return {"status": "unknown"}
                 if row["type"] == "assistant":
                     model = row.get("model")
                     if (not isinstance(row.get("agent"), str) or not row["agent"] or not isinstance(row.get("content"), list)
@@ -389,6 +395,13 @@ class OpenCodeV2:
             raise V2Error("invalid inbox")
         return not inbox and not self._active(sid)
 
+    @staticmethod
+    def _compaction_ok(row, binding, statuses):
+        model = row.get("model")
+        return row.get("status") in statuses and (model is None or (
+            isinstance(model, dict) and model.get("providerID") == binding["model"]["providerID"]
+            and model.get("id") == binding["model"]["id"]))
+
     def _terminal_snapshot(self, sid, binding):
         self._validate(self.get_session(sid), binding)
         if self._active(sid):
@@ -411,7 +424,7 @@ class OpenCodeV2:
                 raise V2Error("invalid message page")
             for row in batch:
                 if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
-                        or row.get("type") not in ("user", "assistant", "idle") or row["id"] in ids):
+                        or row.get("type") not in ("user", "assistant", "compaction", "idle") or row["id"] in ids):
                     raise V2Error("invalid message page")
                 time = row.get("time")
                 created = time.get("created") if isinstance(time, dict) else None
@@ -433,6 +446,9 @@ class OpenCodeV2:
                             or model.get("id") != binding["model"]["id"]
                             or model.get("variant", "default") != "default"):
                         raise V2Error("invalid assistant binding")
+                # The idle row still decides the outcome of a turn that compacted.
+                if row["type"] == "compaction" and not self._compaction_ok(row, binding, ("completed", "failed")):
+                    raise V2Error("invalid compaction")
                 if row["type"] == "idle" and row.get("outcome") not in ("succeeded", "failed", "interrupted"):
                     raise V2Error("invalid idle outcome")
                 ids.add(row["id"])

@@ -79,6 +79,9 @@ from typing import Any, Callable, Protocol
 VERSION = "0.1.0"
 ADAPTER_NAME = "agentops-host-adapter"
 CHANNEL = "opencode-serve"
+# The only OpenCode v2 release the fixture-only v2 path accepts. Change it only
+# with a passing docs/evidence/2026-12-23-opencode-2.5.1/run-probes.py run.
+QUALIFIED_V2_VERSION = "2.5.1"
 TITLE_PREFIX = "vuoro-msg:"
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # The successor may use exactly these tools; opencode serve enforces the ruleset
@@ -1065,7 +1068,7 @@ class State:
         if (not isinstance(arguments, dict)
                 or set(arguments) not in (set(_HARNESS_KEYS) | {"idempotency_key"},
                                           set(_HARNESS_KEYS) | {"idempotency_key", "predecessor_run_id"})
-                or arguments.get("harness_id") != "opencode" or arguments.get("harness_build") != "2.0.32"
+                or arguments.get("harness_id") != "opencode" or arguments.get("harness_build") != QUALIFIED_V2_VERSION
                 or arguments.get("idempotency_key") != f"inbox.{message_id}"
                 or not isinstance(arguments.get("model_id"), str) or arguments["model_id"].count("/") != 1
                 or not all(part and part == part.strip() and not any(c.isspace() or c == "\0" for c in part)
@@ -1153,7 +1156,7 @@ class State:
         """
         if (not isinstance(directory, str) or not directory.startswith("/") or "\0" in directory
                 or os.path.normpath(directory) != directory or not isinstance(title, str) or not title or "\0" in title
-                or server_version != "2.0.32" or not isinstance(permissions, list) or not permissions
+                or server_version != QUALIFIED_V2_VERSION or not isinstance(permissions, list) or not permissions
                 or any(not isinstance(rule, dict) or set(rule) != {"action", "resource", "effect"}
                        or any(not isinstance(rule[key], str) or not rule[key] for key in rule)
                        or rule["effect"] not in ("allow", "deny", "ask") for rule in permissions)):
@@ -1200,7 +1203,7 @@ class State:
                      and hashlib.sha256(raw.encode("utf-8")).hexdigest() == digest
                      and isinstance(binding, dict) and canonical(binding) == raw
                      and binding["schema"] == "opencode-v2-launch-binding/v1"
-                     and binding["harness_api"] == "opencode-v2" and binding["server_version"] == "2.0.32"
+                     and binding["harness_api"] == "opencode-v2" and binding["server_version"] == QUALIFIED_V2_VERSION
                      and binding["repo_id"] == repo_id and binding["message_id"] == message_id
                      and binding["run_id"] == row["run_id"] and binding["model_id"] == row["model_id"]
                      and isinstance(binding["run_id"], str) and bool(binding["run_id"])
@@ -1251,7 +1254,7 @@ class State:
         if not isinstance(observation, dict) or set(observation) != required:
             raise PromptIntentError("invalid admission observation")
         sources = observation["sources"]
-        if (observation["status"] != "observed" or observation["server_version"] != "2.0.32"
+        if (observation["status"] != "observed" or observation["server_version"] != QUALIFIED_V2_VERSION
                 or not isinstance(sources, list) or not sources
                 or any(source not in ("ack", "inbox", "message") for source in sources)
                 or len(set(sources)) != len(sources)):
@@ -1582,7 +1585,7 @@ class State:
             valid = (set(evidence) == {"schema", "transport", "server_version", "prompt_id", "session_id",
                                         "text_sha256", "prompt_binding_sha256", "sources", "first_observed_at"}
                      and evidence["schema"] == "opencode-v2-admission-observation/v1"
-                     and evidence["transport"] == "opencode-v2" and evidence["server_version"] == "2.0.32"
+                     and evidence["transport"] == "opencode-v2" and evidence["server_version"] == QUALIFIED_V2_VERSION
                      and evidence["prompt_id"] == prompt_id and evidence["session_id"] == row["session_id"]
                      and evidence["text_sha256"] == digest
                      and evidence["prompt_binding_sha256"] == row["prompt_binding_sha256"]
@@ -2218,7 +2221,7 @@ class Adapter:
 
     def _fixture_v2_ready(self) -> bool:
         try:
-            return self._fixture_v2 is not None and self._fixture_v2.server_version() == "2.0.32"
+            return self._fixture_v2 is not None and self._fixture_v2.server_version() == QUALIFIED_V2_VERSION
         except Exception:  # noqa: BLE001 - unavailable is never a fallback
             return False
 
@@ -2423,7 +2426,7 @@ class Adapter:
             directory = self.run_directory(rec, create=True)
             binding = self.state.prepare_v2_launch_binding(
                 *key, directory=directory, title=TITLE_PREFIX + rec["message_id"],
-                permissions=self._fixture_v2.permissions, server_version="2.0.32")
+                permissions=self._fixture_v2.permissions, server_version=QUALIFIED_V2_VERSION)
             self._checkpoint("v2_launch_binding_persisted")
         self.state.update(*key, state=S_LAUNCH_INTENT)
         self._checkpoint("launch_intent_persisted")
@@ -2479,7 +2482,7 @@ class Adapter:
             prompt = self.state.load_v2_prompt(*key)
             observed = self._fixture_v2.observe_admission(rec["session_id"], prompt["id"], prompt["sha256"])
             if observed.get("status") == "observed":
-                self.state.record_v2_admission(*key, {**observed, "server_version": "2.0.32",
+                self.state.record_v2_admission(*key, {**observed, "server_version": QUALIFIED_V2_VERSION,
                     "prompt_binding_sha256": rec["prompt_binding_sha256"]})
                 self._checkpoint("v2_admission_persisted")
             return
@@ -2535,7 +2538,7 @@ class Adapter:
         acknowledged = self._fixture_v2.submit_prompt(rec["session_id"], prompt["id"], prompt["text"])
         self._checkpoint("v2_prompt_acknowledged")
         self.state.record_v2_admission(*key, {"status": "observed", **acknowledged, "sources": ["ack"],
-            "server_version": "2.0.32", "prompt_binding_sha256": self.state.get(*key)["prompt_binding_sha256"]})
+            "server_version": QUALIFIED_V2_VERSION, "prompt_binding_sha256": self.state.get(*key)["prompt_binding_sha256"]})
         self._checkpoint("v2_admission_persisted")
 
     def _on_fixture_v2_terminal(self, rec) -> bool:

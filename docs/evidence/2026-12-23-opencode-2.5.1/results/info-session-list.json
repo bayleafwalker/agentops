@@ -1,0 +1,200 @@
+{
+  "isolation": {
+    "generated_password_recorded": false,
+    "loopback_only": true,
+    "network_namespace_isolated": true,
+    "prompt_or_model_inference_requested": false,
+    "provider_credential_or_config_read": false,
+    "temporary_home_xdg_and_sessions": true
+  },
+  "server_info": {
+    "authenticated_status": 200,
+    "redacted_fields_present": {
+      "paths": [
+        "tmp"
+      ],
+      "pid": true,
+      "urls": true
+    },
+    "safe_values": {
+      "capabilities": {
+        "persistentPty": true
+      },
+      "version": "2.5.1"
+    },
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "persistentPty": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hostname": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paths": {
+          "additionalProperties": false,
+          "properties": {
+            "tmp": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tmp"
+          ],
+          "type": "object"
+        },
+        "pid": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "pid",
+        "urls",
+        "paths"
+      ],
+      "type": "object"
+    },
+    "unauthenticated_status": 401
+  },
+  "session_create": {
+    "create_fields": [
+      "agent",
+      "id",
+      "location",
+      "metadata",
+      "model",
+      "parentID",
+      "permissions",
+      "title"
+    ],
+    "location_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "$ref": "#/components/schemas/AbsolutePath"
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "type": "object"
+    },
+    "results": [
+      {
+        "id": "<session-id-redacted>",
+        "location": "<temporary-directory-redacted>",
+        "model": {
+          "id": "never-connect",
+          "providerID": "local-fake",
+          "variant": "default"
+        },
+        "permissions": [
+          {
+            "action": "*",
+            "effect": "deny",
+            "resource": "*"
+          }
+        ],
+        "status": 200,
+        "title": "v2-page-0"
+      },
+      {
+        "id": "<session-id-redacted>",
+        "location": "<temporary-directory-redacted>",
+        "model": {
+          "id": "never-connect",
+          "providerID": "local-fake",
+          "variant": "default"
+        },
+        "permissions": [
+          {
+            "action": "*",
+            "effect": "deny",
+            "resource": "*"
+          }
+        ],
+        "status": 200,
+        "title": "v2-page-1"
+      },
+      {
+        "id": "<session-id-redacted>",
+        "location": "<temporary-directory-redacted>",
+        "model": {
+          "id": "never-connect",
+          "providerID": "local-fake",
+          "variant": "default"
+        },
+        "permissions": [
+          {
+            "action": "*",
+            "effect": "deny",
+            "resource": "*"
+          }
+        ],
+        "status": 200,
+        "title": "v2-page-2"
+      }
+    ]
+  },
+  "session_listing": {
+    "cursor_value": "omitted; opaque token",
+    "directory_filter": {
+      "count": 1,
+      "status": 200
+    },
+    "exact_title_search": {
+      "count": 1,
+      "status": 200
+    },
+    "search_limit_cursor": {
+      "count": 1,
+      "has_next_cursor": true,
+      "status": 200
+    },
+    "search_limit_order": {
+      "count": 1,
+      "has_next_cursor": true,
+      "status": 200
+    }
+  },
+  "version": "2.5.1"
+}

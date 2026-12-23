@@ -12,7 +12,7 @@ import host_adapter as ha  # noqa: E402
 
 RULES = [{"action": "*", "resource": "*", "effect": "deny"},
          {"action": "shell", "resource": "sprintctl run context *", "effect": "allow"}]
-ARGS = {"directory": "/work/run", "title": "vuoro-msg:msg_A", "permissions": RULES, "server_version": "2.0.32"}
+ARGS = {"directory": "/work/run", "title": "vuoro-msg:msg_A", "permissions": RULES, "server_version": "2.5.1"}
 
 
 @pytest.fixture

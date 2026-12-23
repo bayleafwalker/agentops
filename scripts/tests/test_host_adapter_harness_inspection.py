@@ -45,7 +45,7 @@ def response(value):
     return 200, "application/json; charset=utf-8", json.dumps(value).encode(), {}
 
 
-def v2_info(version="2.0.32"):
+def v2_info(version="2.5.1"):
     return {"version": version, "pid": 123, "urls": ["http://127.0.0.1"],
             "paths": {"tmp": "/tmp/private"}, "capabilities": {"persistentPty": True}}
 
@@ -60,7 +60,7 @@ def test_v2_identity_is_explicitly_unsupported_and_redacted(server):
     replies["/api/info"] = response(v2_info())
     replies["/global/health"] = (200, "text/html", b"<html>frontend</html>", {})
     report = inspect(server)
-    assert report == {"status": "unsupported-harness-api", "version": "2.0.32", "launch_qualified": False}
+    assert report == {"status": "unsupported-harness-api", "version": "2.5.1", "launch_qualified": False}
     assert {p for p, _ in seen} == {"/api/info", "/global/health"}
     assert all(auth and auth.startswith("Basic ") for _, auth in seen)
     assert "synthetic-secret" not in json.dumps(report)
@@ -79,7 +79,7 @@ def test_unknown_future_major_is_unsupported(server):
     assert inspect(server) == {"status": "unsupported-harness-api", "version": "3.0.0", "launch_qualified": False}
 
 
-@pytest.mark.parametrize("info", [None, {}, {"version": "2.0.32"}, v2_info("not-a-version"),
+@pytest.mark.parametrize("info", [None, {}, {"version": "2.5.1"}, v2_info("not-a-version"),
                                   v2_info("1.19.0"), {**v2_info(), "pid": True},
                                   {**v2_info(), "pid": -1}, v2_info("9" * 5000 + ".0.0")])
 def test_invalid_v2_identity_never_qualifies(server, info):
@@ -97,7 +97,7 @@ def test_conflicting_v1_and_v2_identities_are_ambiguous(server):
 
 def test_malformed_v2_identity_does_not_become_legacy(server):
     _, replies, _ = server
-    replies["/api/info"] = response({"version": "2.0.32"})
+    replies["/api/info"] = response({"version": "2.5.1"})
     replies["/global/health"] = response({"healthy": True, "version": "1.19.0"})
     assert inspect(server)["status"] == "unavailable"
 

@@ -35,6 +35,17 @@ The identity check failed when the expected version was deliberately changed;
 the tool-exposure check failed when its deny rule was deliberately replaced by
 allow.
 
+## Update 2026-12-23: requalified on 2.5.1
+
+Devbox now runs OpenCode 2.5.1. All retained probes pass there. The only
+differences from 2.0.32 are message fields the client does not read; see the
+[2.5.1 record](../evidence/2026-12-23-opencode-2.5.1/README.md). The accepted
+version is `QUALIFIED_V2_VERSION` in `scripts/host_adapter.py`. Sections below
+that name 2.0.32 are the original observations.
+
+The v2 path is still fixture-only. Selecting it in production, real owner RPC,
+a permitted successor run and installed-service qualification remain open.
+
 ## Required behavior
 
 1. Preserve the legacy transport for already-qualified v1 installations. Detect
