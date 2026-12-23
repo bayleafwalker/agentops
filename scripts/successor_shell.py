@@ -65,6 +65,9 @@ def parse(command: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    if argv == ["--help"]:
+        print(__doc__)
+        return 0
     try:
         if len(argv) != 2 or argv[0] != "-c":
             raise Refused("usage: -c COMMAND")

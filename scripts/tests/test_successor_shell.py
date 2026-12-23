@@ -82,3 +82,8 @@ def test_substitutions_in_a_note_stay_text(call, tmp_path):
 @pytest.mark.parametrize("argv", [[], ["-c"], ["-lc", CONTEXT], ["-c", CONTEXT, "extra"], ["-i"]])
 def test_other_ways_to_start_it_are_refused(argv, capsys):
     assert shell.main(argv) == 126
+
+
+def test_help_explains_it_without_running_anything(capsys):
+    assert shell.main(["--help"]) == 0
+    assert "-c COMMAND" in capsys.readouterr().out
