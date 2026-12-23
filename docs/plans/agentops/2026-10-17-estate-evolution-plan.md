@@ -95,6 +95,11 @@ decision that preserves the requirement it resolves.
 
 ## Smaller-tool and experiment project entries (EE-22)
 
+> **Changed 23 December 2026.** The operator directed that small idle projects be
+> retained. The EE-22 rule against "parked" projects, and the explicit-closure
+> wording in EE-22f and EE-22i, no longer apply. See the
+> [reconciliation](2026-12-22-smaller-project-reconciliation.md).
+
 These entries are the cross-project plan for associated tools; implementation
 remains with their repositories. They are not a new writable tracker.
 

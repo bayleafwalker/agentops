@@ -3,12 +3,14 @@
 Status: evidence record, 22 December 2026, for agentops#2691 / roadmap activity
 [AO-K05](2026-10-18-kaos-2028-roadmap.md). Revised 23 December 2026: the operator
 directed that small projects be retained, not closed. Outctl was closed, and its
-concepts later proved useful elsewhere. This is not a work tracker, and nothing
+concepts later proved useful elsewhere. This replaces the estate evolution
+plan's requirement (EE-22, EE-22f, EE-22i) to close idle projects explicitly.
+This is not a work tracker, and nothing
 was closed, archived, published or deployed.
 
 It covers EE-19 and EE-22a..j of the
 [estate evolution plan](2026-10-17-estate-evolution-plan.md), whose planned work
-and acceptance text still applies in full. EE-20, EE-21 and EE-23 map to other
+and acceptance text otherwise still applies. EE-20, EE-21 and EE-23 map to other
 activities in the roadmap.
 
 ## How to read it
@@ -50,7 +52,7 @@ The rows do not list their members. These are the repositories found that fit.
 | `datacluster-template` | `d6ee580`, 2026-09-17. Its status page calls a cluster "Operational" at versions older than its README's | **Integrate** into the Datacluster owner plan; correct or remove that status page |
 | `cluster-rebootstrap` | `7345af4`, 2026-09-17; the appservice recovery work references it as of 2026-12-21 | **Integrate** through AS-K02 |
 | `sprintctl-bootstrap-template`, `sprintctl-orchestrator` | Archived on GitHub; register: `retired` | **Retain** archived; bootstrap and orchestration patterns |
-| `q-spec` | Empty remote. An unversioned local copy holds four tool specifications; three are marked superseded (2026-12-06), the kctl one is not | **Retain** all four, including the kctl one; two reviewed bundles from 2026-08-20 are also kept in the workspace artifacts |
+| `q-spec` | Empty remote. An unversioned local copy holds four tool specifications; three are marked superseded (2026-12-06), the kctl one is not | **Retain** all four, including the kctl one; two bundles from 2026-08-20, one of them reviewed, are kept in the workspace artifacts on one host |
 | `cluster-alignment-mvp` | `27f4480`, 2026-08-20; register: `frozen` until given a Git home or retired. It now has one | **Retain** the mapping as reference |
 | `vuoro-takeover-experiment` | Empty remote; register: `frozen`, verdict reached | **Retain** the verdict; the empty remote does no harm |
 
@@ -71,11 +73,11 @@ owner opens one, this section and the original EE row are the plan of record.
   and whether they satisfy the name is the operator's call. The mail policy
   belongs to `mta-sts.kotona.app` (`184bb19`, 2023-11-13), whose policy URL
   answered on 2026-12-22. DNS and policy content were not checked.
-- **S3, Counterfactual Ops.** AL-K02 does not name it. Add it there as one
-  method in the paired comparison EE-22e requires, on one real Vuoro or
-  household outcome. It stays experiment-only.
+- **S3, Counterfactual Ops.** AL-K02 now names it as an experiment-only method
+  in one of its two campaigns.
 - **S4, flow measurement.** ADR-0001's next step, explicit session, blocker and
-  verification events, passes to AO-K02 (agentops#2667). The ten-session and
+  verification events, stays with the retained FlowLab; AO-K02 does not cover it.
+  It resumes only if someone wants the answer. The ten-session and
   other pre-registered gates stand. The register's looser wake condition (more
   than two sessions) permits a re-run, not an adopt decision.
 - **S5, Rack-parts.** All of EE-22h. Print and assemble one build option, record

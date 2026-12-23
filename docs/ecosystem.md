@@ -363,7 +363,7 @@ Historical implementation remains in Git history and the
 > (appservice #1647) and `agentops/apps/web` was deleted. This section is
 > historical; recover the source from git history.
 
-The agent cockpit (`agentops/apps/web`) is a read-only operator surface. It displays sprint state, active sessions, and audit history from three independent data sources in a single UI. It does not own any state itself.
+The agent cockpit (`agentops/apps/web`) was a read-only operator surface. It displayed sprint state, active sessions, and audit history from three independent data sources in a single UI. It did not own any state itself.
 
 The diagram and field names below describe the deployed queue-era UI. Migration
 replaces claim/session joins and queue dispatch writes with Sprintctl advisory

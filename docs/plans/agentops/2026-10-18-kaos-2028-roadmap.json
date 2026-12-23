@@ -223,9 +223,9 @@
       "goal": "G01",
       "feature": "F01",
       "sourcing": "build",
-      "baseline": "Existing ExperimentRecord and cost_per_release.py provide owner-side population/run/burden sources. The companion now captures per-case outcomes and outcome_measurement.py checks preregistration, case coverage and thresholds read-only. No real software, household or creative cohort has been run or accepted; served owner, cohort and record references remain to be supplied.",
-      "activities": "Select owner-approved software, household and creative cohorts; bind the same expected cases to baseline and candidate ExperimentRecords and immutable revisions; capture useful outcomes, maintenance/re-explanation/review minutes, failed attempts, escaped defects, cost and missing observations; set explicit owner-backed thresholds before observations.",
-      "acceptance": "Each software, household and creative cohort has a separate companion bound to one frozen expected-case set, dated window, independent requirements, and baseline/candidate ExperimentRecord and revision refs; missing or unexpected cases cannot be dropped silently. outcome_measurement.py reports each arm's denominator and known-case coverage for useful verified outcomes, reviewer/maintenance/re-explanation burden, failed attempts, escaped defects and cost, preserving unknowns and currency. Named owners register a positive useful-outcome threshold and explicit thresholds for maintenance, re-explanation, review, failed attempts, escaped defects and cost before the first observation. A benefit claim requires complete evidence and passing thresholds for every measure; no improvement, unknown required data, mixed currencies, or insufficient coverage blocks the claim. Real owner-run cohort records and served acceptance are required before this activity is accepted.",
+      "baseline": "The [delivery baseline](../../evidence/2026-12-23-delivery-baseline.md) counts pull requests, CI and tracker items from 1 October to 22 December 2026. It holds no operator time, rework, cost, escaped defects or named use. outcome_measurement.py checks a registered comparison when an owner runs one. On 23 December 2026 the operator directed that the baseline come from existing evidence; the earlier requirement to complete three paired cohorts first is withdrawn.",
+      "activities": "Publish the retrospective baseline with its sources, denominators and unknowns; keep the rules below for owners who later compare something.",
+      "acceptance": "The dated baseline states each source, denominator, export limit and unknown, and treats status and CI as activity, not as useful outcomes or improvement. An owner who later claims an improvement follows [outcome measurement](2026-10-22-opportunistic-follow-through/outcome-measurement.md): cases, independent checks, use requirement, window and a threshold for every listed measure are registered before the first observation, and a missing case, unknown value, mixed currency or failed threshold blocks the claim. AO-K02 is accepted when the baseline and these rules are published. It then holds up no other activity: each keeps its own acceptance, and AO-K06 still requires measured improvement.",
       "depends_on": [
         "AO-K01"
       ],
@@ -660,7 +660,7 @@
       "feature": "F11",
       "sourcing": "build",
       "baseline": "Existing baseline/candidate comparison is prototype evidence; extraction into Vuoro requires two real consumers.",
-      "activities": "Run one local-inference and one HLA or creative campaign; compare accepted outcomes, uncertainty, rework and review cost; evaluate whether shared event contract merits adapter adoption, retention or consolidation.",
+      "activities": "Run one local-inference and one HLA or creative campaign, with Counterfactual Ops as an experiment-only method in one of them; compare accepted outcomes, uncertainty, rework and review cost; evaluate whether shared event contract merits adapter adoption, retention or consolidation.",
       "acceptance": "Two consumers demonstrate decision value and measured burden before shared extraction; insufficient sample is inconclusive; no experiment result automatically promotes production policy.",
       "depends_on": [
         "AL-K01",
@@ -832,8 +832,8 @@
       "goal": "G01",
       "feature": "F14",
       "sourcing": "build",
-      "baseline": "The [22 December 2026 reconciliation](2026-12-22-smaller-project-reconciliation.md) resolves EE-19 and EE-22a..j to a current owner plan, tracker item or named successor, each with a recommendation. No row has field evidence that meets its acceptance; source tests and simulator results are recorded separately. Owner decisions on closures, tracker items for the named successors, and removal of remaining retired-cockpit guidance are outstanding. Unrelated personal archives remain outside scope.",
-      "activities": "Reconcile Bindery field proof, CV Studio edit/export, public project guides, FlowLab campaign, Box/templates, physical rack-parts and unused pilots with owner plans; preserve requirements and record adopt/integrate/maintain/close decisions.",
+      "baseline": "The [22 December 2026 reconciliation](2026-12-22-smaller-project-reconciliation.md) resolves EE-19 and EE-22a..j to a current owner plan, tracker item or named successor, each with a recommendation. No row has field evidence that meets its acceptance; source tests and simulator results are recorded separately. Idle projects are retained, not closed (operator, 23 December 2026). Tracker items for the named successors are outstanding. Unrelated personal archives remain outside scope.",
+      "activities": "Reconcile Bindery field proof, CV Studio edit/export, public project guides, FlowLab campaign, Box/templates, physical rack-parts and unused pilots with owner plans; preserve requirements and record adopt/integrate/maintain/retain decisions.",
       "acceptance": "Every inherited EE row resolves to a current owner plan or explicit successor; physical/play/user evidence remains distinct from source tests; no retired cockpit/dispatcher/Outctl implementation is revived.",
       "depends_on": [
         "AO-K01"
@@ -849,7 +849,7 @@
       "sourcing": "build",
       "baseline": "The two-year outcome is a target; current corpus contains bounded proofs, source deliveries and live gaps.",
       "activities": "Run the full end-state demonstration using owner evidence: continuity, reconstructability, whole-application recovery, measured improvement, supplier swap, domain usefulness and independent-user operation; publish limitations and next gaps.",
-      "acceptance": "All seven demonstrations have dated evidence and scope; failure of any required goal prevents an estate-wide completion claim; ongoing maintenance/support effort is compared with AO-K02 baseline.",
+      "acceptance": "All seven demonstrations have dated evidence and scope; failure of any required goal prevents an estate-wide completion claim; ongoing maintenance/support effort is compared with an effort baseline that AO-K06 registers first, because AO-K02's has none.",
       "depends_on": [
         "SP-K01",
         "SP-K02",
@@ -904,7 +904,7 @@
       "sourcing": "build",
       "baseline": "Existing plan requires observed consequences; fixtures do not establish household value.",
       "activities": "Link decision or non-decision to exact publication; record follow-up, result, baseline, confounders, attribution hypothesis and missingness; conduct two real reviews.",
-      "acceptance": "Measured result differs from estimated avoided cost; real follow-up and continue/stop decision are evidenced; recommendation does not authorize actuation.",
+      "acceptance": "A signed-in household member records the decision they actually made, including keeping the current plan, or an explicit deferral. Measured result differs from estimated avoided cost, or is recorded as unmeasured; real follow-up and continue/stop decision are evidenced; recommendation does not authorize actuation. No agent enters the decision or fills in a missing saving. HLA-K04 code may be delivered while this is open; its real event still needs a real decision.",
       "depends_on": [
         "HLA-K02"
       ],
@@ -999,8 +999,8 @@
             "OA-03",
             "OA-04"
           ],
-          "work": "Run real interactive authentication, multi-step operator procedure and explicit authorization workflows with Claude and Codex; include dead requester, shared request, stale target, partial failure, missed wake and another session completing work. Compare against predeclared AO-K02 attention baseline; document setup, support, upgrade, rollback and export.",
-          "acceptance": "After an overnight absence the operator acts from one current list without reconstructing chats; affected work resumes or explicitly becomes continuation-ready; all mandatory negative cases pass; report denominators, stale/unnecessary requests, repeated prompts, operator effort, human wait and post-resolution delay. Retain/revise/adopt decision uses evidence, not screen availability.",
+          "work": "Use genuine operator actions as they arise, not a frozen set of paired cases (planner decision under operator delegation, widened by the coordinator, 23 December 2026; the earlier set lost vuoro#2051, which was finished outside the trial). Any pending item that needs interactive authentication, a multi-step procedure or an explicit authorization qualifies when it is ready. agentops#2880 (retire the held test workspaces) is one, once agentops#2877 and #2878 pass. Do not create work or repeat a protected effect to fill a slot. Document setup, support, upgrade, rollback and export.",
+          "acceptance": "Across real actions covering all three kinds, with Claude and Codex each taking part, the operator acts after an overnight absence from one current list without reconstructing chats. Each protected effect needs a fresh plan, the exact target and its native approval. The plan's listed refusal cases all pass; they may be exercised separately with disposable data. Affected work resumes or explicitly becomes continuation-ready. Report the denominator, stale and unnecessary requests, repeated prompts, operator minutes, human wait, continuation delay and unknowns. The result decides retain, revise or adopt for field readiness and makes no claim of reduced burden.",
           "served_item": "agentops#2730"
         }
       ]

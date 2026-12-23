@@ -9,16 +9,16 @@ of benefit.
 
 Pull requests created in the window, from GitHub search. CI counts are
 pull-request workflow runs created in the window that ended in success or
-failure; cancelled runs are left out.
+failure; cancelled runs are left out. Percentiles use the nearest-rank method.
 
 | Repository | Opened | Merged | Median hours to merge | 90th percentile | CI passed | CI failed |
 |---|---|---|---|---|---|---|
-| agentops | 283 | 278 | 0.1 | 2.4 | 411 | 32 |
+| agentops | 283 | 278 | 0.1 | 2.9 | 411 | 32 |
 | vuoro | 209 | 209 | 0.2 | 1.2 | 391 | 65 |
 | sprintctl | 135 | 134 | 0.1 | 0.4 | 156 | 28 |
 | homelab-analytics | 72 | 72 | 0.3 | 1.0 | 81 | 18 |
-| scribectl | 13 | 13 | 0.1 | 0.9 | 18 | 0 |
-| appservice | 513 | 487 | 0.1 | 7.6 | 1,032 | 316 |
+| scribectl | 13 | 13 | 0.1 | 1.2 | 18 | 0 |
+| appservice | 513 | 487 | 0.1 | 9.7 | 1,032 | 316 |
 | **Total** | **1,225** | **1,193** | | | **2,089** | **459** |
 
 18% of these runs failed (459 of 2,548). Appservice's merge times cover the 474
@@ -46,7 +46,9 @@ Items created in the window, by their state when counted.
 
 - Pull requests, CI runs and tracker items are separate populations. They were
   not joined, and dividing one by another means nothing.
-- Vuoro Cloud and cred-broker pull requests live on Forgejo and were not counted.
+- Only the repositories listed were counted. Others had pull requests in the
+  window, such as sovite and kotona.app on GitHub and Vuoro Cloud and cred-broker
+  on Forgejo. The tracker table likewise covers only the ten listed.
 - A failed run can be a flaky or timed-out job, and reruns were not separated.
 - Time to merge runs from opening the pull request, not from starting the work.
 - The tracker export has no finish time, so no item duration is given.
