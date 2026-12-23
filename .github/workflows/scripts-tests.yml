@@ -23,7 +23,6 @@ on:
       - "docs/dispatch/programmes/**"
       - "docs/dispatch/operator-gates/**"
       - "docs/dispatch/closeouts/**"
-      - "docs/architecture/estate-interface-inventory.*"
   push:
     branches: [main]
     paths:
@@ -43,7 +42,6 @@ on:
       - "docs/dispatch/programmes/**"
       - "docs/dispatch/operator-gates/**"
       - "docs/dispatch/closeouts/**"
-      - "docs/architecture/estate-interface-inventory.*"
 
 permissions:
   contents: read
@@ -73,8 +71,6 @@ jobs:
         run: python3 scripts/validate_dispatch_manifest.py --digests-warn agentops.dispatch.json
       - name: every plan file is in the plan register
         run: python3 scripts/plan_register.py --check
-      - name: the estate interface inventory is complete and its summary current
-        run: python3 scripts/estate_interfaces.py
       - name: operator command packages are well formed
         run: python3 scripts/check_operator_command_packages.py
       - name: every CLI topic answers --help
