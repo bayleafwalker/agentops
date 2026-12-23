@@ -12,17 +12,17 @@ Git roots are read from tracked content only: agentops from its working tree (`g
 
 | Repository | Status | Source | Files scanned | Ids defined |
 |---|---|---|---|---|
-| agentops | scanned | working tree, tracked files | 1694 | 90 |
-| sprintctl | scanned | origin/main @ 15892e7d7926 | 1010 | 64 |
-| vuoro | scanned | origin/main @ 3f2d4ca8e479 | 5 | 2 |
-| cred-broker | scanned | origin/main @ e3696ece7f0a | 143 | 24 |
-| sovite | scanned | origin/main @ 492bb7523790 | 644 | 40 |
+| agentops | scanned | working tree, tracked files | 1842 | 106 |
+| sprintctl | scanned | origin/main @ 2ee1ca2931f1 | 1051 | 74 |
+| vuoro | scanned | origin/main @ cfcfba362659 | 5 | 2 |
+| cred-broker | scanned | origin/main @ fe6887f68fca | 152 | 24 |
+| sovite | scanned | origin/main @ b8faef46c54e | 680 | 42 |
 
 Ids defined counts each id once per owning repository.
 
 ## Schema ids
 
-217 ids; 3 with multiple definers.
+245 ids; 3 with multiple definers.
 
 | Id | Owner | Definition | Other definers (not owning) | Also referenced by | Flag |
 |---|---|---|---|---|---|
@@ -38,12 +38,17 @@ Ids defined counts each id once per owning repository.
 | `agent-message/v1` | sprintctl | sprintctl: `sprintctl/agent_inbox.py` (constant) | agentops: `verification/traces/opencode-v2-fixture-admission-2032/probe.py` (emitter) | - |  |
 | `agentops-ae01-coverage-fixture-report/v1` | agentops | agentops: `scripts/harness_evidence/coverage_replay.py` (constant) | - | - |  |
 | `agentops-ae01-coverage-fixture/v1` | agentops | agentops: `scripts/harness_evidence/coverage_replay.py` (constant) | - | - |  |
+| `agentops-artifact-path-map/v1` | agentops | agentops: `scripts/artifacts.py` (constant) | - | - |  |
+| `agentops-artifact-set/v1` | agentops | agentops: `schemas/artifact-set.v1.schema.json` (constant, schema-file) | - | - |  |
+| `agentops-artifacts-report/v1` | agentops | agentops: `scripts/artifacts.py` (constant) | - | - |  |
 | `agentops-controlled-read-observation/v1` | agentops | agentops: `scripts/observe_owner_workload.py` (emitter) | - | - |  |
+| `agentops-dispatch-run/v1` | agentops | agentops: `scripts/dispatch_run.py` (emitter) | - | - |  |
 | `agentops-estate-acceptance-guest/v1` | agentops | agentops: `scripts/qualification/estate_acceptance_guest.py` (emitter) | - | - |  |
 | `agentops-estate-acceptance-input/v1` | agentops | agentops: `scripts/qualification/estate_acceptance_vm.py` (emitter) | - | - |  |
 | `agentops-estate-acceptance-oracle/v1` | agentops | agentops: `scripts/qualification/estate_maintenance_oracle.py` (emitter) | - | - |  |
 | `agentops-estate-acceptance-result/v1` | agentops | agentops: `scripts/qualification/estate_acceptance_guest.py` (emitter) | - | - |  |
 | `agentops-estate-acceptance-synthetic-proof/v1` | agentops | agentops: `scripts/qualification/verify_estate_acceptance.py` (emitter) | - | - |  |
+| `agentops-estate-interface-inventory/v1` | agentops | agentops: `scripts/estate_interfaces.py` (constant) | - | - |  |
 | `agentops-execution/v1` | agentops | agentops: `scripts/shared_execution/protocol.py` (constant) | - | - |  |
 | `agentops-owner-observation/v1` | agentops | agentops: `scripts/host_adapter.py` (emitter) | - | - |  |
 | `agentops-project-folder-lease/v1` | agentops | agentops: `scripts/materialize_project.py` (constant) | - | - |  |
@@ -59,7 +64,12 @@ Ids defined counts each id once per owning repository.
 | `agentops-work-currentness-binding/v1` | agentops | agentops: `scripts/repository_currentness.py` (constant) | - | - |  |
 | `agentops-work-currentness-config/v1` | agentops | agentops: `scripts/qualification/repository_currentness_owners.py` (emitter) | - | - |  |
 | `agentops-workspace-agents/v1` | agentops | agentops: `scripts/render_workspace_agents.py` (constant) | - | - |  |
+| `agentops.cli-contract/v1` | agentops | agentops: `scripts/cli_contract.py` (constant) | - | - |  |
+| `agentops.estate-status/v1` | agentops | agentops: `environment-record/estate-status-v1.schema.json` (constant, schema-file) | - | - |  |
 | `audit-attribution-query/v1` | agentops | agentops: `scripts/query_audit_attribution.py` (emitter) | - | - |  |
+| `auditctl-index-row/v1` | sprintctl | sprintctl: `sprintctl/index_source_material.py` (constant) | - | agentops |  |
+| `auditctl-index-source-material/v1` | sprintctl | sprintctl: `sprintctl/index_source_material.py` (emitter) | - | - |  |
+| `auditctl-source-snapshot-manifest/v1` | sprintctl | sprintctl: `scripts/s4_historical_source_crosscheck.py` (emitter) | - | - |  |
 | `blind-review-card/v1` | agentops | agentops: `schemas/blind-review-card.v1.schema.json` (constant, schema-file) | - | - |  |
 | `blind-review-label-set/v1` | agentops | agentops: `schemas/blind-review-label-set.v1.schema.json` (constant, schema-file) | - | - |  |
 | `blind-review-observation/v1` | agentops | agentops: `schemas/blind-review-observation.v1.schema.json` (constant, schema-file) | - | - |  |
@@ -120,10 +130,13 @@ Ids defined counts each id once per owning repository.
 | `operator-reconstruction-capture/v1` | agentops | agentops: `apps/operator-projection/src/operator_projection/reconstruction.py` (constant) | - | - |  |
 | `operator-reconstruction/v1` | agentops | agentops: `apps/operator-projection/src/operator_projection/reconstruction.py` (constant) | - | - |  |
 | `operator-request-continuation-ready/v1` | vuoro | vuoro: `operator-requests/main.tsp` (type-literal) | sprintctl: `sprintctl/operator_request_pg.py` (emitter) | agentops |  |
+| `operator-request-delivery-read/v1` | sprintctl | sprintctl: `sprintctl/recipient_delivery_read_receiver.py` (constant, emitter) | - | - |  |
+| `operator-request-delivery/v1` | sprintctl | sprintctl: `sprintctl/recipient_delivery_receiver.py` (constant) | - | - |  |
 | `operator-request-outbox/v1` | agentops | agentops: `scripts/operator_requests.py` (emitter) | - | - |  |
 | `operator-request-storage/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | - |  |
 | `operator-request/v1` | vuoro | vuoro: `operator-requests/main.tsp` (type-literal) | - | agentops, sprintctl |  |
 | `outbox-fsync-retained-captures/v1` | sprintctl | sprintctl: `verification/traces/extract-outbox-fsync-captures.py` (emitter) | - | - |  |
+| `outcome-closeout-record/v1` | agentops | agentops: `schemas/outcome-closeout-record.v1.schema.json` (schema-file) | - | - |  |
 | `patch-draft/v1` | sovite | sovite: `sovite/execution_contract/patch-draft-v1/contract.json` (schema-file) | - | - |  |
 | `portable-candidate-review-packet/v1` | agentops | agentops: `schemas/portable-candidate-review-packet.v1.schema.json` (emitter, schema-file) | - | - |  |
 | `portable-candidate-review-request/v1` | agentops | agentops: `schemas/portable-candidate-review-request.v1.schema.json` (schema-file) | - | - |  |
@@ -145,14 +158,21 @@ Ids defined counts each id once per owning repository.
 | `reconstructability-cohort/v1` | agentops | agentops: `scripts/reconstructability_coverage.py` (constant) | - | - |  |
 | `repository-run/v1` | sovite | sovite: `sovite/execution_contract/repository-run-v1/contract.json` (schema-file) | - | - |  |
 | `request-resolution/v1` | sprintctl | sprintctl: `sprintctl/recipient_delivery_pg.py` (constant) | - | - |  |
+| `resident-context-recheck/v1` | agentops | agentops: `scripts/resident_context.py` (emitter) | - | - |  |
+| `resident-context/v1` | agentops | agentops: `scripts/resident_context.py` (constant) | - | - |  |
+| `resident-memory-results/v1` | agentops | agentops: `scripts/resident_memory/service.py` (emitter) | - | - |  |
+| `resident-memory/v1` | agentops | agentops: `scripts/resident_memory/__init__.py` (constant) | - | - |  |
+| `resident-runtime-pointer/v1` | agentops | agentops: `scripts/resident_evolution.py` (emitter) | - | - |  |
 | `resource-changes/v1` | sprintctl | sprintctl: `sprintctl/maintenance_resource.py` (emitter) | - | agentops |  |
 | `resource-reference/v1` | sprintctl | sprintctl: `sprintctl/maintenance_resource.py` (emitter) | - | agentops |  |
 | `resource-snapshot/v1` | sprintctl | sprintctl: `sprintctl/maintenance_resource.py` (emitter) | - | agentops |  |
 | `run-manifest/v1` | agentops | agentops: `scripts/run_manifest.py` (constant) | - | - |  |
 | `s4-evidence-evaluation/v1` | sprintctl | sprintctl: `sprintctl/evidence_evaluation.py` (constant) | - | agentops |  |
+| `s4-historical-source/v1` | sprintctl | sprintctl: `sprintctl/historical_source.py` (constant) | - | - |  |
 | `session-binding-attribution-conflict/v1` | agentops | agentops: `scripts/session_binding.py` (emitter) | - | - |  |
 | `session-binding/v0` | agentops | agentops: `schemas/session-binding.schema.json` (constant, schema-file) | - | - |  |
 | `session-capsule/v1` | agentops, sprintctl | agentops: `session-mechanization/session-capsule.schema.json` (schema-file)<br>sprintctl: `sprintctl/observations.py` (constant) | - | sovite | multiple definers |
+| `session-note-hook/v1` | agentops | agentops: `scripts/session_notes.py` (emitter) | - | - |  |
 | `session-note/v1` | agentops | agentops: `session-mechanization/session-note.schema.json` (emitter, schema-file) | - | sovite |  |
 | `session-scribe-cursor/v1` | agentops | agentops: `scripts/session_scribe.py` (constant) | - | - |  |
 | `session.completion-observed/v1` | agentops | agentops: `session-mechanization/session-completion-observed.schema.json` (schema-file) | - | - |  |
@@ -191,7 +211,9 @@ Ids defined counts each id once per owning repository.
 | `sovite.deployment-binding/v1` | sovite | sovite: `scripts/install_kubernetes.py` (emitter) | - | - |  |
 | `sovite.deployment-review/v1` | sovite | sovite: `scripts/install_kubernetes.py` (emitter) | - | - |  |
 | `sovite.helper-host-class-evidence/v1` | sovite | sovite: `sovite/helper_admin_api.py` (constant) | - | - |  |
+| `sovite.pilot-report/v1` | sovite | sovite: `sovite/runtime_pilot/report.py` (emitter) | - | - |  |
 | `sovite.qualification/v1` | sovite | sovite: `sovite/qualification.py` (emitter) | - | - |  |
+| `sovite.qualification/v3` | sovite | sovite: `sovite/qualification.py` (constant) | - | - |  |
 | `sprintctl-agent-capability-storage/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | - |  |
 | `sprintctl-agent-inbox-storage/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | - |  |
 | `sprintctl-approval-storage/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | - |  |
@@ -210,6 +232,8 @@ Ids defined counts each id once per owning repository.
 | `sprintctl-fixture-archival-result/v1` | sprintctl | sprintctl: `sprintctl/archival_result.py` (constant) | - | - |  |
 | `sprintctl-item-evidence/v1` | sprintctl | sprintctl: `sprintctl/observations.py` (constant) | - | - |  |
 | `sprintctl-maintenance-storage/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | agentops |  |
+| `sprintctl-operator-request-delivery-read/v1` | sprintctl | sprintctl: `sprintctl/recipient_delivery_read_receiver.py` (constant) | - | - |  |
+| `sprintctl-operator-request-delivery/v1` | sprintctl | sprintctl: `sprintctl/recipient_delivery_receiver.py` (constant) | - | - |  |
 | `sprintctl-owner-completion/v1` | sprintctl | sprintctl: `sprintctl/completion_assessment.py` (constant) | - | - |  |
 | `sprintctl-pg-cleanup/v1` | sprintctl | sprintctl: `sprintctl/pg_testing.py` (emitter) | - | - |  |
 | `sprintctl-pg-cleanup/v2` | sprintctl | sprintctl: `scripts/pg-cleanup-report-check.py` (constant) | - | - |  |
@@ -231,13 +255,17 @@ Ids defined counts each id once per owning repository.
 | `sprintctl-work-lease-basis/v1` | sprintctl | sprintctl: `sprintctl/lease_basis_schema.py` (emitter) | - | - |  |
 | `sprintctl-work/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (constant) | - | agentops |  |
 | `sprintctl.effect.diff/v1` | cred-broker | cred-broker: `src/cred_broker/intent_acceptance.py` (constant) | - | - |  |
+| `sprintctl.status/v1` | sprintctl | sprintctl: `sprintctl/orientation.py` (constant) | - | - |  |
 | `test-context/v1` | agentops | agentops: `schemas/test-context.schema.json` (schema-file) | - | sovite, sprintctl |  |
 | `utf8-unified-diff/v1` | sprintctl | sprintctl: `sprintctl/effect_verification.py` (constant) | - | agentops, cred-broker |  |
 | `verification-result/v1` | agentops | agentops: `schemas/verification-result.schema.json` (schema-file) | - | sovite, sprintctl |  |
 | `vuoro-client-profile/v1` | agentops, sprintctl | agentops: `environment-record/vuoro-client-profile.schema.json` (emitter, schema-file)<br>sprintctl: `sprintctl/backend.py` (constant) | - | sovite | multiple definers |
+| `vuoro-cloud-held-workspaces/v1` | agentops | agentops: `environment-record/vuoro-cloud-held-workspaces.schema.json` (constant, schema-file) | - | - |  |
+| `vuoro-cloud-operator-self-use/v1` | agentops | agentops: `environment-record/vuoro-cloud-operator-self-use.schema.json` (schema-file) | - | - |  |
 | `vuoro-contract-bundle/v1` | sovite | sovite: `sovite/execution_contract/vuoro_contract_61440b32de59136facdd786826aa33c916da1dbb981dc6f3fc2115ce2f952d02_client/clients/typescript/validated-sdk.ts` (emitter) | - | - |  |
 | `vuoro-identities/v1` | agentops | agentops: `scripts/s4-proof/s4-offline-causal-proof.py` (emitter) | - | cred-broker |  |
 | `vuoro-project-bindings/v1` | agentops | agentops: `scripts/s4-proof/s4-image-evaluator-proof.py` (emitter) | - | - |  |
+| `vuoro-work-archive/v1` | sprintctl | sprintctl: `sprintctl/work_archive.py` (constant) | - | - |  |
 | `vuoro-work-resource-observers/v1` | agentops | agentops: `scripts/s4-proof/s4-image-evaluator-proof.py` (emitter) | - | - |  |
 | `work-api/v1` | sprintctl | sprintctl: `sprintctl/vuoro_adapter.py` (constant) | - | agentops |  |
 | `work-completion-assessment/v1` | sprintctl | sprintctl: `sprintctl/completion_assessment.py` (constant) | - | - |  |
@@ -252,7 +280,7 @@ Repositories that define schema ids or types (class/model/interface/enum names) 
 |---|---|---|
 | lease | agentops, cred-broker, sovite, sprintctl | owner undetermined (agentops, cred-broker, sovite) |
 | fence | sovite | sovite: `contracts/execution-v1/main.tsp` (type `Fence`) |
-| attempt | agentops, sovite, sprintctl | owner undetermined (agentops, sovite, sprintctl) |
+| attempt | agentops, sovite, sprintctl | owner undetermined (sovite) |
 | receipt | agentops, cred-broker, sovite, sprintctl, vuoro | owner undetermined (agentops, cred-broker, sovite, sprintctl, vuoro) |
 | qualification | agentops, sovite | sovite: `sovite/qualification.py` (`sovite.qualification/v1`) |
 
@@ -270,7 +298,7 @@ Repositories that define schema ids or types (class/model/interface/enum names) 
 ### attempt
 
 - agentops: 1 ids (`operator-attempt-comparison/v1`); 1 types (`AttemptEnvelope`)
-- sovite: 0 ids; 3 types (`RepositoryAttemptContext`, `RepositoryRunAttemptExecutor`, `_AttemptBindingResolver`)
+- sovite: 0 ids; 4 types (`Attempt`, `RepositoryAttemptContext`, `RepositoryRunAttemptExecutor`, `_AttemptBindingResolver`)
 - sprintctl: 3 ids (`sprintctl-effect-attempt-authorization/v1`, `sprintctl-effect-attempt-event/v1`, `sprintctl-effect-attempt-target/v1`); 0 types
 
 ### receipt
@@ -284,4 +312,4 @@ Repositories that define schema ids or types (class/model/interface/enum names) 
 ### qualification
 
 - agentops: 1 ids (`blind-review-qualification-report/v1`); 0 types
-- sovite: 1 ids (`sovite.qualification/v1`); 1 types (`Qualification`)
+- sovite: 2 ids (`sovite.qualification/v1`, `sovite.qualification/v3`); 1 types (`Qualification`)

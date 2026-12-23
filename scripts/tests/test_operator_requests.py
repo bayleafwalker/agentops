@@ -181,6 +181,71 @@ class RequestContentBoundaryTests(unittest.TestCase):
         self.assertEqual(reply["structuredContent"]["code"], "request-stale")
 
 
+class ArgumentRefusalTests(unittest.TestCase):
+    """Schema errors by their attributes: jsonschema is not installed here."""
+
+    @staticmethod
+    def error(path, validator, schema=None):
+        exc = Exception("raw text with a value")
+        exc.absolute_path, exc.validator, exc.schema = path, validator, schema or {}
+        return exc
+
+    def refusal(self, arguments, *, before=None, after=None):
+        """Fail argument validation (before sending) or the client call (possibly after)."""
+        operation = requests.OPERATIONS["publish"]
+        client = Mock(invoke=Mock(side_effect=after),
+                      catalog=Mock(return_value={"operations": [{"name": operation, "input_schema": {}}]}))
+        owner = requests.VuoroRequestOwner.__new__(requests.VuoroRequestOwner)
+        owner._ensure = lambda: client
+        owner._operations = {operation}
+        owner._validator_type = lambda schema: Mock(validate=Mock(side_effect=before))
+        owner._loop = Mock(run_until_complete=lambda value: value)
+        with self.assertRaises(requests.RequestClientError) as caught:
+            owner.invoke("publish", "repo", arguments)
+        self.assertEqual(client.invoke.called, before is None)
+        return caught.exception.code, str(caught.exception)
+
+    def test_a_refused_argument_is_named_without_its_value_and_nothing_is_sent(self):
+        arguments = {"dependants": [{"work_item_id": 1, "extra": "a value"}]}
+        code, text = self.refusal(arguments, before=self.error(
+            ["dependants", 0], "additionalProperties", {"properties": {"work_item_id": {}}}))
+        self.assertEqual(code, "invalid-arguments")
+        self.assertIn("arguments.dependants[0]", text)
+        self.assertIn("not accepted here: extra", text)
+        self.assertNotIn("a value", text)
+        _, text = self.refusal(arguments, before=self.error(
+            [], "required", {"required": ["request_id", "dependants"]}))
+        self.assertIn("missing: request_id", text)
+
+    def test_a_schema_the_owner_widened_later_is_used(self):
+        # The MCP server keeps one owner for its lifetime.
+        operation = requests.OPERATIONS["publish"]
+        schema = {"allowed": ["old"]}
+
+        def validator(current):
+            def validate(arguments):
+                if set(arguments) - set(current["allowed"]):
+                    raise self.error([], "additionalProperties", {"properties": dict.fromkeys(current["allowed"])})
+            return Mock(validate=validate)
+
+        client = Mock(invoke=Mock(return_value="done"), catalog=Mock(
+            side_effect=lambda: {"operations": [{"name": operation, "input_schema": dict(schema)}]}))
+        owner = requests.VuoroRequestOwner.__new__(requests.VuoroRequestOwner)
+        owner._ensure = lambda: client
+        owner._operations, owner._validator_type = {operation}, validator
+        owner._loop = Mock(run_until_complete=lambda value: value)
+        with self.assertRaises(requests.RequestClientError):
+            owner.invoke("publish", "repo", {"new": 1})
+        schema["allowed"] = ["old", "new"]
+        self.assertEqual(owner.invoke("publish", "repo", {"new": 1}), "done")
+
+    def test_a_schema_error_from_the_client_call_stays_uncertain(self):
+        # The owner's result is validated after the write may have committed. The same small
+        # integer in the arguments and the result must not make it read as "nothing was sent".
+        code, _ = self.refusal({"revision": 3}, after=self.error(["revision"], "minimum"))
+        self.assertEqual(code, "owner-transport-failed")
+
+
 class RequestStepTests(unittest.TestCase):
     def setUp(self):
         self.lookup = {"request_id": "req_01JZZZZZZZZZZZZZZZZZZZZZZZ"}
