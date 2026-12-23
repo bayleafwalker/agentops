@@ -57,7 +57,7 @@ metadata: {name: project-operators, namespace: flux-system}
 """
         probe = estate.Probe()
         probe.register_secret("synthetic-operator-proof")
-        with mock.patch.object(estate.subprocess, "run", return_value=subprocess.CompletedProcess(
+        with mock.patch.object(estate, "_run_child", return_value=subprocess.CompletedProcess(
             args=[], returncode=0, stdout=manifest, stderr=""
         )):
             unfiltered = estate.git(probe, "unfiltered", Path("."), "show", "main:source.yaml")
@@ -1551,10 +1551,43 @@ class ControllerPinObservationTests(unittest.TestCase):
 
     def test_failed_log_probe_never_retains_log_contents(self):
         proc = mock.Mock(returncode=1, stdout="private log", stderr="private error")
-        with mock.patch.object(estate.subprocess, "run", return_value=proc):
+        with mock.patch.object(estate, "_run_child", return_value=proc):
             result = estate.Probe().cloud_controller_pin_receipt("test", Path("/tmp/config"), "vuoro-system", self.pod)
         self.assertFalse(result["ok"])
         self.assertNotIn("private", json.dumps(result))
+
+
+class ReportLimitTests(unittest.TestCase):
+    def test_a_background_child_holding_the_pipes_cannot_outlast_the_timeout(self):
+        # subprocess.run kills the shell, then waits for the sleep to close stdout.
+        started = time.monotonic()
+        result = estate.Probe().run("held", ["bash", "-c", "sleep 30 & wait"], timeout=1)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(result["error"], "timed out after 1s")
+
+    def test_a_slow_probe_is_cut_at_the_report_limit_and_later_ones_are_not_run(self):
+        probe = estate.Probe(limit_seconds=1)
+        started = time.monotonic()
+        slow = probe.run("slow", ["sleep", "30"], timeout=120)
+        with mock.patch.object(estate, "_run_child") as child, \
+             mock.patch.object(estate.urllib.request, "build_opener") as opener:
+            later = [probe.run("later", ["true"]), probe.http("web", "https://example.invalid/"),
+                     probe.cloud_controller_pin_receipt("pin", Path("/x"), "ns", "pod")]
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("the report reached its 1s limit", slow["error"])
+        self.assertFalse(slow["ok"] or any(r["ok"] for r in later))
+        self.assertIn("not probed", later[0]["error"])
+        self.assertIn("not probed", later[1]["error"])
+        opener.assert_not_called()
+        child.assert_not_called()
+
+    def test_the_default_limit_is_below_the_mcp_timeout(self):
+        self.assertLess(estate.REPORT_LIMIT_SECONDS, 110)
+
+    def test_limit_must_be_a_positive_number(self):
+        for value in ("0", "-1", "nan", "inf", "x"):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                estate.main(["--limit", value])
 
 
 class SafetyAndHelperTests(unittest.TestCase):
