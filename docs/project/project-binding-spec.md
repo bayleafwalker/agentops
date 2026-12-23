@@ -1,6 +1,7 @@
 # Project Binding Specification
 
-Status: **draft** (kctl capture pending acceptance)
+Status: **draft**, implemented by `render_project.py` and `materialize_project.py`. The
+planned kctl capture lapsed when kctl was retired.
 
 A **project** is a projection over repo bindings, never an authority. It declares which repos
 belong together, how their sprintctl backlogs union, and what shared instruction content
@@ -150,10 +151,8 @@ display_name = "<string>"
 home_repo = "<repo_id>"
 ```
 
-Also resolves what "cockpit" means as a project member (previously an open question): it is not
-a separate repo. `agentops/apps/web` is the agent-cockpit operator UI, part of the agentops home
-repo itself — modeled as the home repo's own member entry, not a fourth member. See the agentops
-draft's `path_notes`.
+The agent cockpit was never a separate member; it lived in this repo and was deleted on
+2026-09-16.
 
 ### 1b. actionq-dispatcher membership (superseded)
 
@@ -217,6 +216,8 @@ second repo to source a baseline from, so there is nothing for render to produce
 consequence of the render contract, not a special rule — see §4.
 
 ### Appservice migration availability (2026-07-19)
+
+> Superseded: appservice now has its own root `project.toml`. The rest is history.
 
 The first in-place migration attempt confirmed that the topology itself remains
 near-noop, but the canonical private appservice repository is not present in
@@ -422,7 +423,6 @@ backlog = true
 render = "none"
 path_notes = [
   "Home repo: hosts the project's backlog (sprintctl sprint #380) and render sources (.project/sources/).",
-  "Also hosts the agent-cockpit operator UI at apps/web — not a separate project member.",
 ]
 
 [[members]]
@@ -516,8 +516,8 @@ All four flagged at first draft were resolved in review rather than left pending
 
 1. **`agentops.toml` discipline reference.** Resolved: it is a real, intended artifact — the
    ecosystem project registry, created now (see §1a) rather than left to a later item.
-2. **"cockpit" as an agentops-project member.** Resolved: confirmed as part of the agentops home
-   repo (`apps/web`), not a separate repo. See §1a.
+2. **"cockpit" as an agentops-project member.** Resolved: part of the agentops home repo, not a
+   separate one. Deleted 2026-09-16. See §1a.
 3. **actionq-dispatcher.** Historical resolution superseded twice; it is now a
    reference-only inactive tombstone with `backlog = false`. See §1b and the
    canonical binding.
