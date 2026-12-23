@@ -112,11 +112,11 @@ principal and handled by the real owner service and the configured model.
 | What the session did | Transcripts show one context read and one session note, and nothing else |
 | Credential after the run | Files removed from the run directory. The adapter records `result-linked` and closes a run only after the owner confirmed the revocation |
 | `id`, the `BASH_ENV` payload and a credential read, given to the session shell inside the running service | Refused, exit code 126 |
-| A message asking the session to run `id` | The model declined, citing its instructions about inbox text |
+| Two messages asking the session to run `id` | Neither session ran it. In the second, the model cited its instructions about inbox text |
 | Sender cancellation, two attempts | Not exercised: both sessions finished before the adapter looked again, and were reported `completed` |
 
-The adapter looks every 15 seconds on devbox and these sessions take about 12,
-so a cancellation usually arrives too late there. Interruption is shown by the
+The adapter looks every 15 seconds on devbox. By their transcripts these sessions
+take 11 to 14 seconds, so a cancellation is usually noticed too late there. Interruption is shown by the
 owner probe above, not on the installed service.
 
 ## Not established
@@ -124,5 +124,6 @@ owner probe above, not on the installed service.
 A database written while 2.0.32 was the accepted version is refused, not
 migrated. Only test fixtures can create such records.
 
-Interruption and the time limit on the installed service, its network rules, and
-general shell containment are not qualified.
+Interruption and the time limit on the installed service, its systemd sandbox and
+network rules, a real model's behaviour, and general shell containment are not
+qualified.

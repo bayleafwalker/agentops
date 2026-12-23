@@ -1,7 +1,7 @@
 # OpenCode v2 host-adapter compatibility
 
-Status: active. Deployed on devbox on 2026-12-23 with OpenCode 2.5.1 and qualified
-there, except for a live interruption (see the evidence). Owner work item: `agentops#2874` (served sprintctl).
+Status: active. Deployed on devbox on 2026-12-23; four live runs completed, not
+fully qualified (see the evidence). Owner work item: `agentops#2874` (served sprintctl).
 
 ## Observed failure
 
