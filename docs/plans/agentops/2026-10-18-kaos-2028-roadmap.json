@@ -902,7 +902,7 @@
       "goal": "G01",
       "feature": "F14",
       "sourcing": "build",
-      "baseline": "The batteries are already bought (operator, 23 December 2026), so there is no decision to wait for. The app publishes an assessment per closed month; results on live household data have not been reviewed here.",
+      "baseline": "The batteries are already bought (operator, 23 December 2026), so there is no decision to wait for. The app can assess closed months, but only when its refresh command is run by hand, and it is configured for July to September 2026. Results on live household data have not been reviewed here.",
       "activities": "Assess closed months retrospectively from published evidence; for each, record the result, baseline, confounders, attribution hypothesis and missingness.",
       "acceptance": "At least two closed months have a published assessment that keeps measured values, estimates and the monthly cost apart, and states coverage, tariff basis and gaps. A month with insufficient evidence says so and claims no saving. No household decision, follow-up or sign-in is required, and nothing authorizes actuation.",
       "depends_on": [
