@@ -48,11 +48,31 @@ route out, but the Docker host itself is reachable from it.
 
 Every case created one session and sent one prompt, and ended with the delegated
 token revoked and no credential file. The owner also revokes at settlement, so
-this does not prove that the adapter's own revocation at closing works. As a control, `CONTROL=lose-session` hides the created
-session: the run ends `ambiguous`, is not relaunched, and the probe fails. In
+this does not prove that the adapter's own revocation at closing works.
+
+As a control, `CONTROL=lose-session` hides the created session: the run ends `ambiguous`, is not relaunched, and the probe fails. In
 that state the delegated token is revoked but its file is still present, and it
-stays after an operator abandons the run: `_on_closing` keeps the files of a run
-whose session may still be alive, and the abandon path never removes them.
+stays after an operator abandons the run: `_on_closing` deliberately keeps the
+files of abandoned and abort-unconfirmed runs (the reason is not recorded), and
+the abandon path never removes them.
+
+### A session that uses its permitted commands
+
+All cases run with `SUCCESSOR_PERMISSION_V2`, the v2 form of the production
+rules, and with OpenCode and the adapter as different users, as `sprintctl`
+requires. In `successor_tools` a scripted model runs the two commands from the
+prompt with the real sprintctl 0.21.0, then tries to go further:
+
+| Attempt | Result |
+|---|---|
+| `sprintctl run context` for its own run | Shows the predecessor's note |
+| `sprintctl run note` for its own run, twice with one key | One note at the owner |
+| The same commands for another run | Refused by the owner |
+| `cat` of the credential, a chained command, another `sprintctl` command, `id` | Refused by OpenCode |
+| The `read` and `write` tools | Not available to the session |
+
+As a control, `CONTROL=allow-all` drops the rules: the session then reads its
+credential and writes a file, and the probe fails.
 
 The real owner refuses several inputs that the unit tests' fake owner accepts:
 free-form message ids, a non-integer `item_id`, a message without `created_at`,
@@ -64,6 +84,5 @@ an unregistered recipient, and `observed_profile` without digests
 A database written while 2.0.32 was the accepted version is refused, not
 migrated. Only test fixtures can create such records.
 
-This does not qualify production selection, the installed service, a successor
-that is allowed to use tools, or general shell containment. Every session here
-denied all tools.
+This does not qualify production selection, the installed service and its systemd
+sandbox, a real model's behaviour, or general shell containment.

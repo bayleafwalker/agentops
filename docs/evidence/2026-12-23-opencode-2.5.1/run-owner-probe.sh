@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # Run owner-lifecycle-probe.py against a throwaway owner service.
 #
-#   run-owner-probe.sh VUORO_CHECKOUT SERVICE_IMAGE OPENCODE_BINARY ADAPTER_PYTHON > result.json
+#   run-owner-probe.sh VUORO_CHECKOUT SERVICE_IMAGE OPENCODE_BINARY ADAPTER_PYTHON SPRINTCTL_BIN > result.json
 #
 # SERVICE_IMAGE is an immutable vuoro-service reference that is already pulled.
 # OPENCODE_BINARY and ADAPTER_PYTHON are /nix/store paths; ADAPTER_PYTHON needs
-# the vuoro-client release that the deployed adapter uses. Set CONTROL=lose-session
-# for the control run, which must fail.
+# the vuoro-client release that the deployed adapter uses. SPRINTCTL_BIN is the
+# bin directory of the sprintctl that the session may call. Set CONTROL=lose-session
+# or CONTROL=allow-all for the control runs, which must fail.
 #
 # PostgreSQL, the owner, OpenCode, the adapter and a fake model provider share an
-# internal Docker network without a route out; only the Docker host is reachable. Passwords, tokens and the TLS key
-# are generated per run and removed with the containers and volumes.
+# internal Docker network without a route out; only the Docker host is reachable.
+# As on devbox, OpenCode and the adapter run as different users. Passwords, tokens
+# and the TLS key are generated per run and removed with the containers and volumes.
 set -euo pipefail
-[ $# -eq 4 ] || { sed -n '2,9p' "$0" >&2; exit 2; }
-vuoro=$1 image=$2 opencode=$3 python=$4
+[ $# -eq 5 ] || { sed -n '2,10p' "$0" >&2; exit 2; }
+vuoro=$1 image=$2 opencode=$3 python=$4 sprintctl=$5
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 umask 077
@@ -43,13 +45,15 @@ chmod 644 "$work/identities.json"  # read by the container's uid; the parent dir
 mkdir "$work/run"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=127.0.0.1 \
   -addext subjectAltName=IP:127.0.0.1 -keyout "$work/run/tls.key" -out "$work/run/tls.crt" 2>/dev/null
+chmod 755 "$work/run" && chmod 644 "$work/run/tls.crt"  # the session user reads the certificate
 
 compose up -d --wait --pull never postgres >&2
 compose run --pull never --rm migrate >/dev/null
 compose up -d --no-build --pull never vuoro-service >&2
-docker run --rm --pull never --network "container:$(compose ps -q vuoro-service)" --user "$(id -u):$(id -g)" \
-  --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp \
-  -v /nix/store:/nix/store:ro -v "$repo:$repo:ro" -v "$work/run:/work" \
-  -e PATH=/usr/bin:/bin -e ADAPTER_SCRIPTS="$repo/scripts" -e OPENCODE_BINARY="$opencode" \
-  -e SSL_CERT_FILE=/work/tls.crt -e TLS_KEY=/work/tls.key -e ADAPTER_TOKEN -e SENDER_TOKEN -e CONTROL="${CONTROL:-}" \
+docker run --rm --pull never --network "container:$(compose ps -q vuoro-service)" --user 0:0 \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges --read-only --tmpfs /tmp \
+  --tmpfs /work:mode=1777 --tmpfs /session:uid=12345,gid=20000,mode=0700 \
+  -v /nix/store:/nix/store:ro -v "$repo:$repo:ro" -v "$work/run:/tls:ro" \
+  -e PATH="$sprintctl:/usr/bin:/bin" -e ADAPTER_UID="$(id -u)" -e ADAPTER_SCRIPTS="$repo/scripts" -e OPENCODE_BINARY="$opencode" \
+  -e SSL_CERT_FILE=/tls/tls.crt -e TLS_KEY=/tls/tls.key -e ADAPTER_TOKEN -e SENDER_TOKEN -e CONTROL="${CONTROL:-}" \
   --entrypoint "$python" postgres:16 "$here/owner-lifecycle-probe.py"

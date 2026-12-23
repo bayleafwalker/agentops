@@ -44,10 +44,11 @@ version is `QUALIFIED_V2_VERSION` in `scripts/host_adapter.py`. Sections below
 that name 2.0.32 are the original observations.
 
 The lifecycle also passes against the real released owner service, including
-crash recovery and cancellation.
+crash recovery, cancellation and a session that uses its two permitted commands
+and is refused everything else that was tried.
 
-The v2 path is still fixture-only. A successor that may use its permitted owner
-commands, production selection and installed-service qualification remain open.
+The v2 path is still fixture-only. Production selection and installed-service
+qualification remain open.
 
 ## Required behavior
 

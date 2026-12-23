@@ -105,6 +105,11 @@ SUCCESSOR_PERMISSION = [
     {"permission": "bash", "pattern": "sprintctl run note *", "action": "allow"},
     *({"permission": "bash", "pattern": f"*{c}*", "action": "deny"} for c in SHELL_METACHARACTERS),
 ]
+# The same rules in OpenCode v2 terms: it names the tool `shell` and the fields
+# action/resource/effect. The last matching rule wins there too.
+SUCCESSOR_PERMISSION_V2 = [
+    {"action": "shell" if rule["permission"] == "bash" else rule["permission"],
+     "resource": rule["pattern"], "effect": rule["action"]} for rule in SUCCESSOR_PERMISSION]
 DEFAULT_MAX_RUN_SECONDS = 3600
 MAX_DELEGATION_TTL_SECONDS = 4 * 60 * 60
 DELEGATION_TOKEN_RE = re.compile(r"vrd_[A-Z2-7]{52}\Z")
