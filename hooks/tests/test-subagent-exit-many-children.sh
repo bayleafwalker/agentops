@@ -46,6 +46,12 @@ rc=0; PATH="$tmp/bin:$PATH" bash "$hook" <<<"$event" 2>/dev/null || rc=$?
 ((rc == 0)) || fail "failing listing: exit $rc"
 [[ "$(jq -c '.sibling_transcripts' "$METADATA_OUT" 2>/dev/null)" == "[]" ]] || fail "failing listing: no empty list recorded"
 
+# A working directory with a space and a quote still names one project.
+rm -f "$METADATA_OUT"
+bash "$hook" <<<"$(jq -c '.cwd = "/x/my dir'"'"'s"' <<<"$event")" 2>/dev/null || fail "quoted directory: exit $?"
+got="$(jq -r '.project' "$METADATA_OUT" 2>/dev/null || true)"
+[[ "$got" == "my dir's" ]] || fail "quoted directory: recorded project '$got'"
+
 # An event the hook cannot parse: no record, and it says so without failing.
 rc=0; bash "$hook" <<<'not json' 2>"$tmp/err" || rc=$?
 ((rc == 0)) || fail "unreadable event: exit $rc"

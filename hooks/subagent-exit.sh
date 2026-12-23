@@ -17,7 +17,8 @@
 set -euo pipefail
 
 # This record is bookkeeping. A nonzero exit reaches the agent as stop feedback and holds up
-# its report, so any failure below costs the record, says so on stderr, and nothing more.
+# its report, so a failure to gather it costs the record, says so on stderr, and nothing
+# more. A publisher failure is dropped silently, at the end.
 _never_fail() {
   local rc=$?
   ((rc == 0)) || echo "subagent-exit: exit not recorded (status $rc)" >&2
@@ -58,7 +59,8 @@ SESSION="$(printf '%s' "$EVENT" | jq -r '.session_id // "unknown"')"
 TRANSCRIPT="$(printf '%s' "$EVENT" | jq -r '.transcript_path // ""')"
 AGENT_ID="$(printf '%s' "$EVENT" | jq -r '.agent_id // .agentId // empty')"
 HARNESS_AGENT_TRANSCRIPT="$(printf '%s' "$EVENT" | jq -r '.agent_transcript_path // empty')"
-PROJ="$(printf '%s' "$EVENT" | jq -r '.cwd // ""' | xargs basename 2>/dev/null || basename "$PWD")"
+EVENT_CWD="$(printf '%s' "$EVENT" | jq -r '.cwd // ""')"
+PROJ="$(basename -- "${EVENT_CWD:-$PWD}")"
 
 AUDIT_CWD="$(auditctl_event_cwd "$EVENT")"
 
