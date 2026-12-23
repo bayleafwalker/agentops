@@ -3,9 +3,10 @@
 
 Not a command of its own. ``save`` runs from a timer and records, per desktop session
 (one Hyprland instance), every thread that had a window: when it was last seen open and
-on which workspace. ``resume`` reads the newest earlier record. Because each thread keeps
-its own last-seen time, closing the windows one by one before shutting down, a crash
-and a save halfway through a shutdown all leave the same usable record.
+on which workspace. ``resume`` reads the earlier records. Because each thread keeps its
+own last-seen time, closing the windows one by one before shutting down, a crash and a
+save halfway through a shutdown all leave the same usable record. A desktop session in
+which nothing was resumed does not hide the one before it.
 
 Records: ``$XDG_STATE_HOME/agentops/workbench/<started>-<instance>.json``.
 """
@@ -27,6 +28,7 @@ from workbench_desk import Desk, Window
 # Threads open this close to the end of the desktop session are preselected.
 EVENING_SECONDS = 45 * 60
 KEEP_RECORDS = 14
+LOOK_BACK = 3  # earlier desktop sessions to look through, until one that resumed
 SKIP_FOLDERS = re.compile(r"^/(tmp|var/tmp|nix)(/|$)|\.worktrees(/|$)|/worktrees/|/_wt(/|$)")
 
 
@@ -57,7 +59,10 @@ class Day:
     def write(self, path: Path, data: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
 
     def save(self, wrapped: set[str] = frozenset()) -> int:
@@ -68,7 +73,19 @@ class Day:
             data["threads"][w.key] = {"seen": self.now, "workspace": w.workspace}
         for key in wrapped:
             data["threads"].setdefault(key, {"seen": self.now})["wrapped"] = True
-        if not data["threads"]:
+        return self.store(path, data)
+
+    def resumed(self, started: list[tuple[str, str | None]]) -> None:
+        """The user has chosen what to go on with: what was not chosen is not offered again."""
+        path = self.record_path()
+        data = self.load(path)
+        for key, workspace in started:
+            data["threads"].setdefault(key, {"seen": self.now, "workspace": workspace or ""})
+        data["resumed"] = True
+        self.store(path, data)
+
+    def store(self, path: Path, data: dict) -> int:
+        if not data["threads"] and not data.get("resumed"):
             return 0  # nothing yet: leave the last real record the newest
         data["seen"] = self.now
         self.write(path, data)
@@ -77,15 +94,29 @@ class Day:
         return 0
 
     def last(self) -> list[tuple[wb.Thread, dict, bool]]:
-        """(thread, its record, preselected) from the newest earlier desktop session,
-        without the threads that are open now or can no longer be opened."""
+        """(thread, its record, preselected) from the earlier desktop sessions, without
+        the threads that are open now or can no longer be opened."""
         mine = self.record_path()
-        earlier = [p for p in sorted(self.records.glob("*.json")) if p != mine]
-        data = self.load(earlier[-1]) if earlier else {"threads": {}}
-        rows = data["threads"]
+        chosen = bool(self.load(mine).get("resumed"))  # already asked today
+        rows, looked = {}, 0
+        for path in sorted(self.records.glob("*.json"), reverse=True):
+            data = self.load(path)
+            found = {k: r for k, r in data["threads"].items() if isinstance(r, dict)}
+            if path == mine or not (found or data.get("resumed")):
+                continue  # nothing was open in it, or it cannot be read
+            end = max((r.get("seen", 0) for r in found.values()), default=0)
+            for key, r in found.items():
+                late = r.get("seen", 0) >= end - EVENING_SECONDS and not r.get("wrapped") and not chosen
+                if looked == 0 or late:  # of older sessions only what was still going on
+                    rows.setdefault(key, {**r, "late": late})
+                else:
+                    rows.setdefault(key, None)
+            looked += 1
+            if data.get("resumed") or looked == LOOK_BACK:
+                break
+        rows = {k: r for k, r in rows.items() if r}
         if not rows:
             return []
-        end = max(r.get("seen", 0) for r in rows.values())
         open_now, ids = set(self.desk.threads()), {}
         for key in rows:
             try:
@@ -95,8 +126,7 @@ class Day:
             ids.setdefault(tool, set()).add(tid)
         found = [t for t in wb.collect(self.stores, ids=ids, now=self.now)
                  if t.key in rows and t.key not in open_now and t.folder and os.path.isdir(t.folder)]
-        out = [(t, rows[t.key], not rows[t.key].get("wrapped") and rows[t.key].get("seen", 0) >= end - EVENING_SECONDS)
-               for t in found]
+        out = [(t, rows[t.key], rows[t.key]["late"]) for t in found]
         return sorted(out, key=lambda r: (not r[2], str(r[1].get("workspace", "")), -r[0].updated))
 
     # --- Menus --------------------------------------------------------------
@@ -156,11 +186,15 @@ class Day:
             if chosen is None:
                 return 1
             picked = chosen
-        failed = 0
+        started = []
         for i in picked:
             thread, record, _ = rows[i]
-            failed += not self.start(wb.launch_command(thread), str(record.get("workspace") or "") or None)
-        return 2 if failed else 0
+            workspace = str(record.get("workspace") or "") or None
+            if self.start(wb.launch_command(thread), workspace):
+                started.append((thread.key, workspace))
+        if not self.dry_run and (started or not picked):
+            self.resumed(started)
+        return 0 if len(started) == len(picked) else 2
 
     def resume_line(self, t: wb.Thread, record: dict) -> str:
         where = f"workspace {record['workspace']}" if record.get("workspace") else ""
@@ -231,15 +265,18 @@ class Day:
         rows = []
         for w in windows:
             t = threads.get(w.key)
-            state = wb.state_label(t) if t else (w.says or "unknown")
+            # This window's own report; the thread may be open in another one as well.
+            state = {"need": "needs you"}.get(w.state or "", w.state) or (t.state if t else "unknown")
+            state += "+ci" if t and t.ci else ""
             loose = bool(t and t.folder in dirty)
             # Only on the agent's report: a store that reads idle cannot tell whether
             # something is still running in the background.
-            finished = state == "done" and not loose
+            finished = state == "done" and not loose and not w.background
             line = [state + (f": {wb.clean(w.reason, 80)}" if w.reason else ""),
                     wb.clean(t.title, 60) if t else "no messages yet", w.tool,
                     wb.short_folder(t.folder, self.home) if t else "",
-                    "uncommitted changes" if loose else "", w.address[-6:]]
+                    "uncommitted changes" if loose else "", "still runs something" if w.background else "",
+                    w.address[-6:]]
             rows.append((w, "  ·  ".join(p for p in line if p), finished))
         order = {"needs you": 0, "working": 1, "parked": 2}
         rows.sort(key=lambda r: (r[2], order.get(r[1].split("  ·  ")[0].split(":")[0], 3)))
@@ -247,14 +284,18 @@ class Day:
                                 lambda n: f"■  Close {n} window{'s' * (n != 1)}, leave the rest", "wrap up")
         if picked is None:
             return 1
-        return self.close([rows[i][0] for i in picked])
+        folders = {t.key: t.folder for t in threads.values() if t.folder and t.folder not in dirty}
+        return self.close([rows[i][0] for i in picked], folders)
 
-    def close(self, windows: list[Window]) -> int:
+    def close(self, windows: list[Window], clean: Mapping[str, str] = {}) -> int:
+        """Close them, each only if it is still as the user saw it: the menu may have
+        been open for a while. ``clean`` maps threads to folders that had no changes."""
         closed, left = set(), 0
         if not self.dry_run:
             self.save()  # so the record knows their workspaces
+        dirty = self.dirty({clean[w.key] for w in windows if w.key in clean})
         for w in windows:
-            why = self.desk.closable(w)
+            why = self.desk.closable(w) or ("its folder has uncommitted changes now" if clean.get(w.key) in dirty else None)
             if self.dry_run or why:
                 print(f"{w.key}: " + (f"left open: {why}" if why else "would close"))
                 left += bool(why)

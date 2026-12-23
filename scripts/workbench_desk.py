@@ -8,6 +8,9 @@ Not a command of its own. Which thread a terminal window holds comes from, in or
 * the process tree under the window: Claude Code's ``~/.claude/sessions/<pid>.json``
   names the session of a running process, and the command lines of ``codex resume
   <id>`` and ``opencode --session <id>`` name theirs.
+
+A report counts only while an agent of its kind still runs under the window: the shell
+it was started from may have moved on to something else.
 """
 from __future__ import annotations
 
@@ -35,6 +38,13 @@ class Window:
     session: str
     says: str | None = None  # new, working, need, done, parked, interrupted
     reason: str | None = None
+    background: bool = False  # something the agent started still runs, whatever it says
+    busy: bool = False  # in a turn right now, by the agent's own account
+
+    @property
+    def state(self) -> str | None:
+        """What to believe: a turn that runs beats a report that it ended."""
+        return "working" if self.busy and self.says != "need" else self.says
 
     @property
     def key(self) -> str:
@@ -93,12 +103,19 @@ class Desk:
         shared = [c["pid"] for c in clients]
         for c in clients:
             report = reported.get(c["address"]) or {}
-            tool, session = report.get("tool"), report.get("session")
-            if not session and shared.count(c["pid"]) == 1:
-                tool, session = self.session_under(c["pid"], children)
-            if tool in AGENTS.values() and session and SESSION_ID.match(session):
+            agents = list(self.agents_under(c["pid"], children))
+            running = next((a for a in agents if a[0] == report.get("tool")), None)
+            if not running:
+                report = {}
+                running = agents[0] if agents and shared.count(c["pid"]) == 1 else None
+            if not running:
+                continue
+            tool, pid, argv = running
+            session = report.get("session") or self.session_of(tool, pid, argv)
+            if session and SESSION_ID.match(session):
                 found.append(Window(c["address"], c["pid"], str((c.get("workspace") or {}).get("name", "")),
-                                    tool, session, report.get("kind"), report.get("reason")))
+                                    tool, session, report.get("kind"), report.get("reason"),
+                                    report.get("background") is True, self.in_turn(tool, pid, c.get("title") or "")))
         return found
 
     def threads(self) -> dict[str, Window]:
@@ -114,7 +131,7 @@ class Desk:
             w = open_now.get(t.key)
             if w:
                 t.window, t.reason = w.address, w.reason
-                t.says = w.says if w.says in ("working", "need", "done", "parked") else None
+                t.says = w.state if w.state in ("working", "need", "done", "parked") else None
 
     def children(self) -> dict[int, list[int]]:
         out: dict[int, list[int]] = {}
@@ -126,7 +143,8 @@ class Desk:
             out.setdefault(ppid, []).append(int(stat.parent.name))
         return out
 
-    def session_under(self, pid: int, children: Mapping[int, list[int]]) -> tuple[str | None, str | None]:
+    def agents_under(self, pid: int, children: Mapping[int, list[int]]) -> Iterable[tuple[str, int, list[str]]]:
+        """(tool, pid, command line) of the agents in this window, not of those they started."""
         queue = list(children.get(pid, []))
         while queue:
             at = queue.pop(0)
@@ -136,16 +154,26 @@ class Desk:
             except OSError:
                 continue
             if tool:
-                return tool, self.session_of(tool, at, argv)  # what runs below it is its own business
-            queue.extend(children.get(at, []))
-        return None, None
+                yield tool, at, argv
+            else:
+                queue.extend(children.get(at, []))
+
+    def in_turn(self, tool: str, pid: int, title: str) -> bool:
+        if tool == "claude":
+            return self.claude_process(pid).get("status") == "busy"
+        return "\u2800" <= title[:1] <= "\u28ff"  # Codex's spinner
+
+    def claude_process(self, pid: int) -> dict:
+        try:
+            data = json.loads((self.claude / "sessions" / f"{pid}.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
     def session_of(self, tool: str, pid: int, argv: list[str]) -> str | None:
         if tool == "claude":
-            try:
-                return json.loads((self.claude / "sessions" / f"{pid}.json").read_text(encoding="utf-8"))["sessionId"]
-            except (OSError, ValueError, KeyError, TypeError):
-                return None
+            session = self.claude_process(pid).get("sessionId")
+            return session if isinstance(session, str) else None
         flags = ("resume",) if tool == "codex" else ("--session", "-s")
         return next((b for a, b in zip(argv, argv[1:]) if a in flags and SESSION_ID.match(b)), None)
 
@@ -167,7 +195,13 @@ class Desk:
 
     def closable(self, window: Window) -> str | None:
         """Why the window must not be closed for the user, or None. kitty quits on
-        SIGTERM without asking, so it has to hold this one agent and nothing else."""
+        SIGTERM without asking, so it has to hold this one agent and nothing else, and
+        the agent must not have started anything since the user saw ``window``."""
+        now = next((w for w in self.windows() if w.address == window.address), None)
+        if not now or (now.pid, now.key) != (window.pid, window.key):
+            return "it holds something else now"
+        if now.state != window.state and now.state in ("working", "need"):
+            return "its agent is at work again" if now.state == "working" else "its agent needs you now"
         if sum(c["pid"] == window.pid for c in self.clients()) != 1:
             return "its kitty process has other windows"
         # Every tab and pane is a child on a terminal of its own; kitty's helpers stay on kitty's.
@@ -183,7 +217,10 @@ class Desk:
             return 0
 
     def close(self, window: Window, wait: float = 5.0) -> bool:
-        os.kill(window.pid, signal.SIGTERM)
+        try:
+            os.kill(window.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return True
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             if not (self.proc / str(window.pid)).exists():

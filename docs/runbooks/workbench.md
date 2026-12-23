@@ -27,12 +27,15 @@ agentops workbench pick                 # rofi menu of the list, opens the choic
   desktop session (one Hyprland run) are ticked, except those wrapped up; the
   others of that session are listed unticked. Enter on a row toggles it, Enter on
   the first row opens the ticked ones, each on the workspace it was on, without
-  taking the focus. `--all` skips the menu.
+  taking the focus. `--all` skips the menu. If nothing was resumed in the last
+  session (a crash, a short start), the ones before it count too, up to three.
 - **New.** Folders of the last 30 days' threads, most used first, then the other
   repositories next to them. A typed path works too.
 - **Wrap up.** Lists every agent window with its state. Only those whose agent
-  reported `done` and whose folder has no uncommitted changes are ticked. A window
-  with other tabs or panes is left open. Closing ends the agent; its thread stays
+  reported `done`, with nothing left running and no uncommitted changes in its
+  folder, are ticked. Each is checked again right before it is closed: one that
+  went back to work, needs you or holds something else by then stays open, as does
+  a window with other tabs or panes. Closing ends the agent; its thread stays
   in its store and can be reopened.
 - **Save** is what makes resume work. A user timer in gitops-nixos runs it every
   minute. Records: `~/.local/state/agentops/workbench/`, the last 14 sessions.

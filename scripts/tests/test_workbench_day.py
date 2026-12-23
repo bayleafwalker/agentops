@@ -24,7 +24,7 @@ class Fake:
         self.runtime, self.proc, self.claude = tmp_path / "run", tmp_path / "proc", home / ".claude"
         self.runtime.mkdir(exist_ok=True)
         self.clients, self.evals, self.asked, self.answers = [], [], [], []
-        self.pid = 1000
+        self.pid, self.registry = 1000, {}
 
     def call(self, *args):
         if args[0] == "clients":
@@ -49,7 +49,9 @@ class Fake:
         agent = self.process(shell, comm, argv, tty=100)
         if session:
             (self.claude / "sessions").mkdir(parents=True, exist_ok=True)
-            (self.claude / "sessions" / f"{agent}.json").write_text(json.dumps({"sessionId": session}))
+            self.registry[session] = self.claude / "sessions" / f"{agent}.json"
+            self.registry[session].write_text(json.dumps({"sessionId": session, "status": "idle"}))
+        self.agent = agent
         address = f"0xabc{kitty}"
         self.clients.append({"address": address, "pid": kitty, "class": "kitty", "workspace": {"name": workspace}})
         return address
@@ -249,3 +251,93 @@ def test_menu_rows_act_or_open(fake, stores, home):  # noqa: F811
     fake.answers = ["Wrap up"]
     threads = wb.collect(stores, since=0, now=NOW)
     assert wb.pick(stores, threads, ["menu"], NOW, str(home), run=fake.menu, actions={"■ Wrap up": lambda: 7}) == 7
+
+
+# --- Review findings ---------------------------------------------------------
+
+def busy(fake, session, status="busy"):
+    fake.registry[session].write_text(json.dumps({"sessionId": session, "status": status}))
+
+
+@pytest.mark.parametrize("change,why", [
+    (lambda f, a, repo: busy(f, "s-a"), "at work again"),
+    (lambda f, a, repo: f.report((a, "claude", "s-a", "working", None)), "at work again"),
+    (lambda f, a, repo: f.report((a, "claude", "s-a", "need", "x")), "needs you now"),
+    (lambda f, a, repo: (f.proc / str(f.agent) / "comm").write_text("vim"), "something else"),
+    (lambda f, a, repo: Path(repo, "f").write_text("2"), "uncommitted changes now"),
+])
+def test_wrap_looks_again_before_it_closes(fake, stores, home, monkeypatch, capsys, change, why):  # noqa: F811
+    repo = folder(home, "repo")
+    Path(repo, "f").write_text("1")
+    git = ["git", "-C", repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "f"], ["commit", "-qm", "x", "--no-verify"]):
+        subprocess.run([*git, *args], check=True)
+    claude_store(stores, "-p", "s-a", claude_rows("s-a", repo, NOW - 60, title="Title s-a"))
+    a = fake.window("claude", session="s-a")
+    fake.report((a, "claude", "s-a", "done", None))
+    monkeypatch.setattr(Desk, "close", lambda *a, **k: pytest.fail("must not close"))
+    fake.answers = ["Close 1 window"]
+    d = day(fake, stores, home)
+    ask = fake.menu
+    d.run = lambda *a_, **k: (ask(*a_, **k), change(fake, a, repo))[0]  # while the menu is open
+    assert d.wrap() == 2 and fake.asked[0][1].startswith("[x]")
+    assert why in capsys.readouterr().out
+
+
+def test_a_report_does_not_outlive_its_agent(fake, stores, home):  # noqa: F811
+    a = fake.window("vim")
+    fake.report((a, "codex", "c-1", "done", None))
+    assert day(fake, stores, home).desk.windows() == []
+
+
+def test_one_thread_in_two_windows_each_with_its_own_state(fake, stores, home):  # noqa: F811
+    three_threads(stores, home)
+    a, b = fake.window("claude", session="s-a"), fake.window("claude", session="s-a")
+    fake.report((a, "claude", "s-a", "done", None), (b, "claude", "s-a", "working", None))
+    fake.answers = [None]
+    day(fake, stores, home).wrap()
+    rows = {r.rsplit("  ·  ", 1)[1]: r for r in fake.asked[0][1:]}
+    assert rows[a[-6:]].startswith("[x] done") and rows[b[-6:]].startswith("[  ] working")
+
+
+def test_done_is_not_ticked_while_something_runs_or_the_turn_goes_on(fake, stores, home):  # noqa: F811
+    three_threads(stores, home)
+    a, b = fake.window("claude", session="s-a"), fake.window("claude", session="s-b")
+    fake.report((a, "claude", "s-a", "done", None), (b, "claude", "s-b", "done", None))
+    data = json.loads((fake.runtime / "agent-glow-windows.json").read_text())
+    data["windows"][0]["background"] = True
+    (fake.runtime / "agent-glow-windows.json").write_text(json.dumps(data))
+    busy(fake, "s-b")
+    day(fake, stores, home).wrap()
+    assert all(r.startswith("[  ]") for r in fake.asked[0][1:]) and "still runs something" in "".join(fake.asked[0])
+
+
+def test_a_short_session_does_not_hide_the_one_before(fake, stores, home):  # noqa: F811
+    three_threads(stores, home)
+    for sid in ("s-a", "s-b"):
+        fake.window("claude", session=sid)
+    day(fake, stores, home, now=NOW - 3 * DAY, instance="mon").save()
+    fake.clients.clear()
+    fake.window("claude", session="s-c")
+    day(fake, stores, home, now=NOW - 2 * DAY, instance="tue").save()  # and it crashed
+    fake.clients.clear()
+    d = day(fake, stores, home, now=NOW, instance="wed")
+    (d.records / f"{int(NOW - DAY):012d}-broken.json").write_text("{")
+    assert {t.id for t, _, on in d.last() if on} == {"s-a", "s-b", "s-c"}
+
+    fake.answers = ["Title s-b", "Title s-c", "Open 1 thread"]
+    assert d.resume() == 0 and len(fake.evals) == 1
+    assert not any(on for _, _, on in d.last())  # chosen: the menu stops offering the rest
+    # A crash before the next save: what was resumed comes back, what was declined does not.
+    after = day(fake, stores, home, now=NOW + DAY, instance="thu")
+    assert {t.id for t, _, on in after.last() if on} == {"s-a"}
+
+
+def test_a_window_that_went_away_by_itself_counts_as_closed(fake, stores, home, monkeypatch):  # noqa: F811
+    fake.window("claude", session="s-a")
+    desk = day(fake, stores, home).desk
+
+    def gone(pid, sig):
+        raise ProcessLookupError
+    monkeypatch.setattr("workbench_desk.os.kill", gone)
+    assert desk.close(desk.windows()[0]) is True
