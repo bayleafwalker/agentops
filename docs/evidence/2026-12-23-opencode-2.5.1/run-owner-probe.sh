@@ -9,7 +9,7 @@
 # for the control run, which must fail.
 #
 # PostgreSQL, the owner, OpenCode, the adapter and a fake model provider share an
-# internal Docker network without a route out. Passwords, tokens and the TLS key
+# internal Docker network without a route out; only the Docker host is reachable. Passwords, tokens and the TLS key
 # are generated per run and removed with the containers and volumes.
 set -euo pipefail
 [ $# -eq 4 ] || { sed -n '2,9p' "$0" >&2; exit 2; }
@@ -21,6 +21,7 @@ work=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="opencode-owner-probe-$$"
 compose() { docker compose -f "$work/deploy/compose/compose.yaml" -f "$work/override.yaml" "$@"; }
 cleanup() { compose down --volumes --timeout 5 >&2 || true; rm -rf "$work"; }
+trap cleanup EXIT  # before any secret is written
 
 git -C "$vuoro" archive origin/main deploy/compose | tar -x -C "$work"
 chmod -R go+rX "$work/deploy"
@@ -43,7 +44,6 @@ mkdir "$work/run"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=127.0.0.1 \
   -addext subjectAltName=IP:127.0.0.1 -keyout "$work/run/tls.key" -out "$work/run/tls.crt" 2>/dev/null
 
-trap cleanup EXIT
 compose up -d --wait --pull never postgres >&2
 compose run --pull never --rm migrate >/dev/null
 compose up -d --no-build --pull never vuoro-service >&2
