@@ -18,7 +18,12 @@ set -euo pipefail
 
 # This record is bookkeeping. A nonzero exit reaches the agent as stop feedback and holds up
 # its report, so any failure below costs the record, says so on stderr, and nothing more.
-trap '_rc=$?; ((_rc == 0)) || echo "subagent-exit: exit not recorded (status $_rc)" >&2; exit 0' EXIT
+_never_fail() {
+  local rc=$?
+  ((rc == 0)) || echo "subagent-exit: exit not recorded (status $rc)" >&2
+  exit 0
+}
+trap _never_fail EXIT
 
 # The publisher resolver lives beside this hook. Sourcing it is best-effort by design:
 # a hook shell can arrive with a PATH that has neither readlink nor dirname on it, and a
