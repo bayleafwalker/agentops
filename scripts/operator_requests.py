@@ -483,27 +483,15 @@ class LocalRequestOutbox:
         return self._locked(run)
 
 
-def _argument_refusal(exc: Exception, arguments: dict[str, Any]) -> str | None:
-    """Say which argument the operation schema refused, without repeating its value.
-
-    The client validates arguments before it sends them, and results after the owner has
-    answered. Only a failure on the arguments themselves means nothing was sent, so the
-    failing instance must be the object found at that path in ``arguments``."""
-    path, keyword = getattr(exc, "absolute_path", None), getattr(exc, "validator", None)
-    if path is None or not isinstance(keyword, str) or not hasattr(exc, "instance"):
-        return None
+def _describe_refusal(exc: Exception, arguments: dict[str, Any]) -> str:
+    """Name the argument and the schema rule it broke, without repeating its value."""
     found: Any = arguments
     where = "arguments"
-    for part in path:
-        try:
-            found = found[part]
-        except (KeyError, IndexError, TypeError):
-            return None
+    for part in getattr(exc, "absolute_path", ()):
+        found = found[part]
         where += f"[{part}]" if isinstance(part, int) else f".{part}"
-    if found is not exc.instance:
-        return None
+    keyword, schema = getattr(exc, "validator", None), getattr(exc, "schema", None)
     detail = ""
-    schema = getattr(exc, "schema", None)
     if isinstance(found, dict) and isinstance(schema, dict):
         if keyword == "additionalProperties":
             names = sorted(set(found) - set(schema.get("properties", {})))
@@ -653,6 +641,8 @@ def _profile_path(raw: str | None) -> Path:
 class VuoroRequestOwner:
     """Lazy transport adapter for the released transport-only Vuoro client."""
 
+    _validators: dict[str, Any] = {}
+
     def __init__(self, profile_path: Path) -> None:
         self.profile_path = profile_path
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -668,6 +658,7 @@ class VuoroRequestOwner:
             from vuoro_client import AsyncVuoroClient
             from vuoro_client.profile import load_profile
             from execution_authority import _file_credential
+            from jsonschema import Draft202012Validator  # a dependency of vuoro_client
 
             loop = asyncio.new_event_loop()
             client = AsyncVuoroClient(load_profile(self.profile_path), _file_credential)
@@ -678,6 +669,11 @@ class VuoroRequestOwner:
             self._operations = {
                 item["name"] for item in operations
                 if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
+            self._validators = {
+                item["name"]: Draft202012Validator(item["input_schema"]) for item in operations
+                if isinstance(item, dict) and item.get("name") in self._operations
+                and isinstance(item.get("input_schema"), dict)
             }
         except BaseException as exc:
             if client is not None and loop is not None:
@@ -715,6 +711,14 @@ class VuoroRequestOwner:
                 "owner-capability-unavailable",
                 "the selected Vuoro owner lacks a required operator-request capability",
             )
+        # Checked before anything is sent. The client also validates the owner's result, after a
+        # write may have committed, so its own schema errors must stay owner-transport-failed.
+        validator = self._validators.get(operation)
+        if validator is not None:
+            try:
+                validator.validate(arguments)
+            except Exception as exc:
+                raise RequestClientError("invalid-arguments", _describe_refusal(exc, arguments)) from None
         try:
             return self._loop.run_until_complete(
                 client.invoke(operation, arguments, repo_id=repo_id)  # type: ignore[union-attr]
@@ -723,9 +727,6 @@ class VuoroRequestOwner:
             code = getattr(exc, "code", None)
             if isinstance(code, str):
                 raise RequestClientError(code, "Vuoro refused the operator-request operation") from None
-            refused = _argument_refusal(exc, arguments)
-            if refused:
-                raise RequestClientError("invalid-arguments", refused) from None
             raise RequestClientError("owner-transport-failed", "the Vuoro owner call did not complete") from None
 
     def close(self) -> None:

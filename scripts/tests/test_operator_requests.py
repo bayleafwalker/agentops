@@ -182,45 +182,45 @@ class RequestContentBoundaryTests(unittest.TestCase):
 
 
 class ArgumentRefusalTests(unittest.TestCase):
-    """The client's schema errors, by their attributes: jsonschema is not installed here."""
+    """Schema errors by their attributes: jsonschema is not installed here."""
 
     @staticmethod
-    def error(path, validator, instance, schema=None):
+    def error(path, validator, schema=None):
         exc = Exception("raw text with a value")
-        exc.absolute_path, exc.validator, exc.instance, exc.schema = path, validator, instance, schema or {}
+        exc.absolute_path, exc.validator, exc.schema = path, validator, schema or {}
         return exc
 
-    def client(self, exc):
+    def refusal(self, arguments, *, before=None, after=None):
+        """Fail argument validation (before sending) or the client call (possibly after)."""
+        operation = requests.OPERATIONS["publish"]
+        client = Mock(invoke=Mock(side_effect=after))
         owner = requests.VuoroRequestOwner.__new__(requests.VuoroRequestOwner)
-        owner._ensure = lambda: Mock(invoke=Mock(side_effect=exc))
-        owner._operations = {requests.OPERATIONS["publish"]}
+        owner._ensure = lambda: client
+        owner._operations = {operation}
+        owner._validators = {operation: Mock(validate=Mock(side_effect=before))}
         owner._loop = Mock()
-        return owner
-
-    def refusal(self, exc, arguments):
         with self.assertRaises(requests.RequestClientError) as caught:
-            self.client(exc).invoke("publish", "repo", arguments)
+            owner.invoke("publish", "repo", arguments)
+        self.assertEqual(client.invoke.called, before is None)
         return caught.exception.code, str(caught.exception)
 
-    def test_a_refused_argument_is_named_without_its_value(self):
+    def test_a_refused_argument_is_named_without_its_value_and_nothing_is_sent(self):
         arguments = {"dependants": [{"work_item_id": 1, "extra": "a value"}]}
-        exc = self.error(["dependants", 0], "additionalProperties", arguments["dependants"][0],
-                         {"properties": {"work_item_id": {}}})
-        code, text = self.refusal(exc, arguments)
+        code, text = self.refusal(arguments, before=self.error(
+            ["dependants", 0], "additionalProperties", {"properties": {"work_item_id": {}}}))
         self.assertEqual(code, "invalid-arguments")
         self.assertIn("arguments.dependants[0]", text)
         self.assertIn("not accepted here: extra", text)
         self.assertNotIn("a value", text)
-        exc = self.error([], "required", arguments, {"required": ["request_id", "dependants"]})
-        self.assertIn("missing: request_id", self.refusal(exc, arguments)[1])
+        _, text = self.refusal(arguments, before=self.error(
+            [], "required", {"required": ["request_id", "dependants"]}))
+        self.assertIn("missing: request_id", text)
 
-    def test_an_invalid_owner_result_stays_uncertain(self):
-        # The write may have committed: this must not read as "nothing was sent".
-        arguments = {"request_id": "req_a"}
-        for path, instance in (([], {"request_id": "req_a"}), (["revision"], "x"), (["request_id", "x"], 1)):
-            with self.subTest(path=path):
-                code, _ = self.refusal(self.error(path, "type", instance), arguments)
-                self.assertEqual(code, "owner-transport-failed")
+    def test_a_schema_error_from_the_client_call_stays_uncertain(self):
+        # The owner's result is validated after the write may have committed. The same small
+        # integer in the arguments and the result must not make it read as "nothing was sent".
+        code, _ = self.refusal({"revision": 3}, after=self.error(["revision"], "minimum"))
+        self.assertEqual(code, "owner-transport-failed")
 
 
 class RequestStepTests(unittest.TestCase):

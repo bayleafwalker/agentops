@@ -4400,6 +4400,27 @@
     },
     {
       "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3NZFSQ29KH9KQ023T8W8C7E",
+      "line": 325,
+      "raw_line_sha256": "dec88e9da3c85aa0396b15b5c23702b9aa8b907456e1ece296f3bbf267909dbb",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3NZGN6W8ZKAAXWZ5GRANBG6",
+      "line": 326,
+      "raw_line_sha256": "4b5299e817ece942f9e12a7e45bc1316f44c0d9c229623840fa0ad5aa22c0597",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3NZH0ET8NA9QAAQ320F7VC3",
+      "line": 327,
+      "raw_line_sha256": "c5c7d24df9a9ba98f0701aa5e5e29634562f1aaaba53f1dec14ade90dd91beeb",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
       "event_id": "ad:01M3NZWPBN9TM8H5Y7EDCZ7Y7C",
       "line": 335,
       "raw_line_sha256": "a06e529773145157c0a7764b880b4466ccfad3786225199109ac4592c4d8c9b6",
@@ -4497,6 +4518,55 @@
       "source_id": "agentops-2026-09-29-committed"
     },
     {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P50EQZ822S70XWZS7KAFAT",
+      "line": 353,
+      "raw_line_sha256": "bfd914d56733db884633048d82f33c6031b378e882485230deea9aa8d7bc3202",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P5133G8SQS1E56TC52BR44",
+      "line": 354,
+      "raw_line_sha256": "2c8fa3c7e7e20c6856e16ec0690e5f1a1e3accc0ad9c9bb7cbdaaa82ceb3dbe5",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P521VM93RB12ZP1TSMBJCH",
+      "line": 355,
+      "raw_line_sha256": "e283ca4767de77ba5c4ba89a956c69746e6b74d220ece27bdc68e17df142281e",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P5317N9EV8Z2MZ6XZ26QVV",
+      "line": 356,
+      "raw_line_sha256": "4a0a41c0cf8785a312362da172dcff5976bbeb8611a1e0e5f413947ea997fac1",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P53QAY9FT8X2DQE1K23H22",
+      "line": 357,
+      "raw_line_sha256": "d4342893bd1892ad716d742deb5f7e8df390dc99b88b539907beba6e01772411",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro",
+      "event_id": "ad:01M3P5PKSJ9GB8J33YD3FDK9DG",
+      "line": 358,
+      "raw_line_sha256": "4c97f624b579fcd5fd7af4419d4a333885ce0cf6e5d2d5fd8c24b34cf879187e",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro",
+      "event_id": "ad:01M3P5W6QH83X8NKA3H8Q3WJA6",
+      "line": 359,
+      "raw_line_sha256": "e49fd0da6dd40666304098038ff81a10b9059b9fa9e460a844300d4aa2559fd6",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
       "attributed_repo_id": "vuoro",
       "event_id": "ad:01M3P81XDW8MTBV74GR2JTYRF6",
       "line": 360,
@@ -4581,6 +4651,27 @@
       "source_id": "agentops-2026-09-29-committed"
     },
     {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P8SQDG8FDSPDVBQ4G6AC2F",
+      "line": 373,
+      "raw_line_sha256": "39924b9135be689db86b18dba4b4957104bfb121ec6948ab22cd49537a45fea0",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P8TKRM8H3R5A959MVAB8YF",
+      "line": 374,
+      "raw_line_sha256": "c9816874236c88f7bfac0d0273a4e71bb1abe1668f167c6a4c3dc0eac3b5ca45",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P8V2CK9RESV3DK1FYW4WYZ",
+      "line": 375,
+      "raw_line_sha256": "ab01525297d57f5d02a991d97e36ad2274bf1b239fbec38ad5f3f39419e987de",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
       "attributed_repo_id": "vuoro",
       "event_id": "ad:01M3P8XWBZ8NB88W1CV6VQ5KND",
       "line": 377,
@@ -4592,6 +4683,13 @@
       "event_id": "ad:01M3P8YVF0921TV19K5EEMMFPH",
       "line": 378,
       "raw_line_sha256": "9d565b1f346e4b3629168851c0b98e1a1574ddbd8330a93bb46bbfa749eb8c1b",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3P9DG808PF9A8PPRQMYKMMY",
+      "line": 392,
+      "raw_line_sha256": "cb1541ad68e34502f582fe7d96c6a6af311cc883d815699510a9a0e610486922",
       "source_id": "agentops-2026-09-29-committed"
     },
     {
@@ -5457,6 +5555,20 @@
     },
     {
       "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PG246M98JSWZQYTC4E6BH2",
+      "line": 736,
+      "raw_line_sha256": "ce915b7e455387631185a8d1f3a68c738a5d3656f77af62143ed76f6a87b4317",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PG2YHV87STBCBHYWJNFYBS",
+      "line": 738,
+      "raw_line_sha256": "4ee19c2e1a107d4c1768d845f117ffb683a7e27d0aaebc04bbda70c604cd14f9",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
       "event_id": "ad:01M3PG501B8ZPBTQXZ97RRR02E",
       "line": 741,
       "raw_line_sha256": "120a37c114cd223e29b95d0f7ab88d7602e1451fee8e01f6a97cdaab1e8b1810",
@@ -5534,6 +5646,13 @@
     },
     {
       "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PGMCE099K9CJNRWKD4EFFZ",
+      "line": 776,
+      "raw_line_sha256": "d49eb71471782eef96409e27aa2f6510b185ec7488d029364467b136171675d7",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
       "event_id": "ad:01M3PGP0199T595P3V5E3J6VJX",
       "line": 778,
       "raw_line_sha256": "0135f35f1550875b2bf86f8b726986683ad1a0e3f9aa0728ce1cdb3bb7b26232",
@@ -5576,9 +5695,37 @@
     },
     {
       "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PH5TDX996VWC1BDX3GVGDG",
+      "line": 795,
+      "raw_line_sha256": "bf6ac912d8de254bd51fab5c3f84888d2fa117987d3e433a6624e6081ff9a1f6",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
       "event_id": "ad:01M3PHJQEB90EAV2VJ0FCBYP5K",
       "line": 805,
       "raw_line_sha256": "496e2b0585a831eb932c16edbee0f8d4476d55594b3d7c2abc8e133cc2af8b55",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PHMSH19ET915DFAZE93ZWH",
+      "line": 808,
+      "raw_line_sha256": "e95b51e5a1063fc39b60774a60e6dc14881bff9e78b4484f56e68cf5a9ae9eaa",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PHQ9RT86HR3S21FK95WSZX",
+      "line": 813,
+      "raw_line_sha256": "c7b16edff0dbf39e57d1df2523eb8c1046d7f8917fdd1e3f4f7535a69605cbf3",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PHQMK6895S3PE97CPEQGEE",
+      "line": 814,
+      "raw_line_sha256": "ba030df5cbd047df53f580ae9bb2856b5af425094c7c69563369468b96477624",
       "source_id": "agentops-2026-09-29-committed"
     },
     {
@@ -5597,9 +5744,156 @@
     },
     {
       "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJAXA18SFT76H2E95ZN664",
+      "line": 831,
+      "raw_line_sha256": "10b16c1ec2c28d67ef7b39464da3be830d795c28a5b7dc46fa91bd85b4bd7911",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJBPJ69WWS94MZJB68G7F2",
+      "line": 832,
+      "raw_line_sha256": "f1b4cf32d010f52e18bc853024b56bf65cdb74ed2872e722afaf40a0aef6d0e8",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJCN3V9XMBQH72VE6Q4EZ6",
+      "line": 833,
+      "raw_line_sha256": "1b2de4223d7fb76b6054722e69827c4811e3bb2a6dc0573d05fda13be07a23b1",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJDKP79V5V0YG8ZE0R8F2F",
+      "line": 834,
+      "raw_line_sha256": "0047ef4968bbb36ede0adab165da7fd92f324bd7ca90669420875ab54e7e24d7",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJEJ68973BWXA7RRABZ1TS",
+      "line": 835,
+      "raw_line_sha256": "3823df2d8ebca0b2d747e2430daa40ddb1d64665e9754a310b7b55ad93bdea89",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJFGSW8YEV8DCNJNFCT050",
+      "line": 836,
+      "raw_line_sha256": "78863882768c23abbf2afb872abe18545d356e14f642efa8f5eed0d444aaa74e",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJGFA7919AY7H3KP6SN0SM",
+      "line": 837,
+      "raw_line_sha256": "7c4125fb67c6bd20a914c50780d04e61632cb281a6e0ea1a5eee19b9b38665a2",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJHDZJ8DGVK9NQ82QADZD0",
+      "line": 838,
+      "raw_line_sha256": "ef717ac137410208c6461a9d730174053d6a8456a1f0f6584a3e7e2ee384c56c",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJJCNQ95KRVH44PD7MY6MS",
+      "line": 839,
+      "raw_line_sha256": "4271de24c3605d8d861cfa36769212693633bae53ce695e65d85628e7d840a47",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJKBB28KHA3NFH8CKCTPH0",
+      "line": 841,
+      "raw_line_sha256": "4e8091270c9a3a6270bf0dff084f4ae87a8fa94045a4ab48d751406f3111d1b6",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJMA2Q834VZMDME2TK8WSJ",
+      "line": 843,
+      "raw_line_sha256": "d66e7ead4e363c400b1dfdc7b821ebb1f54684b85497f45b0a4acad8e119f1dd",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJN9BY90BBAY9JCWX88NC7",
+      "line": 845,
+      "raw_line_sha256": "1c10feab9bc9fbcfd3419f7864fdbd355154e488c3fe93a5cab3244beda9c4a3",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJP8ME9D29X6GG48S47VY2",
+      "line": 847,
+      "raw_line_sha256": "2d33b84de37e756a2e548fcb1eeb3fb143c0b9d2c12060d9ad879f1df24dd75d",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PJQ7A18ZWR3Z4HD3MX1S9T",
+      "line": 849,
+      "raw_line_sha256": "87e93f2bd54fbf4f66a5faa3bd9db3a5529acfbaa522da576259e9bc0fab9d5d",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
       "event_id": "ad:01M3PJXS0P9A08JBBM22287FRR",
       "line": 863,
       "raw_line_sha256": "5df0a816bb9d631d5a86218550da410f728c2c5c624cf1fa89865a90b6e10f02",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PK0EGR9X0V6609DQGTWCXC",
+      "line": 869,
+      "raw_line_sha256": "5bf778e2708e1cd8b0c0f5a904293c040e4310885fc8005e08c498667a763d28",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PK1D5D8TRVBWBMNCQMCVC5",
+      "line": 871,
+      "raw_line_sha256": "9a1574e8508f4565f22a4bf5c2ad736164a54000962c748cf5d3f98046bed3d6",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PK9P8484BSGWXMTA3YFKSY",
+      "line": 880,
+      "raw_line_sha256": "1c98d6aa57ec79836b3655c9bbf9ae0e07fe5bb53ee5db65e10a718fc8d55d2f",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PKAN1897J8W53A4KJV9Q0A",
+      "line": 882,
+      "raw_line_sha256": "157dbfff1cdeb35b8391aa678f9de90ae80930bec7dd08f9b15580e037327556",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PKBKMH8JX9P3JW3W96Z63A",
+      "line": 883,
+      "raw_line_sha256": "8bfef6636730ad56c400c096dcfe18ac29cb0de28c0ce33ee10397eb5ac96a36",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PKCJDC9NWS1C4Y9RE09446",
+      "line": 885,
+      "raw_line_sha256": "1c8fb2e11c5effb7cb4c8632ef7beee1f10e3cb387101312fac2f656b73bc657",
+      "source_id": "agentops-2026-09-29-committed"
+    },
+    {
+      "attributed_repo_id": "vuoro-cloud",
+      "event_id": "ad:01M3PKCPXB99QAK8FD0KBTZ7R6",
+      "line": 886,
+      "raw_line_sha256": "21b087c3646630d80fd6e203c2a14da148f09709c10752692834f315a3419559",
       "source_id": "agentops-2026-09-29-committed"
     },
     {
@@ -9831,5 +10125,5 @@
       "source_id": "agentops-2026-09-30-committed"
     }
   ],
-  "digest": "sha256:b3b3dd756d73f37078af424ca53a443639f4b386be7a280b9df01e1efad11cbc"
+  "digest": "sha256:f522af76febc60e20197f2e1b2b4b7bc596281b1012749c8fa3a306b69c13e03"
 }

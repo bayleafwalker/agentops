@@ -7,22 +7,25 @@ capability, membership, grant or owner authority. Original `resolved_context`,
 payload digest and producer stream/sequence remain unchanged in the event.
 
 Agentops #2592 describes September 28–30, 2026 records using an earlier approximate
-count. The current bounded investigation found 1,399 unique IDs across two event
-types: `workflow.session` and `dispatch.exit`. Historical explicit worktree
-creation commands and paired successful replies resolve 30 aliases, alongside
-two canonical checkouts. No attribution rule guesses from a project-name prefix.
+count. The bounded investigation found 1,441 unique IDs across two event types:
+`workflow.session` and `dispatch.exit`. Historical explicit worktree creation
+commands and paired successful replies resolve 34 aliases, alongside the two
+canonical checkouts and one directory inside the Vuoro checkout. No attribution
+rule guesses from a project-name prefix. The October investigation found 1,399 of
+these; it missed four vuoro-cloud worktrees named `vc-*` (40 records) and the Vuoro
+subdirectory (2 records), all on September 29.
 The private witnesses and full mapping stay on the capture host.
 
-Use `2026-09-28-through-30.complete.json`. It selects all **1,399 records**: 1,082
-attributed to vuoro-cloud and 317 to Vuoro. It contains only event IDs, canonical
+Use `2026-09-28-through-30.complete.json`. It selects **1,441 records**: 1,122
+attributed to vuoro-cloud and 319 to Vuoro. It contains only event IDs, canonical
 repository names, byte fingerprints, line positions and recorded Git/source
 identifiers. It contains no paths, commands, session identifiers or private
 witness payloads. Source commits/blobs name recorded provenance; the query
 verifies supplied bytes, not Git ancestry or signing authority.
 
 `2026-09-28-through-30.committed.json` is the earlier revision, kept because its
-digest was recorded. It covers 1,017 of the records: the other 382 were in a
-September 30 tail that was not yet committed. That tail has since been committed
+digest was recorded. It covers 1,017 of the records: 382 more were in a September
+30 tail that was not yet committed, and 42 are the ones missed in October. That tail has since been committed
 unchanged (`53061cf`), so the complete overlay binds the whole shard.
 
 ## Ordinary consumer command
@@ -67,11 +70,15 @@ The current source snapshots are:
 | Day | Lines | Attributed records |
 | --- | ---: | ---: |
 | September 28 | 925 | 491 |
-| September 29 | 1,357 | 465 |
+| September 29 | 1,357 | 507 |
 | September 30 | 864 | 443 |
 
+The remaining records keep their original source repository. Some come from sessions
+in other repositories (gitops-nixos, appservice, cred-broker and others), which
+#2592 does not cover, and some from temporary directories with no recorded origin.
+
 The exact full sorted, newline-terminated ID-set SHA256 is
-`31140c79e271bef3e5f4fa7653b4bd614c8e621f77c61bbb13cede697255324a`.
+`1975c394fc040ab56329d59ab19d7e7533eb2c7f5264e540ddb4e4d256ddba7b`.
 
 Existing `auditctl list` reads the owner's SQLite index and has no attribution
 join. An ordinary list adapter would be a distinct reviewed owner change; this
