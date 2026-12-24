@@ -9,6 +9,7 @@ description = "operator-projection/v1: a derived, read-only operator front page"
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27,<1",
+    "certifi>=2026.10.18",
     "pyyaml>=6",
     # Pinned exactly as sprintctl/pyproject.toml pins it: the attested GitHub Release wheel,
     # immutable URL plus verified digest. Absent (Python 3.11) means the authority panels render BLIND.
