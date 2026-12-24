@@ -1,4 +1,4 @@
-"""The producer check must discriminate, or it is another declaration with no producer.
+"""The producer catalog must discriminate, or it is another declaration with no producer.
 
 A check that reports every contract "produced" is indistinguishable from one that
 works, and it would be a particularly embarrassing failure here: this check exists
@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import sqlite3
+import stat
+import sys
 from pathlib import Path
 
 try:
@@ -30,11 +33,12 @@ except ImportError as exc:  # pragma: no cover - depends on the host interpreter
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = Path(__file__).resolve().parents[1] / "check_producers.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "producer_catalog.py"
 
-_spec = importlib.util.spec_from_file_location("check_producers", SCRIPT)
+_spec = importlib.util.spec_from_file_location("producer_catalog", SCRIPT)
 producers = importlib.util.module_from_spec(_spec)
 assert _spec.loader is not None
+sys.modules[_spec.name] = producers  # dataclass looks its module up here
 _spec.loader.exec_module(producers)
 
 
@@ -108,8 +112,22 @@ def _store(root: Path, rows) -> Path:
     return path
 
 
+def _catalog(workspace: Path) -> Path:
+    return workspace.parent / "state" / "catalog.sqlite"
+
+
 def _run(workspace: Path, validation: Path):
-    return producers.check(workspace, auditctl_source=validation)
+    """Build a catalog from the workspace, then answer from the catalog."""
+    catalog = _catalog(workspace)
+    producers.build(workspace, catalog, auditctl_source=validation)
+    return producers.query(catalog)
+
+
+def _main(workspace: Path, validation: Path, *query_args: str) -> int:
+    catalog = str(_catalog(workspace))
+    assert producers.main(["build", "--workspace", str(workspace), "--catalog", catalog,
+                           "--auditctl-source", str(validation)]) == 0
+    return producers.main(["query", "--catalog", catalog, *query_args])
 
 
 def _state(result, contract):
@@ -214,7 +232,7 @@ def test_an_undiscriminating_schema_is_cannot_determine(workspace, tmp_path):
 def test_missing_auditctl_source_makes_the_whole_vocabulary_family_undeterminable(workspace):
     _write(workspace / "schemas/ghost.schema.json", _schema(token="ghost/v1"))
 
-    result = producers.check(workspace, auditctl_source=Path("/nonexistent/validation.py"))
+    result = _run(workspace, Path("/nonexistent/validation.py"))
 
     assert any("could not be derived" in e or "cannot read" in e
                for e in result["probe_errors"])
@@ -426,26 +444,20 @@ def test_the_census_counts_producers_that_have_no_declared_type(workspace, tmp_p
 
 def test_it_exits_zero_even_when_nothing_is_produced(workspace, tmp_path, capsys):
     _write(workspace / "schemas/ghost.schema.json", _schema(token="ghost/v1"))
-    validation = _validation_source(tmp_path, EMPTY_VALIDATION)
 
-    code = producers.main([
-        "--workspace", str(workspace), "--auditctl-source", str(validation)
-    ])
+    code = _main(workspace, _validation_source(tmp_path, EMPTY_VALIDATION))
 
     assert code == 0
-    assert "no-instance" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "no-instance" in out
+    assert "catalog built " in out
 
 
 def test_fail_on_turns_it_into_a_gate_for_a_caller_that_names_one(workspace, tmp_path):
     _write(workspace / "schemas/ghost.schema.json", _schema(token="ghost/v1"))
     validation = _validation_source(tmp_path, EMPTY_VALIDATION)
 
-    code = producers.main([
-        "--workspace", str(workspace), "--auditctl-source", str(validation),
-        "--fail-on", "no-instance",
-    ])
-
-    assert code == 1
+    assert _main(workspace, validation, "--fail-on", "no-instance") == 1
 
 
 def test_fail_on_does_not_fire_on_a_state_that_is_absent(workspace, tmp_path):
@@ -454,36 +466,37 @@ def test_fail_on_does_not_fire_on_a_state_that_is_absent(workspace, tmp_path):
            {"schema_version": "note/v1", "alpha": "a", "beta": "b"})
     validation = _validation_source(tmp_path, EMPTY_VALIDATION)
 
+    assert _main(workspace, validation, "--fail-on", "no-instance,examples-only") == 0
+
+
+def test_an_unknown_fail_on_state_is_a_usage_error(tmp_path, capsys):
     code = producers.main([
-        "--workspace", str(workspace), "--auditctl-source", str(validation),
-        "--fail-on", "no-instance,examples-only",
-    ])
-
-    assert code == 0
-
-
-def test_an_unknown_fail_on_state_is_a_usage_error(workspace, tmp_path):
-    code = producers.main([
-        "--workspace", str(workspace), "--fail-on", "probably-fine",
+        "query", "--catalog", str(tmp_path / "c.sqlite"), "--fail-on", "probably-fine",
     ])
 
     assert code == 2
+    assert "unknown state" in capsys.readouterr().err
 
 
-def test_a_missing_workspace_is_a_usage_error():
-    assert producers.main(["--workspace", "/nonexistent/workspace"]) == 2
+def test_a_missing_workspace_is_a_usage_error(tmp_path):
+    catalog = tmp_path / "c.sqlite"
+
+    assert producers.main(["build", "--workspace", "/nonexistent/workspace",
+                           "--catalog", str(catalog)]) == 2
+    assert not catalog.exists()
 
 
 def test_json_output_is_machine_readable(workspace, tmp_path, capsys):
     _write(workspace / "schemas/ghost.schema.json", _schema(token="ghost/v1"))
     validation = _validation_source(tmp_path, EMPTY_VALIDATION)
+    _main(workspace, validation)
+    capsys.readouterr()
 
-    producers.main([
-        "--workspace", str(workspace), "--auditctl-source", str(validation), "--json"
-    ])
+    producers.main(["query", "--catalog", str(_catalog(workspace)), "--json"])
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["summary"]["no-instance"] == 1
+    assert payload["built_at"]
 
 
 # --------------------------------------------------------------------------- #
@@ -513,7 +526,7 @@ LIVE_CAPSULE = LIVE / "session-mechanization" / "session-capsule.schema.json"
 
 
 @pytest.mark.skipif(not LIVE_CAPSULE.is_file(), reason="not running inside agentops")
-def test_on_the_live_workspace_session_capsule_is_not_produced_and_something_is():
+def test_on_the_live_workspace_session_capsule_is_not_produced_and_something_is(tmp_path):
     """The two controls the brief demands, measured against the real tree.
 
     ``session-capsule`` is known unproduced -- ``docs/contracts/session-resolved-context.md``
@@ -521,7 +534,8 @@ def test_on_the_live_workspace_session_capsule_is_not_produced_and_something_is(
     written event type on record. If this check reported both the same way it would
     be worthless, so it is asserted that it does not.
     """
-    result = producers.check(LIVE)
+    producers.build(LIVE, tmp_path / "catalog.sqlite")
+    result = producers.query(tmp_path / "catalog.sqlite")
 
     assert _state(result, "session-capsule") in {"examples-only", "no-instance"}
     assert result["event_types"]["observed"].get("workflow.session", 0) > 100
@@ -534,48 +548,176 @@ def test_on_the_live_workspace_session_capsule_is_not_produced_and_something_is(
 # --------------------------------------------------------------------------- #
 
 
+def _spread(workspace, tmp_path, events):
+    """The spread the query reports for these events, via a real store and catalog."""
+    _write(workspace / "schemas/note.schema.json", _schema(token="note/v1"))
+    shard = workspace / "_artifacts/scope/audit/events.ndjson"
+    shard.parent.mkdir(parents=True)
+    shard.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+    result = _run(workspace, _validation_source(tmp_path, EMPTY_VALIDATION))
+    return result, result["event_types"]["spread"].get("x")
+
+
 def _spread_event(source, ts, subject, event_type="x"):
     return {"type": event_type, "source": source, "actor": source, "ts": ts,
             "metadata": {"task_id": subject}}
 
 
-def test_one_source_one_day_one_subject_is_narrow():
-    """Every `dispatch.*` event in the agentops store is this shape.
+def test_one_source_one_day_one_subject_is_narrow(workspace, tmp_path):
+    """One fixture run and one rehearsal look like this.
 
-    All carry `task_id` `EX-1`, the packet fixture from `test_hybrid_dispatch.py`, on one
-    day from one source. Read as "24 reviewed, 11 preflight-rejected" that is a working
-    dispatch cycle; read with its spread beside it, it is one rehearsal. The check still
-    refuses to *call* it a test -- a young contract and a fixture look identical from
-    here -- so it reports the shape and leaves the verdict with the reader.
+    Read as a bare count it is a working producer; read with its spread it is one run.
+    The check still does not call it a test, so it reports the shape only.
     """
     events = [_spread_event("hybrid-dispatch", f"2026-08-29T10:0{i}:00Z", "EX-1") for i in range(5)]
-    spread = producers.runtime_concentration(events)
+    _, spread = _spread(workspace, tmp_path, events)
     assert spread["narrow"] is True
     assert spread["events"] == 5
     assert spread["subjects"] == ["task_id=EX-1"]
 
 
-def test_many_subjects_over_many_days_is_not_narrow():
+def test_many_subjects_over_many_days_is_not_narrow(workspace, tmp_path):
     events = [_spread_event("claude-hook", f"2026-08-2{i}T10:00:00Z", f"task-{i}") for i in range(5)]
-    spread = producers.runtime_concentration(events)
+    _, spread = _spread(workspace, tmp_path, events)
     assert spread["narrow"] is False
     assert len(spread["days"]) == 5
 
 
-def test_no_events_yields_no_spread():
+def test_no_events_yields_no_spread(workspace, tmp_path):
     """A contract with only committed instances has no runtime shape to report.
 
     A zeroed spread would read as "measured, and narrow" for something never measured at
     all -- the distinction this whole check exists to keep.
     """
-    assert producers.runtime_concentration([]) is None
+    _write(workspace / "schemas/note.example.json",
+           {"schema_version": "note/v1", "alpha": "a", "beta": "b"})
+    result, _ = _spread(workspace, tmp_path, [])
+    finding = next(f for f in result["findings"] if f["contract"] == "note")
+    assert finding["concentration"] is None
 
 
-def test_spread_is_an_instrument_and_does_not_change_the_state():
+def test_spread_is_an_instrument_and_does_not_change_the_state(workspace, tmp_path):
     """Narrow must not silently demote `produced`.
 
     A reader decides what a narrow producer means, exactly as with `cannot-determine`.
     """
-    narrow = [_spread_event("hybrid-dispatch", "2026-08-29T10:00:00Z", "EX-1")]
-    assert producers.runtime_concentration(narrow)["narrow"] is True
-    assert producers.STATES == ("no-instance", "examples-only", "produced", "cannot-determine")
+    event = _spread_event("hybrid-dispatch", "2026-08-29T10:00:00Z", "EX-1")
+    event["payload"] = {"schema_version": "note/v1", "alpha": "a", "beta": "b"}
+    result, spread = _spread(workspace, tmp_path, [event])
+    finding = next(f for f in result["findings"] if f["contract"] == "note")
+    assert spread["narrow"] is True
+    assert finding["concentration"]["narrow"] is True
+    assert finding["state"] == "produced"
+
+
+# --------------------------------------------------------------------------- #
+# The catalog itself
+# --------------------------------------------------------------------------- #
+
+
+def _produced_workspace(workspace, tmp_path):
+    _write(workspace / "schemas/note.schema.json", _schema(token="note/v1"))
+    _write(workspace / "_artifacts/scope/real.json",
+           {"schema_version": "note/v1", "alpha": "a", "beta": "b"})
+    _store(workspace, [{"metadata": {"colour": "red"}}])
+    return _validation_source(tmp_path, VOCAB_SOURCE)
+
+
+def test_query_reads_the_catalog_and_not_the_sources(workspace, tmp_path):
+    before = _run(workspace, _produced_workspace(workspace, tmp_path))
+    assert before["summary"]["produced"] == 2
+
+    shutil.rmtree(workspace)
+    shutil.rmtree(tmp_path / "auditctl")
+
+    assert producers.query(_catalog(workspace)) == before
+
+
+def test_the_catalog_is_private(workspace, tmp_path):
+    _run(workspace, _produced_workspace(workspace, tmp_path))
+
+    assert stat.S_IMODE(_catalog(workspace).stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("where", ["read_shard_events", "replace"])
+def test_an_interrupted_build_keeps_the_good_catalog(workspace, tmp_path, monkeypatch, where):
+    validation = _produced_workspace(workspace, tmp_path)
+    _run(workspace, validation)
+    good = _catalog(workspace).read_bytes()
+    shard = workspace / "_artifacts/scope/audit/events.ndjson"
+    shard.parent.mkdir(parents=True)
+    shard.write_text("{}\n", encoding="utf-8")
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(producers.os if where == "replace" else producers, where, interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        producers.build(workspace, _catalog(workspace), auditctl_source=validation)
+
+    assert _catalog(workspace).read_bytes() == good
+    assert list(_catalog(workspace).parent.iterdir()) == [_catalog(workspace)]
+
+
+def _other_version(path):
+    conn = sqlite3.connect(path)
+    conn.execute(f"PRAGMA user_version = {producers.FORMAT_VERSION + 1}")
+    conn.close()
+
+
+def _truncated(path):
+    path.write_bytes(path.read_bytes()[:100])
+
+
+def _no_meta(path):
+    conn = sqlite3.connect(path)
+    conn.execute("DELETE FROM meta")
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("damage,message", [
+    (Path.unlink, "no catalog"),
+    (_other_version, "format version"),
+    (lambda path: path.write_bytes(b""), "format version 0"),
+    (lambda path: path.write_bytes(b"not a database" * 100), "not a catalog"),
+    (_truncated, "not a catalog"),
+    (_no_meta, "incomplete"),
+])
+def test_an_unusable_catalog_is_exit_2_not_an_answer(
+        workspace, tmp_path, capsys, damage, message):
+    _run(workspace, _produced_workspace(workspace, tmp_path))
+    damage(_catalog(workspace))
+
+    code = producers.main(["query", "--catalog", str(_catalog(workspace))])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert message in captured.err
+    assert captured.out == ""
+
+
+def test_an_unreadable_store_is_a_probe_error(workspace, tmp_path):
+    store = workspace / ".auditctl" / "auditctl.db"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"not a database" * 100)
+
+    result = _run(workspace, _validation_source(tmp_path, EMPTY_VALIDATION))
+
+    assert any(str(store) in error for error in result["probe_errors"])
+    assert result["corpus"]["audit_stores"] == [str(store)]
+
+
+def test_more_than_five_loci_are_condensed(workspace, tmp_path):
+    _write(workspace / "schemas/note.schema.json", _schema(token="note/v1"))
+    for index in range(7):
+        _write(workspace / f"_artifacts/scope/{index}.json",
+               {"schema_version": "note/v1", "alpha": "a", "beta": "b"})
+
+    result = _run(workspace, _validation_source(tmp_path, EMPTY_VALIDATION))
+
+    finding = next(f for f in result["findings"] if f["contract"] == "note")
+    assert finding["tiers"] == {"artifact": 7}
+    assert len(finding["instances"]) == 6
+    assert finding["instances"][-1]["locus"] == "... and 2 more loci"

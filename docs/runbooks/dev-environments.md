@@ -153,12 +153,14 @@ Rationale for the durability table in the workspace `AGENTS.md`:
 `docs/plans/agentops/operative-position-durability-2026-08-29.md`. The shard append-only
 check was retired with `templates/dispatch` on 2026-09-17 (S2 item 6) and restored
 under TS-6 at `scripts/check_append_only_shards.py`, run by
-`.github/workflows/protected-paths.yml` and `append-only-shards-push.yml`. The producer inventory instrument
-(`check_producers.py`) is restored at `scripts/check_producers.py` per TS-12 of
-`docs/plans/2026-09-17-target-state.md`: it now scans the top-level contract
-directories (`schemas/`, `model/`, `session-mechanization/`, `environment-record/`,
-and any other top-level directory holding a `*.schema.json` file) and stays until
-the S5 catalog query replaces it.
+`.github/workflows/protected-paths.yml` and `append-only-shards-push.yml`. The producer inventory instrument is a
+catalog query (TS-12 of `docs/plans/2026-09-17-target-state.md`):
+`agentops producer-catalog build` reads the contract schemas, auditctl vocabularies,
+audit stores, shards and JSON files once, from the repository root; `agentops
+producer-catalog query` (`--json`, `--fail-on STATES`) answers from that catalog alone
+and says when it was built, so rebuild before relying on it. The catalog holds private
+paths: it defaults to `$XDG_STATE_HOME/agentops/producer-catalog.sqlite`
+(`~/.local/state`), mode 0600, and is never committed.
 
 ## Audit shards
 

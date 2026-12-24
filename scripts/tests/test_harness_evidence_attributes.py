@@ -17,7 +17,7 @@ This file has two jobs:
 
 1. Audit the schema itself against the repository's shared hand-rolled
    checker (`scripts/schema_check.py`) -- the same
-   checker `check_producers.py` uses to decide whether a schema is
+   checker `producer_catalog.py` uses to decide whether a schema is
    "discriminating". A schema that uses a keyword the checker cannot enforce
    would certify instances it never actually checked.
 2. Validate one positive fixture (accepted) and four negative fixtures
