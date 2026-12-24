@@ -30,7 +30,7 @@ for hook in log-session-cost.sh subagent-exit.sh; do
   out="$(TASK_EXIT=17 PATH="$task_tmp/path:$PATH" AGENTOPS_COST_LOG="$task_tmp/cost" \
     AGENTOPS_GATE_LOG_DIR="$task_tmp" "$task_tmp/repo/hooks/$hook" < "$task_tmp/stop")"
   [[ -z "$out" ]]
-  # subagent-exit.sh starts the scan detached.
+  # Both hooks start the scan detached.
   for ((i = 0; i < 100; i++)); do cmp -s "$task_tmp/stop" "$TASK_EVENT" && break; sleep 0.1; done
   cmp "$task_tmp/expected-scan" "$TASK_ARGS"
   cmp "$task_tmp/stop" "$TASK_EVENT"
@@ -39,7 +39,7 @@ for hook in log-session-cost.sh subagent-exit.sh; do
     AGENTOPS_COST_LOG="$task_tmp/cost" "$task_tmp/repo/hooks/$hook"
   [[ ! -e "$TASK_ARGS" ]]
 done
-# A slow scan does not hold up the subagent's report.
+# A slow scan holds up neither the turn, its cost record nor the subagent's report.
 cat > "$task_tmp/repo/hooks/session-skill.sh.slow" <<'SLOW'
 #!/usr/bin/env bash
 sleep 20
@@ -49,6 +49,15 @@ mv "$task_tmp/repo/hooks/session-skill.sh" "$task_tmp/real-skill-hook"
 mv "$task_tmp/repo/hooks/session-skill.sh.slow" "$task_tmp/repo/hooks/session-skill.sh"
 out="$(PATH="$task_tmp/path:$PATH" timeout 10 "$task_tmp/repo/hooks/subagent-exit.sh" < "$task_tmp/stop")"
 [[ -z "$out" ]]
+printf '{"type":"assistant","message":{"id":"m","model":"claude-opus-4-8","usage":{"input_tokens":1,"output_tokens":1}}}\n' > "$task_tmp/s.jsonl"
+for transcript in s none; do
+  rm -f "$task_tmp/cost"
+  out="$(printf '{"session_id":"s","transcript_path":"%s/%s.jsonl"}' "$task_tmp" "$transcript" |
+    PATH="$task_tmp/path:$PATH" AGENTOPS_COST_LOG="$task_tmp/cost" AGENTOPS_GATE_LOG_DIR="$task_tmp" \
+      timeout 10 "$task_tmp/repo/hooks/log-session-cost.sh")"
+  [[ -z "$out" ]]
+  [[ "$(wc -l < "$task_tmp/cost")" -eq 1 ]]
+done
 mv "$task_tmp/real-skill-hook" "$task_tmp/repo/hooks/session-skill.sh"
 # A failed recorder remains observational.
 TASK_EXIT=17 PATH="$task_tmp/path:$PATH" "$task_tmp/repo/hooks/session-skill.sh" < "$task_tmp/input"

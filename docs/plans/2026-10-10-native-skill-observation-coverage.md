@@ -378,21 +378,43 @@ leaves the path `unknown`.
 
 ### 7.1 Differences from the contract above
 
-Measured on 517 local Claude Code main-session transcripts, counts and structure only.
+Measured on 520 local Claude Code main-session transcripts, counts and structure only. They
+hold 11 slash-path loads in 11 sessions; the scan finds all 11.
 
 - **The expansion must be the command record's child** (`parentUuid`), not only the next
   user record. Commands that load nothing, such as `/clear`, were followed by an unrelated
-  `isMeta` record 5 times, which §4.3's record test alone cannot tell from a load. All 4 real
-  slash expansions had the link.
-- **An expansion the scan cannot attribute leaves it incomplete**, so `unknown`: one with no
-  command, one of a harness-local command, or a transcript named for another session.
+  `isMeta` record 5 times, which §4.3's record test alone cannot tell from a load. All 11
+  expansions had the link.
+- **The command record may itself be `isMeta`, with no slash in its name.** The harness writes
+  that form when it invokes a skill for the user: 7 of the 11 loads. §2.3 describes only the
+  other 4, and the first version of this scan missed the 7 while calling itself complete.
+- **When in doubt the scan is incomplete**, so `unknown`: an expansion with no command, a second
+  one for the same command, one of a harness-local command, a command outside the harness-local
+  list that shows no expansion (a refused name, or a skill run in a fork), an unfamiliar
+  command record, or a transcript named for another session. Plain loads around the doubtful
+  record are still recorded. 4 of the 520 transcripts read `unknown` for this reason.
+- **A Skill call is checked against the recorded list.** The PostToolUse recorder can fail like
+  any hook, so `--read-skills` compares the names of the Skill calls in the transcript, and in
+  its subagents' transcripts, with the recorded entries. A missing name makes `skill-tool`
+  `unknown`. A call whose result is an error loaded nothing. Names are compared, not counts: a
+  second load of an already recorded skill that the hook missed is not noticed.
+- **`loaded_sha256` covers the whole expansion, arguments included**, because the harness
+  substitutes them into the body and nothing marks where they are. It is therefore not an
+  identity for the skill: the same skill with other arguments has another digest, and `sha256`
+  names the file. No text can be read back from it, but someone who has the binding and the
+  skill body could confirm a guess at a short argument. Bindings are local state, are not
+  published with skill entries, and sit beside transcripts that hold the text itself.
 - **`skill-tool` is `observed` only when a declared settings layer registers the hook**, and
   `preloaded` carries its guard only when the lint passed at SessionStart. Plugin-supplied and
   `--agents` definitions are outside the lint's directories.
 - **The scan runs from the hook scripts already registered** for Stop (`log-session-cost.sh`)
-  and SubagentStop (`subagent-exit.sh`). No registration changes. The SubagentStop scan is
-  detached, so it cannot delay or fail the agent's report; a scan of a 208 MB transcript took
-  0.8 s.
+  and SubagentStop (`subagent-exit.sh`). No registration changes. Both start it
+  detached, the Stop hook after its cost record, so it can delay neither that record, the turn
+  nor an agent's report. It waits at most 10 s for the binding lock and then gives up, which
+  reads as `unknown`. The slowest scan took 3.1 s.
+- **The harness appends records after the Stop hook**, so the live end of a transcript is
+  usually past the marker. Rescan before asking about a finished session, or pass the marker's
+  offset as `--boundary`.
 - A slash command file and an MCP prompt produce the same record pair as a skill and are
   recorded the same way, `unresolved` when no `SKILL.md` matches.
 

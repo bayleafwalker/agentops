@@ -107,11 +107,13 @@ if printf '%s' "$EVENT" | jq -e 'has("turn_id")' >/dev/null 2>&1; then
   exit 0
 fi
 
-# Slash-loaded skills emit no Skill tool event, so read them from the transcript. This runs
-# before any early exit below; without the sibling script coverage simply stays unknown.
-if [[ -x "${_hook_src%/*}/session-skill.sh" ]]; then
-  printf '%s' "$EVENT" | "${_hook_src%/*}/session-skill.sh" --scan-skills >/dev/null 2>&1 || true
-fi
+# Slash-loaded skills emit no Skill tool event, so read them from the transcript. Called
+# after the cost record is written, and detached: neither that record nor the turn may wait
+# for the scan. A scan that is lost, or has no sibling script to run, leaves coverage unknown.
+scan_skills() {
+  [[ -x "${_hook_src%/*}/session-skill.sh" ]] || return 0
+  (printf '%s' "$EVENT" | "${_hook_src%/*}/session-skill.sh" --scan-skills) </dev/null >/dev/null 2>&1 &
+}
 
 TRANSCRIPT="$(echo "$EVENT" | jq -r '.transcript_path // ""')"
 # Optional passthrough for the harness_evidence rate-limit gauges (agentops#2445, WP7b):
@@ -459,6 +461,7 @@ if [[ -z "$TRANSCRIPT" || ! -f "$TRANSCRIPT" ]]; then
     --arg host "$HOST" \
     '{ts:$ts, project:$proj, session:$session, runtime_session_id:($runtime_session // ""), host:$host, model:"unknown", in:0, cache_write:0, cache_read:0, out:0, cost_usd:0, turns:0, assistant_msgs:0, tool_calls:0, duration_s:0}')"
   emit_record "$RECORD"
+  scan_skills
   exit 0
 fi
 
@@ -522,6 +525,7 @@ RECORD="$(jq -rcs \
   ' "$TRANSCRIPT")"
 
 emit_record "$RECORD"
+scan_skills
 
 # Gate logs belong to their session for its whole life, so they are swept by age rather than
 # consumed. Seven days is longer than any session and short enough to stay tidy.

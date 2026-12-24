@@ -463,8 +463,9 @@ paths are observed. Slash loads emit no Skill tool event, so the Stop and
 SubagentStop hooks read them from the transcript (`--scan-skills`), storing a
 name, digests and a line pointer, never text. A scan proves only the transcript
 prefix its `skill_scan` marker names. A late, missed or failed scan, a load path
-with neither an observation nor a guard, and a binding without coverage all read
-as `unknown`, never as "no skills". Read the list through
+with neither an observation nor a guard, a Skill call missing from the recorded
+list, and a binding without coverage all read as `unknown`, never as "no
+skills". `loaded_sha256` covers the expansion with its arguments. Read the list through
 `agentops session-binding --read-skills <session-id> --transcript <path>`, which
 applies that rule; `--boundary <bytes>` asks about an earlier point.
 
