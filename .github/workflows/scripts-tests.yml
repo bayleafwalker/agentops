@@ -154,7 +154,8 @@ jobs:
         run: >-
           python -m pytest -q scripts/qualification/repository_delivery_owners.py
           scripts/qualification/repository_currentness_owners.py
-          scripts/qualification/repository_recovery_owners.py --maxfail=1
+          scripts/qualification/repository_recovery_owners.py
+          scripts/qualification/managed_workflow_owners.py --maxfail=1
 
   repository-delivery-end-to-end:
     # Disposable qualification with a scripted worker; not production acceptance.
