@@ -242,10 +242,9 @@ Measured on the host, not read off the config:
 - The egress allowlist is the decisive part.
   `modules/system/agent-egress.nix` drops everything in private space that is
   not in `allowedLanHosts`, and `hosts/devbox/default.nix` lists exactly three:
-  Forgejo `192.168.20.219`, `sprintctl-pg` `192.168.20.220`, `actionq-pg`
-  `192.168.20.215`. The Kubernetes API is not among them. Probed from devbox
-  with a positive control alongside: `192.168.20.10:6443` **blocked**,
-  `192.168.20.219:443` **reachable**.
+  Forgejo, `sprintctl-pg`, `actionq-pg`. The Kubernetes API is not among them. Probed from devbox
+  with a positive control alongside: the Kubernetes API **blocked**,
+  Forgejo **reachable**.
 
 So the workstation ceremony is not portable to devbox by any amount of copying,
 and the choice framed above — enroll it, or breach the boundary — was a false
@@ -348,10 +347,7 @@ vault.
 each asserting a rule *fires* on an injected fault. Verified by mutation:
 collapsing 403 into 404 fails 3 shell cases; treating denied as absent fails 4
 Python cases. The shell suite drives the in-pod script against a stub `bao`
-rather than the real vault, deliberately — `userpass bayleaf` is the only
-operator identity, OpenBao's default lockout trips after a few bad attempts,
-and there is no second operator to unlock it, so testing the login-failure path
-for real could cause the outage it exists to detect.
+rather than the real vault, deliberately.
 
 All offline halves run as `mise run cred-broker-checks`, now a dependency of
 `validate`. Confirmed on the CI runner, not just locally (run `33272111942`,
@@ -392,8 +388,7 @@ readable by *listing* (`operator-admin` holds `sys/policies/acl` list) while
 operator cannot read its own authority) and the specific object named was
 wrong.
 
-**Still outstanding: a clean re-run.** It needs the operator password from a terminal, so no agent and no schedule can
-run it:
+**Still outstanding: a clean re-run.** It is run by the operator from a terminal:
 
 ```sh
 export KUBECONFIG=/projects/dev/appservice/clusters/.kube/config
@@ -401,9 +396,8 @@ python3 docs/scripts/openbao-check-declared-objects.py
 ```
 
 Expected now: `result=pass`, three `absent, as declared` notes (both External
-Secrets objects and the devbox PKI role), and `could_not_check=2` --
-`userpass-bayleaf` and `role-openbao-snapshot`, both outside `operator-admin`'s
-globs and both correctly reported as unknown rather than missing.
+Secrets objects and the devbox PKI role), and `could_not_check=2`,
+both outside the operator's read access and both correctly reported as unknown rather than missing.
 
 ### Goal D — a host should not need `kubectl exec` into the vault — DESIGNED, STEPS 1-2 BUILT
 

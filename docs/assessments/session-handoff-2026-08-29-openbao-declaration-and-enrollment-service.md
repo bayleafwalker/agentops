@@ -64,10 +64,9 @@ Measured on the host, not read off config:
 - `~/.kube` absent, `KUBECONFIG` unset, `kubectl` present with nothing to point
   it at, `sudo` needs a password the `agent` user does not have.
 - `modules/system/agent-egress.nix` drops private-space traffic outside
-  `allowedLanHosts`, and `hosts/devbox/default.nix` lists exactly three: Forgejo
-  `192.168.20.219`, `sprintctl-pg` `192.168.20.220`, `actionq-pg`
-  `192.168.20.215`. Probed from devbox **with a positive control alongside**:
-  `192.168.20.10:6443` blocked, `192.168.20.219:443` reachable.
+  `allowedLanHosts`, and `hosts/devbox/default.nix` lists exactly three: Forgejo,
+  `sprintctl-pg`, `actionq-pg`. Probed from devbox **with a positive control alongside**:
+  the Kubernetes API blocked, Forgejo reachable.
 
 So the framing was a false choice. The workstation ceremony cannot be copied
 there at all, and Goal D stops being an eventual shape and becomes the only
@@ -103,10 +102,7 @@ badge cannot be read as a green vault.
 asserting a rule *fires* on an injected fault. Verified by mutation: collapsing
 403 into 404 fails 3 shell cases; treating denied as absent fails 4 Python
 cases. The shell suite drives the in-pod script against a stub `bao`
-deliberately — `userpass bayleaf` is the only operator identity, OpenBao's
-default lockout trips after a few bad attempts, and there is no second operator
-to unlock it, so testing the login-failure path for real could cause the outage
-it exists to detect.
+deliberately.
 
 All offline halves run as `mise run cred-broker-checks`, a dependency of
 `validate`. That also gave `cred-broker-check-audiences.py` its first caller: it
@@ -139,8 +135,8 @@ part of the design to skip. Comparing intent to live state corrected the
 declaration, not the vault.
 
 **Current live state:** `result=pass`, `resolved=17`, `could_not_check=2`
-(`userpass-bayleaf` and `role-openbao-snapshot`, both outside `operator-admin`'s
-globs and both correctly unknown rather than missing), three declared-absent
+(both outside the operator's
+read access and both correctly unknown rather than missing), three declared-absent
 notes.
 
 ---
