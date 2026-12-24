@@ -15,6 +15,7 @@ agentops workbench new                  # pick a folder, then a tool
 agentops workbench wrap                 # close the agent windows that are done
 agentops workbench list                 # last 7 days, newest first
 agentops workbench list --days 30 --json
+agentops workbench fleet --host devbox --json
 agentops workbench open codex:<id>      # focus its window, or kitty ... codex resume <id>
 agentops workbench pick                 # rofi menu of the list, opens the choice
 ```
@@ -112,3 +113,33 @@ They are bound in `modules/home/bayleaf/config/hypr/workstation/hyprland.lua`.
 Hyprland's PATH includes `~/.local/bin`, where `agentops` and `claude` live.
 `--menu "<command>"` swaps rofi for any menu that reads lines on stdin and prints
 the chosen one.
+
+## Cross-host presence
+
+`agentops workbench presence` emits the versioned `agentops-workbench-presence/v1`
+observation for this host. It contains native tool/session keys, coarse state,
+last activity, optional window visibility, CI wait status, store coverage and
+the query window/cap. It omits title, folder, branch, free-text reason, prompt,
+transcript, credentials and resume commands. Existing `list --json` is the
+richer local command. A missing configured store, unreadable store, partial
+store read and truncation remain visible. If window visibility cannot be
+established, it is null.
+
+`agentops workbench fleet --host <ssh-alias>` queries this host plus an explicit
+set of existing trusted SSH aliases. Install the same AgentOps version on
+those hosts and make `agentops` available to a non-interactive SSH command.
+SSH uses existing identity and host-key verification, non-interactive mode and
+bounded connection/response time; it does not enroll, infer or change a host
+configuration. Only the fixed presence command is invoked. Use `--host` once
+per host (up to 16) and `--json` for `agentops-workbench-fleet/v1`. The per-host
+observed and received times are independent; clock skew, stale snapshots,
+partial coverage and unavailable hosts are shown explicitly. A mixed result
+is still returned with exit 1 if a host's observation is stale, partial or
+unavailable. The local `presence` command exits 0 for a valid observation,
+including partial coverage, so peers can classify it accurately.
+
+The host alias plus the native thread key identifies an observation within this
+operator SSH scope. Activity and presence are coarse observations and do not
+grant access or prove a process has stopped. Continue using the native workbench
+on the host holding the session. Managed browser attach and protected context
+continuation have distinct runtime/authority contracts.
