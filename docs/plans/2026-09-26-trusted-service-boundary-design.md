@@ -109,7 +109,6 @@ Record this as a decision-log entry in `/projects/dev/vuoro-cloud/17-DECISION-LO
   - This must be closed before any Talos cutover. The options are Cilium, which also offers `toFQDNs`, or a kube-router policy controller. Verify first with a deny test, as `08-K3S-POC-DEPLOYMENT.md:58` already requires.
 - **Node firewall.** The Hetzner firewall allows outbound TCP 443/587, UDP/TCP 53, UDP 123 and UDP 7844 to `0.0.0.0/0` (`terraform/modules/hetzner-k3s-node/main.tf:29-60`). It gives no per-pod narrowing.
 - **Tunnel.** cloudflared is an outbound-initiated connector for **inbound** traffic (`platform/cloudflared/deployment.yaml:33-37`). Its own pod may reach anything on 443/7844 (`network-policies.yaml:57-63`). It does not constrain other pods' egress.
-- **Existing gap (not caused by this design).** Control may reach any host on 443 (`network-policies.yaml:66-72`) for GitHub OAuth. It is noted here because it is the same kind of problem.
 
 ### Options
 

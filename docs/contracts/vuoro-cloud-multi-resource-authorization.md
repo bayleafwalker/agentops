@@ -10,7 +10,7 @@ Code facts are cited at vuoro-cloud Forgejo `main` `2c58ce9` (v0.1.0-poc.50), wh
 |---|---|---|---|---|
 | **R-mcp** | `https://api.vuoro.cloud/mcp` (`cfg.resolved_mcp_resource`) | gateway `/mcp` → tenant runtime, through the public edge | authorization code + PKCE; grant bound to **one** workspace (`oauth_grants.workspace_id NOT NULL`, `migrations/012_oauth_authorization_server.sql:53`) | live |
 | **R-control** | `https://api.vuoro.cloud/control` | control public listener (`:8080`) under `/api/control/v1/cli/*`, through the public edge | authorization code + PKCE, loopback redirect (RFC 8252); grant spans the principal's memberships (workspace chosen per request, membership checked per request) | unit 3.1 |
-| **R-admin** | `https://api.vuoro.cloud/control/admin` | control **admin listener** (`:8443`) under `/api/control/v1/admin/*`, WireGuard tunnel only; the gateway refuses the prefix | WebAuthn challenge grant (no authorize redirect); refresh token rotating, 1 h absolute | unit 1.3 |
+| **R-admin** | `https://api.vuoro.cloud/control/admin` | control **admin listener** under `/api/control/v1/admin/*`, WireGuard tunnel only; the gateway refuses the prefix | WebAuthn challenge grant (no authorize redirect); refresh token rotating, 1 h absolute | unit 1.3 |
 | **R-operator** | `https://api.vuoro.cloud/control/operator` | control public listener under `/api/control/v1/ops/*`, through the public edge | Authentik OIDC, authorization code + PKCE; step-up for freeze/unfreeze (§8) | O.1-O.2 |
 
 A token is valid at exactly one resource: its `aud` is the resource indicator, and every resource server verifies `aud` equality. No token, cookie or gateway assertion minted for one resource is accepted by another.

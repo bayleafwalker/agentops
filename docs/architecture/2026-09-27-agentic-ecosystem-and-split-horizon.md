@@ -640,19 +640,19 @@ protected horizon" instead of relying on the absence of a listening workload.
 *Corrected 2026-09-29 (F-3):* "the operator's tunnel address" above is
 imprecise and is superseded by this paragraph. The entry narrowed is each
 protected peer's entry for the VPS, and its AllowedIPs become the VPS node's
-tunnel address `10.44.0.1/32` (today `10.44.0.0/24`). An AllowedIPs list names
+tunnel `/32`. An AllowedIPs list names
 the addresses a host accepts from, and routes to, that peer, so it must name
-the VPS's address; setting it to the operator's own address `10.44.0.2` would
-drop every packet from `10.44.0.1` and break the tunnel. The operator's tunnel
-address `10.44.0.2/32` is the VPS side's AllowedIPs entry for the operator
+the VPS's address; setting it to the operator's own address would
+drop every packet from the VPS and break the tunnel. The operator's tunnel
+`/32` is the VPS side's AllowedIPs entry for the operator
 peer, and it is also the operator's entry in the admin NetworkPolicy and
 `VUORO_CLOUD_ADMIN_SOURCE_CIDRS`. The decision (packet-level closure with the
 nft drop) is unchanged.
 
 *Amended 2026-09-29 (F-3; design memo §8.5 C9).* Both rules apply per
 protected peer: the operator's workstation and the appservice cluster. On
-each protected peer, the VPS peer's AllowedIPs are `10.44.0.1/32` (the VPS
-node's tunnel address), and an nft rule drops connections initiated from the
+each protected peer, the VPS peer's AllowedIPs are the VPS
+node's tunnel `/32`, and an nft rule drops connections initiated from the
 VPS side. On the VPS side, each protected peer has its own `/32`, which is
 that peer's AllowedIPs in the VPS's `wg0` config and its entry in the admin
 NetworkPolicy and in `VUORO_CLOUD_ADMIN_SOURCE_CIDRS`; each `/32` is bound
