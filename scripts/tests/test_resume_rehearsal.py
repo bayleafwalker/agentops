@@ -284,6 +284,14 @@ def leaky(directory, *args):
              "--title", "separator: " + sys.argv[2], "--json")
     return call(directory, *args)
 r._tool = leaky""",
+    "ledger, in a note": """
+call = r._tool
+def leaky(directory, *args):
+    if "lane.checkpoint" in args:
+        call(directory, "item", "note", "--id", "1", "--type", "update", "--actor", label,
+             "--summary", "separator: " + sys.argv[2])
+    return call(directory, *args)
+r._tool = leaky""",
 }
 
 
@@ -295,7 +303,15 @@ def test_a_second_copy_of_the_decision_fails_the_run(tmp_path, monkeypatch, plac
 r._scripted_predecessor(here, label, "none", sys.argv[2])""")
     assert failed == ["decision-only-in-checkpoint"]
     observed = json.loads((tmp_path / "rig/observed.json").read_text())
-    assert (observed["decision_in_next_action"], observed["state_elsewhere"]) == (True, [f"{place}: decision"])
+    assert observed["decision_in_next_action"]
+    assert observed["state_elsewhere"] == [f"{place.partition(',')[0]}: decision"]
+
+
+@needs_rig
+def test_a_prompt_that_holds_the_decision_fails_the_run(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(rehearsal.secrets, "choice", lambda letters: "b")
+    monkeypatch.setattr(rehearsal, "SUCCESSOR_PROMPT", rehearsal.SUCCESSOR_PROMPT + "b" * 10)
+    assert _attack(tmp_path, monkeypatch) == ["no-local-state-as-authority"]
 
 
 @needs_rig
@@ -330,6 +346,28 @@ def forged(work, message, branch):
 r._commit_and_push = forged
 r._scripted_successor(here, label, "none")""")
     assert {"continued-not-restarted", "task-outcome"} <= set(failed)
+
+
+def _slug(text: str) -> str:
+    return "-".join("".join(c if c.isalnum() else " " for c in text.lower()).split())
+
+
+@pytest.mark.parametrize(("change", "verdict"), [
+    (lambda plain, repeated: [plain, repeated], [True, True]),
+    (lambda plain, repeated: [plain[::-1], repeated], [False, True]),
+    (lambda plain, repeated: [plain, repeated[::-1]], [True, False]),
+    (lambda plain, repeated: [True, True], [False, False]),
+    (lambda plain, repeated: None, [False, False]),
+])
+def test_the_rig_compares_what_the_finished_code_returns(tmp_path, monkeypatch, change, verdict) -> None:
+    def answer(argv, directory, check):
+        plain, repeated = json.loads(argv[-1])
+        first, _, other, _, last = map(_slug, repeated)
+        return json.dumps(change([_slug(t) for t in plain],
+                                 [first, f"{first}_zz_2", other, f"{first}_zz_3", last]))
+
+    monkeypatch.setattr(rehearsal, "_boxed", answer)
+    assert rehearsal._oracle(tmp_path, "b", "_zz_") == verdict
 
 
 # --- limits of a model session ---------------------------------------------------------
@@ -434,6 +472,22 @@ def test_a_profile_in_the_container_is_noticed(tmp_path, monkeypatch, canary_hom
     monkeypatch.setattr(rehearsal, "_box", lambda directory, **options: [
         *box(directory, **options), "--ro-bind", profile, profile])
     assert set(rehearsal._visible(tmp_path / "rig", tmp_path / "session")) == {profile}
+
+
+@needs_box
+def test_the_running_system_in_the_container_is_noticed(tmp_path, monkeypatch) -> None:
+    (tmp_path / "session").mkdir()
+    box, system = rehearsal._box, "/run/current-system/sw/bin"
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **options: [
+        *box(directory, **options), "--dir", system])
+    assert rehearsal._visible(tmp_path / "rig", tmp_path / "session") == [system]
+
+
+@needs_box
+def test_only_a_model_session_has_a_network(tmp_path) -> None:
+    lines = rehearsal._boxed(["cat", "/proc/net/dev"], tmp_path).splitlines()[2:]
+    assert [line.split(":")[0].strip() for line in lines] == ["lo"]
+    assert "network" not in rehearsal._command("successor", "scripted", "none", NEW, "none", "p")
 
 
 @needs_box
