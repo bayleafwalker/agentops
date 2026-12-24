@@ -12,7 +12,7 @@ import workbench_presence as presence
 
 NOW = 1_800_000_000.0
 QUERY = {'days': 7, 'limit': 2, 'hidden': False, 'archived': False}
-COVERAGE = {'codex': 'observed', 'claude': 'not-found', 'opencode': 'partial'}
+COVERAGE = {'codex': 'observed', 'claude': 'not-found', 'opencode': 'partial', 'ci-wake': 'observed'}
 
 
 def observed(query=QUERY, now=NOW):
@@ -57,7 +57,7 @@ def test_store_coverage_distinguishes_missing_unreadable_and_partial(monkeypatch
     coverage, warnings = {}, []
     stores = wb.Stores(*(tmp_path for _ in range(4)))
     assert wb.collect(stores, now=NOW, coverage=coverage, warn=warnings.append) == []
-    assert coverage == {'codex': 'not-found', 'claude': 'unavailable', 'opencode': 'partial'}
+    assert coverage == {'codex': 'not-found', 'claude': 'unavailable', 'opencode': 'partial', 'ci-wake': 'observed'}
     assert len(warnings) == 2
 
 
@@ -69,15 +69,17 @@ def test_remote_scope_is_fixed_and_failure_has_no_raw_output():
         assert timeout == 15
         return subprocess.CompletedProcess(command, 0, json.dumps(observed()).encode())
 
-    out = presence.remote('worker-a', QUERY, run=run, clock=lambda: NOW)
+    out = presence.remote('worker-a', QUERY, allowed_hosts={'worker-a'}, run=run, clock=lambda: NOW)
     assert out['status'] == 'partial' and commands[0][-9:] == [
         '--', 'worker-a', 'agentops', 'workbench', 'presence', '--days', '7', '--limit', '2']
     assert 'StrictHostKeyChecking=yes' in commands[0]
     with pytest.raises(ValueError):
-        presence.remote('-oProxyCommand=bad', QUERY, run=run)
+        presence.remote('-oProxyCommand=bad', QUERY, allowed_hosts={'worker-a'}, run=run)
     with pytest.raises(ValueError):
-        presence.remote('worker-a', {**QUERY, 'days': '1; bad'}, run=run)
-    failed = presence.remote('worker-a', QUERY, run=lambda *a, **k: subprocess.CompletedProcess([], 1, b'private'), clock=lambda: NOW)
+        presence.remote('worker-a', {**QUERY, 'days': '1; bad'}, allowed_hosts={'worker-a'}, run=run)
+    with pytest.raises(ValueError):
+        presence.remote('not-configured.example', QUERY, allowed_hosts={'worker-a'}, run=run)
+    failed = presence.remote('worker-a', QUERY, allowed_hosts={'worker-a'}, run=lambda *a, **k: subprocess.CompletedProcess([], 1, b'private'), clock=lambda: NOW)
     assert failed['status'] == 'unavailable' and 'private' not in json.dumps(failed)
 
 
@@ -101,14 +103,14 @@ def test_remote_snapshot_has_explicit_stale_and_invalid_outcomes():
 def test_fleet_keeps_host_identity_and_missing_peers():
     local = observed()
     any_missing = presence.unavailable('b', NOW, 'timeout')
-    result = presence.fleet(local, ['a', 'b'], QUERY, NOW,
-                            fetch=lambda host, request: presence.observe(host, observed(), request, NOW) if host == 'a' else any_missing)
+    result = presence.fleet(local, ['a', 'b'], QUERY, NOW, allowed_hosts={'a', 'b'},
+                            fetch=lambda host, request, **kw: presence.observe(host, observed(), request, NOW) if host == 'a' else any_missing)
     assert result['schema'] == presence.FLEET_SCHEMA
     assert [(r['host'], r['status']) for r in result['hosts']] == [('local', 'partial'), ('a', 'partial'), ('b', 'unavailable')]
     table = presence.table(result, NOW, wb.age)
     assert table.count('codex:native-id') == 2 and 'b  unavailable  ?  timeout' in table
     with pytest.raises(ValueError):
-        presence.fleet(local, ['a', 'A'], QUERY, NOW)
+        presence.fleet(local, ['a', 'A'], QUERY, NOW, allowed_hosts={'a'})
 
 
 def test_bounded_ssh_limits_output_and_time(monkeypatch):
@@ -134,3 +136,25 @@ def test_presence_cli_uses_metadata_only(monkeypatch, capsys, tmp_path):
     assert 'private' not in output
     assert json.loads(output)['sessions'][0]['key'] == 'codex:thread'
     assert wb.main(['presence', '--limit', '0'], env={'HOME': str(tmp_path)}) == 2
+
+
+def test_literal_ssh_aliases_read_included_config_only(tmp_path):
+    ssh = tmp_path / '.ssh'
+    (ssh / 'conf.d').mkdir(parents=True)
+    (ssh / 'config').write_text('Host worker-a worker-b *.example !bad\nInclude conf.d/*.conf\n')
+    (ssh / 'conf.d' / 'lab.conf').write_text('Host=worker-c\n    HostName example.test\n')
+    assert presence.configured_aliases(tmp_path) == {'worker-a', 'worker-b', 'worker-c'}
+
+
+def test_malformed_ci_wait_makes_negative_wait_status_unknown(tmp_path):
+    stores = wb.Stores(*(tmp_path for _ in range(4)))
+    (tmp_path / 'wait.json').write_text('{malformed')
+    coverage = dict(COVERAGE)
+    assert wb.pending_ci(stores, NOW, coverage) == {}
+    assert coverage['ci-wake'] == 'partial'
+    row = wb.Thread('codex', 'session', None, '', NOW)
+    data = presence.snapshot([row], coverage, QUERY, NOW, windows_observed=False)
+    assert data['sessions'][0]['waiting_for_ci'] is None
+    assert presence.observe('peer', data, QUERY, NOW)['status'] == 'partial'
+    data["sessions"][0]["waiting_for_ci"] = False
+    assert not presence.valid_snapshot(data, QUERY)

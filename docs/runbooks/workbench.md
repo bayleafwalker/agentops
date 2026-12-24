@@ -123,7 +123,7 @@ the query window/cap. It omits title, folder, branch, free-text reason, prompt,
 transcript, credentials and resume commands. Existing `list --json` is the
 richer local command. A missing configured store, unreadable store, partial
 store read and truncation remain visible. If window visibility cannot be
-established, it is null.
+established, it is null. A missing or unreadable CI-wait source yields null for sessions without a confirmed waiter; malformed records make that source partial.
 
 `agentops workbench fleet --host <ssh-alias>` queries this host plus an explicit
 set of existing trusted SSH aliases. Install the same AgentOps version on
@@ -131,7 +131,7 @@ those hosts and make `agentops` available to a non-interactive SSH command.
 SSH uses existing identity and host-key verification, non-interactive mode and
 bounded connection/response time; it does not enroll, infer or change a host
 configuration. Only the fixed presence command is invoked. Use `--host` once
-per host (up to 16) and `--json` for `agentops-workbench-fleet/v1`. The per-host
+per host (up to 16), using a literal `Host` alias in the user SSH configuration, and `--json` for `agentops-workbench-fleet/v1`. The per-host
 observed and received times are independent; clock skew, stale snapshots,
 partial coverage and unavailable hosts are shown explicitly. A mixed result
 is still returned with exit 1 if a host's observation is stale, partial or

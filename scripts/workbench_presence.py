@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import glob
 import json
 import math
 import os
 import re
 import selectors
+import shlex
 import subprocess
 import time
+from pathlib import Path
 from typing import Callable
 
 
@@ -21,6 +24,7 @@ STATES = {'idle', 'working', 'stalled', 'interrupted', 'failed', 'unknown',
           'needs-attention', 'done', 'parked'}
 COVERAGE = {'observed', 'not-found', 'partial', 'unavailable'}
 TOOLS = {'codex', 'claude', 'opencode'}
+SOURCES = TOOLS | {'ci-wake'}
 MAX_ROWS = 1000
 MAX_RESPONSE_BYTES = 512 * 1024
 FRESH_SECONDS = 120
@@ -64,7 +68,7 @@ def snapshot(threads, coverage: dict, request: dict, now: float, *, windows_obse
         rows.append({'key': key, 'updated_at': thread.updated,
                      'state': state if state in STATES else 'unknown',
                      'window_open': bool(thread.window) if windows_observed else None,
-                     'waiting_for_ci': bool(thread.ci)})
+                     'waiting_for_ci': True if thread.ci else False if coverage['ci-wake'] == 'observed' else None})
     rows.sort(key=lambda row: (-row['updated_at'], row['key']))
     return {'schema': SCHEMA, 'observed_at': now, 'query': dict(request),
             'coverage': coverage, 'truncated': len(rows) > request['limit'],
@@ -85,7 +89,7 @@ def valid_snapshot(data, request: dict) -> bool:
     if data['schema'] != SCHEMA or data['query'] != request or not valid_time(data['observed_at']):
         return False
     coverage, sessions = data['coverage'], data['sessions']
-    if (type(data['truncated']) is not bool or not isinstance(coverage, dict) or set(coverage) != TOOLS
+    if (type(data['truncated']) is not bool or not isinstance(coverage, dict) or set(coverage) != SOURCES
             or any(not isinstance(value, str) or value not in COVERAGE for value in coverage.values())
             or not isinstance(sessions, list) or len(sessions) > request['limit']
             or (data['truncated'] and len(sessions) != request['limit'])):
@@ -99,7 +103,8 @@ def valid_snapshot(data, request: dict) -> bool:
                 or not valid_time(row['updated_at']) or row['updated_at'] > data['observed_at'] + FUTURE_SECONDS
                 or not isinstance(row['state'], str) or row['state'] not in STATES
                 or (row['window_open'] is not None and type(row['window_open']) is not bool)
-                or type(row['waiting_for_ci']) is not bool
+                or (row['waiting_for_ci'] is not None and type(row['waiting_for_ci']) is not bool)
+                or (row['waiting_for_ci'] is False and coverage['ci-wake'] != 'observed')
                 or coverage[key.split(':', 1)[0]] in {'not-found', 'unavailable'}):
             return False
         keys.add(key)
@@ -155,10 +160,59 @@ def unique_pairs(pairs):
     return result
 
 
-def remote(host: str, request: dict, *, run: Callable = bounded_ssh, clock: Callable = time.time) -> dict:
+def configured_aliases(home: Path) -> set[str]:
+    """Literal user-enrolled Host aliases, including user-config Includes.
+
+    This is only an allowlist; OpenSSH still applies the actual configuration
+    and authenticates the endpoint. Wildcards and negations enroll no alias.
+    """
+    base = home / '.ssh'
+    pending = [base / 'config']
+    visited = set()
+    aliases = set()
+    while pending:
+        path = pending.pop()
+        resolved = path.resolve()
+        if resolved in visited:
+            continue
+        if len(visited) >= 64:
+            raise ValueError('SSH alias configuration includes too many files')
+        visited.add(resolved)
+        try:
+            with path.open(encoding='utf-8') as stream:
+                contents = stream.read(1024 * 1024 + 1)
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError) as exc:
+            raise ValueError('SSH alias configuration is unavailable') from exc
+        if len(contents) > 1024 * 1024:
+            raise ValueError('SSH alias configuration is too large')
+        for line in contents.splitlines():
+            tokens = shlex.split(line, comments=True)
+            if not tokens:
+                continue
+            directive, sep, first = tokens[0].partition('=')
+            values = ([first] if sep and first else []) + tokens[1:]
+            if directive.lower() == 'host':
+                aliases.update(value.lower() for value in values if HOST.fullmatch(value))
+            if directive.lower() == 'include':
+                for value in values:
+                    pattern = Path(value.replace('~/', str(home) + '/', 1) if value.startswith('~/') else value)
+                    if not pattern.is_absolute():
+                        pattern = base / pattern
+                    pending.extend(Path(match) for match in glob.glob(str(pattern)))
+    return aliases
+
+
+def require_alias(host: str, allowed_hosts: set[str]) -> None:
+    if not HOST.fullmatch(host) or host.lower() == 'local' or host.lower() not in allowed_hosts:
+        raise ValueError('host must be a literal alias in the user SSH configuration')
+
+
+def remote(host: str, request: dict, *, allowed_hosts: set[str], run: Callable = bounded_ssh,
+           clock: Callable = time.time) -> dict:
     check_query(request)
-    if not HOST.fullmatch(host) or host.lower() == 'local':
-        raise ValueError('host must be a configured SSH alias (letters, digits, dot, underscore, hyphen)')
+    require_alias(host, allowed_hosts)
     # SSH's remote command contains only fixed words, validated integers and fixed flags.
     command = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=yes',
                '--', host, 'agentops', 'workbench', 'presence', '--days', str(request['days']),
@@ -184,16 +238,17 @@ def remote(host: str, request: dict, *, run: Callable = bounded_ssh, clock: Call
     return observe(host, data, request, now)
 
 
-def fleet(local: dict, hosts: list[str], request: dict, now: float, *, fetch: Callable = remote) -> dict:
+def fleet(local: dict, hosts: list[str], request: dict, now: float, *, allowed_hosts: set[str],
+          fetch: Callable = remote) -> dict:
     check_query(request)
     if len(hosts) > 16 or len({host.lower() for host in hosts}) != len(hosts):
         raise ValueError('select up to 16 distinct SSH aliases')
-    if any(not HOST.fullmatch(host) or host.lower() == 'local' for host in hosts):
-        raise ValueError('host must be a configured SSH alias (letters, digits, dot, underscore, hyphen)')
+    for host in hosts:
+        require_alias(host, allowed_hosts)
     records = [observe('local', local, request, now)]
     if hosts:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
-            records.extend(pool.map(lambda host: fetch(host, request), hosts))
+            records.extend(pool.map(lambda host: fetch(host, request, allowed_hosts=allowed_hosts), hosts))
     return {'schema': FLEET_SCHEMA, 'query': dict(request), 'hosts': records}
 
 

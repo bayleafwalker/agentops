@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -453,20 +454,35 @@ def parse_time(value: str) -> float | None:
 # Index
 # ---------------------------------------------------------------------------
 
-def pending_ci(stores: Stores, now: float) -> dict[str, str]:
+def pending_ci(stores: Stores, now: float, coverage: dict[str, str] | None = None) -> dict[str, str]:
     """thread key -> CI target, for ci-wake waiters that have not finished."""
     out: dict[str, str] = {}
-    if not stores.ci_wake.is_dir():
+    try:
+        paths = [path for path in stores.ci_wake.iterdir() if path.suffix == ".json"]
+    except FileNotFoundError:
+        if coverage is not None:
+            coverage['ci-wake'] = 'not-found'
         return out
-    for path in stores.ci_wake.glob("*.json"):
+    except OSError:
+        if coverage is not None:
+            coverage['ci-wake'] = 'unavailable'
+        return out
+    if coverage is not None:
+        coverage['ci-wake'] = 'observed'
+    for path in paths:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             wakes = str(data.get("wakes") or "")
             if data.get("outcome") or ":" not in wakes:
                 continue  # finished, or waking a foreground caller rather than a thread
-            if now - float(data.get("updated") or data.get("started") or 0) > 86400:
+            updated = float(data.get("updated") or data.get("started"))
+            if not math.isfinite(updated) or updated < 0 or updated > now + presence.FUTURE_SECONDS:
+                raise ValueError('invalid waiter time')
+            if now - updated > 86400:
                 continue  # a waiter that stopped recording a day ago is not waiting
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            if coverage is not None:
+                coverage['ci-wake'] = 'partial'
             continue  # bookkeeping only: a bad file must not break the listing
         out[wakes] = clean(data.get("target") or "CI", 80)
     return out
@@ -507,7 +523,7 @@ def collect(stores: Stores, *, tools: Iterable[str] = TOOLS, since: float = 0,
             found = [t for t in found if t.updated >= since
                      and (hidden or not t.hidden) and (archived or not t.archived)]
         threads.extend(found)
-    ci = pending_ci(stores, now)
+    ci = pending_ci(stores, now, coverage)
     for thread in threads:
         thread.ci = ci.get(thread.key)
     threads.sort(key=lambda t: t.updated, reverse=True)
@@ -730,7 +746,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
             if command == "presence":
                 print(json.dumps(local))
                 return 0
-            result = presence.fleet(local, args.host, request, time.time())
+            allowed_hosts = presence.configured_aliases(Path(home or Path.home())) if args.host else set()
+            result = presence.fleet(local, args.host, request, time.time(), allowed_hosts=allowed_hosts)
             print(json.dumps(result, indent=2) if args.json else presence.table(result, time.time(), age))
             return int(any(record['status'] != 'observed' for record in result['hosts']))
         except ValueError as exc:
