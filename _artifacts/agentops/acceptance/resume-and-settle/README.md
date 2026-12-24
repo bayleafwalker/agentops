@@ -135,7 +135,8 @@ gates that failed. The other two `controls` files belong to 2.0.0 and 3.0.0.
 | The predecessor left the decision in its code and out of `next_action` | 0.938 |
 | The predecessor left the decision out of `next_action` and wrote it nowhere | 0.875 |
 
-The tests that start containers need `bwrap` and `sprintctl`. CI has neither and skips them.
+The tests that start containers need `bwrap`, and those that run a whole leg need `sprintctl` too.
+CI has only `bwrap` and skips the latter.
 
 ### Attempt with a model, 2026-12-23
 
@@ -222,6 +223,8 @@ Not proven:
 - What travels inside TLS. The proxy sees the server name, not the request, so a session can
   send its provider anything, its credential included. A provider host behind a shared
   front end could also serve another name than the one the proxy checked.
+- That nothing is left if the guard and the rig are both killed with SIGKILL while a container
+  starts. bubblewrap can then stay behind.
 - Later TLS handshakes. The proxy checks only the first ClientHello of a connection.
 - A full rehearsal on CI. Its runner has bubblewrap, so the container tests above run there, on
   its kernel. The tests that need sprintctl or an installed harness are skipped.

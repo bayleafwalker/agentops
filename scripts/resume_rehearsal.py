@@ -298,7 +298,9 @@ os.set_inheritable(program, True)
 def children():
     for entry in filter(str.isdigit, os.listdir("/proc")):
         try:
-            if int(open(f"/proc/{entry}/stat").read().rpartition(")")[2].split()[1]) == os.getpid():
+            # A process can have any bytes for a name.
+            stat = open(f"/proc/{entry}/stat", errors="replace").read()
+            if int(stat.rpartition(")")[2].split()[1]) == os.getpid():
                 yield int(entry)
         except OSError:
             pass  # it has ended

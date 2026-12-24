@@ -1,7 +1,7 @@
 """Every hard gate of resume-and-settle passes on a clean pickup and fails when broken.
 
 The tests that need a container or a real ledger are skipped where bubblewrap or sprintctl
-is missing, which includes CI. Run them with `nix shell nixpkgs#bubblewrap`.
+is missing. CI has only bubblewrap. Run them with `nix shell nixpkgs#bubblewrap`.
 """
 
 from __future__ import annotations
@@ -1080,6 +1080,22 @@ def test_a_launch_leaves_nothing_behind(tmp_path, marker, end, code) -> None:
         guard.terminate()
     assert guard.wait(10) == code
     assert not _alive(marker)
+
+
+def test_a_process_name_that_is_not_text_does_not_stop_the_guard(tmp_path) -> None:
+    """The kernel cuts names at 15 bytes, which can be inside a character. Any process may have one."""
+    ready = tmp_path / "named"
+    name = f"import ctypes, time; ctypes.CDLL(None).prctl(15, b'x\\xc3'); open({str(ready)!r}, 'w'); time.sleep(60)"
+    with subprocess.Popen([sys.executable, "-c", name]) as other:
+        try:
+            while not ready.exists():
+                time.sleep(0.01)
+            assert b"(x\xc3)" in Path(f"/proc/{other.pid}/stat").read_bytes()
+            done = subprocess.run([rehearsal.PYTHON, "-I", "-c", rehearsal.ENTER, str(os.getpid()), os.devnull,
+                                   _program(tmp_path, "sys.exit(3)")], capture_output=True, text=True)
+        finally:
+            other.kill()
+    assert (done.returncode, done.stderr) == (3, "")
 
 
 def test_a_launch_that_fails_before_the_container_reports_leaves_nothing(tmp_path, monkeypatch, marker) -> None:
