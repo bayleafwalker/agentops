@@ -13,6 +13,8 @@ Missing reviews are counted as no_review, not inferred to be reworked.
 first_pass_rate divides by reviewed attempts (items minus no_review).
 Counts are item attempts, not globally deduplicated items; sessions are unique
 within each profile. Missing bindings are counted separately, never invented.
+n_skills counts recorded skills. Bindings alone cannot prove that list complete, so
+skills_unproven counts the profiled sessions where a skill may be missing.
 No cache, settlement record, schema change or write is involved.
 """
 from __future__ import annotations
@@ -31,7 +33,7 @@ from cost_per_release import (  # noqa: E402
     apportion_tick, lane_notes, lane_note_records, load_done_ticks, load_events, tick_window,
 )
 
-from session_binding import read_attribution
+from session_binding import read_attribution, read_skills
 
 DIGEST_DEFINITION = ("SHA-256 of canonical JSON (sorted keys, no whitespace) of "
     "{root, sources: [{path, sha256}] in recorded order, skills: [{name, path, sha256}] "
@@ -47,11 +49,13 @@ def observed_profile(binding: dict) -> dict:
             {"path": source["path"], "sha256": source["sha256"]}
             for source in instructions["sources"]
         ],
-        "skills": sorted(
-            [{"name": skill["name"], "path": skill["path"], "sha256": skill["sha256"]}
-             for skill in instructions["skills"]],
-            key=lambda skill: (skill["name"], skill["path"] or "", skill["sha256"] or ""),
-        ),
+        # A skill loaded twice, or by tool and by slash, is one member of the profile.
+        "skills": [
+            {"name": name, "path": path or None, "sha256": sha256 or None}
+            for name, path, sha256 in sorted({
+                (skill["name"], skill["path"] or "", skill["sha256"] or "")
+                for skill in instructions["skills"]})
+        ],
     }
 
 
@@ -71,6 +75,7 @@ def build_report(ticks: list[dict], events: list[dict], bindings_dir: Path) -> d
     groups = {}
     missing = set()
     no_profile = set()
+    skills_unproven = set()
     attributions = {}
     bindings = {}
     for tick in ticks:
@@ -91,6 +96,8 @@ def build_report(ticks: list[dict], events: list[dict], bindings_dir: Path) -> d
         if "instructions" not in binding:
             no_profile.add(session)
             continue  # A legacy binding cannot supply an invented profile.
+        if not read_skills(binding)["complete"]:
+            skills_unproven.add(session)
         profile = observed_profile(binding)
         digest = observed_profile_digest(binding)
         group = groups.setdefault((digest, attribution["harness"], attribution["status"],
@@ -123,6 +130,7 @@ def build_report(ticks: list[dict], events: list[dict], bindings_dir: Path) -> d
         group["first_pass_rate"] = group["first_pass"] / reviewed if reviewed else None
         rows.append(group)
     return {"rows": rows, "no_binding": len(missing), "no_profile": len(no_profile),
+            "skills_unproven": len(skills_unproven),
             "session_attributions": attributions, "done_ticks": len(ticks),
             "digest_definition": DIGEST_DEFINITION}
 
@@ -151,6 +159,7 @@ def main() -> int:
             print("\t".join(str(row[column]) for column in columns))
         print("no_binding=" + str(report["no_binding"]))
         print("no_profile=" + str(report["no_profile"]))
+        print("skills_unproven=" + str(report["skills_unproven"]))
         print("done_ticks=" + str(report["done_ticks"]))
     return 0
 

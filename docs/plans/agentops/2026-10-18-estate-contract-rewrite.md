@@ -44,6 +44,8 @@ Illustrative invariants, inherited by every candidate:
 
 EC-01 records for each boundary: stable ID; owning repo/domain; source revision and live observation separately; producer/consumer and supported language/version; commands/events/schema/transport; authentication and protected target; authority/persistence home; data class and retention; operation/retry/delivery semantics; traffic/use evidence and unknowns; required outcome; replace/adapt/retain-external/retire decision; target package and generated projection; compatibility window; implementation item; reconciliation/cutover/rollback; shim expiry/removal evidence.
 
+The inventory itself is [estate-interface-inventory.md](../../architecture/estate-interface-inventory.md), checked by `agentops estate-interfaces`.
+
 The owner map below is a **seed inventory**, not an assertion that every method or live consumer has already been discovered. EC-01 must reconcile source discovery against configured and observed use. Missing observations remain unknown. Smaller projects cannot disappear from coverage because they lack an existing tracker binding; EC-19 must commission their owner tasks before cutover.
 
 | Estate boundary | Seed owner(s) | Intended disposition |

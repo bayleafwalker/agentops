@@ -6,7 +6,7 @@
 > model choice stay native to the harness (Claude Code, Codex); hybrid
 > dispatch and OpenCode worker routing are excluded from Vuoro and agentops.
 
-Status: operational as a workflow. The sole qualification is the
+Status when retired: operational as a workflow. The sole qualification is the
 [`vuoro` `mechanical_bulk` named pilot](../dispatch/hybrid-vuoro-bulk-pilot-2026-07-28.md)
 on devbox with `opencode-go/deepseek-v4-flash`. Every other worker
 model/task-class/repository pairing is experimental, benchmark-only,
