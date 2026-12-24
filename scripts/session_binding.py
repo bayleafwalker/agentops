@@ -90,11 +90,18 @@ SETTINGS_LAYERS = (
 IN_USE_SKILL_PATHS = {"claude": ("skill-tool", "native-slash", "preloaded"),
                       "codex": ("codex",)}
 
-#: The record Claude Code writes for a slash invocation. Only the command name is read;
-#: ``<command-args>`` is the user's text and is never captured.
+#: The record Claude Code writes for a slash invocation. Only the command name is kept.
+#: ``<command-args>`` is the user's text: it is never captured, not even in a digest.
 COMMAND_RECORD = re.compile(
     r"\s*(?:<command-message>[^<]*</command-message>\s*)?"
     r"<command-name>/?([^<\s]+)</command-name>")
+#: A command that shows no arguments: known elements only, holding nothing but the name.
+NO_ARGUMENTS = re.compile(
+    r"\s*(?:<command-message>/?(?P<shown>[^<\s]+)</command-message>\s*)?"
+    r"<command-name>/?(?P<name>[^<\s]+)</command-name>\s*"
+    r"(?:<skill-format>true</skill-format>\s*)?(?:<command-args>\s*</command-args>\s*)?")
+#: The line the harness adds to a body that has no place for its arguments.
+ARGUMENTS_LINE = re.compile(r"^ARGUMENTS:", re.M)
 #: How long a transcript scan waits for the binding lock before it gives up.
 SCAN_LOCK_SECONDS = 10.0
 SKILL_EXPANSION_PREFIX = "Base directory for this skill:"
@@ -403,8 +410,16 @@ def _locked_binding(path: Path, wait: float | None = None):
 
 
 def _skill_key(entry: dict) -> tuple:
-    return (entry.get("observed_via", "skill-tool"), entry.get("name"),
-            entry.get("loaded_sha256") or entry.get("sha256"), entry.get("transcript_ref"))
+    # A slash load is identified by its place in the transcript. Its file digest is read at
+    # scan time, so a skill edited between two scans must not count as another load.
+    via = entry.get("observed_via", "skill-tool")
+    digest = entry.get("loaded_sha256" if via == "native-slash" else "sha256")
+    return via, entry.get("name"), digest, entry.get("transcript_ref")
+
+
+def _shows_no_arguments(command_text: str) -> bool:
+    match = NO_ARGUMENTS.fullmatch(command_text)
+    return bool(match) and match["shown"] in (None, match["name"])
 
 
 def _add_skill(instructions: dict, entry: dict) -> None:
@@ -482,7 +497,7 @@ def _scan_transcript(transcript: Path, start: int, loads: list[dict]) -> dict:
     """
     digest = hashlib.sha256()
     position = line = 0
-    pending = None  # (name, uuid) of a command whose next user record is still unread
+    pending = None  # (name, uuid, no arguments) of a command whose next user record is still unread
     doubts = []
     with transcript.open("rb") as handle:
         end = os.fstat(handle.fileno()).st_size
@@ -514,8 +529,11 @@ def _scan_transcript(transcript: Path, start: int, loads: list[dict]) -> dict:
             if loaded and command[0] not in LOCAL_COMMANDS:
                 loads.append({
                     "name": command[0],
+                    # The expansion contains the arguments, and a digest would let someone
+                    # confirm a guess at them.
                     "loaded_sha256": hashlib.sha256(
-                        text.encode("utf-8", "surrogatepass")).hexdigest(),
+                        text.encode("utf-8", "surrogatepass")).hexdigest()
+                    if command[2] and not ARGUMENTS_LINE.search(text) else None,
                     "transcript_ref": f"{transcript.name}:{line}",
                     "loaded_at": record.get("timestamp"),
                 })
@@ -524,7 +542,7 @@ def _scan_transcript(transcript: Path, start: int, loads: list[dict]) -> dict:
                 # Refused, misspelled, or run in a fork that left no expansion here.
                 doubts.append(f"line {line} follows a command that shows no expansion")
             if opened:
-                pending = (opened.group(1), record.get("uuid"))
+                pending = (opened.group(1), record.get("uuid"), _shows_no_arguments(text))
             elif text.lstrip().startswith("<command-"):
                 doubts.append(f"line {line} is an unfamiliar command record")
             elif meta and (loaded or isinstance(content, list)

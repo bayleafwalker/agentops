@@ -1,6 +1,7 @@
 # Native skill observation coverage and the dispatch-manifest retirement point
 
-Status: proposed design (2026-10-10). Served items:
+Status: active. Slash-load recording landed on 2026-12-24 (PR 599); manifest retirement is open.
+Design of 2026-10-10. Served items:
 
 - agentops#2488 (TS-11/S6: retire dispatch manifests, their schema and
   `sync_skills.py`)
@@ -244,11 +245,11 @@ The existing required fields are unchanged:
 | Field | Values |
 |---|---|
 | `observed_via` | `skill-tool` \| `native-slash` |
-| `loaded_sha256` | sha256 of the loaded body. For `native-slash`, the `isMeta` expansion content. For `skill-tool`, null (the file digest is the observation). |
+| `loaded_sha256` | sha256 of the loaded body. For `native-slash`, the `isMeta` expansion content, or null when the command had arguments. For `skill-tool`, null (the file digest is the observation). |
 | `transcript_ref` | `<transcript basename>:<line>` of the expansion record. Native-slash only. A pointer, not content. |
 
-Idempotency key: `(observed_via, name, loaded_sha256 or sha256,
-transcript_ref)`.
+Idempotency key: `(observed_via, name, digest, transcript_ref)`, where the digest is
+`loaded_sha256` for `native-slash` and `sha256` for `skill-tool`.
 
 ### 4.3 Transcript scan cursor
 
@@ -272,7 +273,7 @@ missing or mismatched marker also means `unknown`. The scan reads from
    belt and braces, because built-ins have no expansion record anyway.
 
 Plugin skills (`plugin:skill`) are recorded with `resolution: unresolved`
-and a non-null `loaded_sha256`.
+and, without arguments, a non-null `loaded_sha256`.
 
 ### 4.4 Errors and failure behaviour
 
@@ -307,7 +308,8 @@ leaves the path `unknown`.
      followed by a successful completed Stop/SubagentStop scan: the binding
      has one `native-slash` entry, the completion marker covers the expansion
      through the tested boundary,
-     and `loaded_sha256` equals the sha256 of the expansion record's content
+     and, invoked without arguments, `loaded_sha256` equals the sha256 of the
+     expansion record's content
    - (b) a no-skill session at a captured boundary after a successful
      complete transcript scan: `skills: []`, native-slash observed with zero
      entries through that boundary, and every other in-use coverage entry
@@ -398,12 +400,15 @@ hold 11 slash-path loads in 11 sessions; the scan finds all 11.
   its subagents' transcripts, with the recorded entries. A missing name makes `skill-tool`
   `unknown`. A call whose result is an error loaded nothing. Names are compared, not counts: a
   second load of an already recorded skill that the hook missed is not noticed.
-- **`loaded_sha256` covers the whole expansion, arguments included**, because the harness
-  substitutes them into the body and nothing marks where they are. It is therefore not an
-  identity for the skill: the same skill with other arguments has another digest, and `sha256`
-  names the file. No text can be read back from it, but someone who has the binding and the
-  skill body could confirm a guess at a short argument. Bindings are local state, are not
-  published with skill entries, and sit beside transcripts that hold the text itself.
+- **`loaded_sha256` is stored only for a load without arguments.** The harness substitutes
+  arguments into the body and nothing marks where they are, so a digest of the expansion would
+  let someone who has the binding and the skill body confirm a guess at a short argument.
+  Bindings can outlive their transcripts. It is null unless the command record
+  holds only known elements with nothing but the skill's name, and null when the expansion has
+  an `ARGUMENTS:` line; `sha256` still names the file and `transcript_ref` tells two loads
+  apart. Limit: if a harness substituted arguments into the body and left them out of the
+  command record, nothing in the transcript would show it. In local
+  transcripts 1 of 11 loads had arguments, and it showed both signs.
 - **`skill-tool` is `observed` only when a declared settings layer registers the hook**, and
   `preloaded` carries its guard only when the lint passed at SessionStart. Plugin-supplied and
   `--agents` definitions are outside the lint's directories.
