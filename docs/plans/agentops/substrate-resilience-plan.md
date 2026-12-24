@@ -13,7 +13,7 @@ Both agent-ops PostgreSQL clusters are backed up via CNPG Barman to Hetzner Obje
 | `actionq-cnpg-main` | `vscode` | Daily ~02:25 | 30 days | Monthly CronJob |
 | `sprintctl-cnpg-main` | `vscode` | Daily (staggered) | 30 days | Monthly CronJob |
 
-WAL archiving is continuous; PITR within the retention window is available. Encryption is disabled at the Barman layer due to Hetzner S3 rejecting SSE-S3 headers — the S3 bucket itself provides at-rest protection. See `appservice/docs/backups-cnpg.md` for restore runbooks and drill commands.
+WAL archiving is continuous; PITR within the retention window is available. See `appservice/docs/backups-cnpg.md` for restore runbooks and drill commands.
 
 This means the durable queue state (all actionq actions, events, coordinator emissions) and the remote-mode sprint state (all sprintctl sprints, items, events, takeup history across all remote repos) survive any CNPG pod or Longhorn volume failure and can be restored to any point within 30 days.
 
