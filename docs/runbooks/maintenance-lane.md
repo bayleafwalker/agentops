@@ -7,9 +7,9 @@ nothing here qualifies a worker route. Availability is not qualification.
 The maintenance lane is a standing backlog of bounded engineering items that
 cheaper Claude tiers and local inference work through, with a frontier
 coordinator selecting, reviewing and integrating. It is the **intake and
-measurement** layer. Contained OpenCode execution still follows
-[`hybrid-dispatch.md`](hybrid-dispatch.md) unchanged; this runbook does not
-fork that driver, its packet schema or its gates.
+measurement** layer. The hybrid OpenCode driver it once deferred to is retired
+([`hybrid-dispatch.md`](hybrid-dispatch.md)); OpenCode workers now start through
+[`agentops dispatch run`](../dispatch/model-routing.md#native-foreground-worker-wrapper).
 
 ## Backlog home
 
@@ -82,7 +82,7 @@ Measured full-suite times, where known:
 | `clerical` | Claude Haiku (`clerical` alias) | Read-only triage, formatting, mechanical edits with a literal spec |
 | `fast-build` | Claude Sonnet via `worker` agent, or GPT-6 Luna | Implementation with tests; approved long-running programmes carry explicit planning and realignment scope |
 | `worker` | Claude Opus 5 or Sonnet 5 dispatched as a generic subagent (`tier:worker` tag), rather than through the `fast-build`/`expert`/`clerical` agent configs | Item classes not routed to a more specific tier; see [Check-up](#check-up) for its measured first-pass rate |
-| `local` | `local3090/worker-fast` or `local3090/devstral` via OpenCode | **Sandbox/advisory only** — `supervised-experiment` and `corpus-run` task classes as defined in [`model-routing.md`](../dispatch/model-routing.md#unqualified-local-models-sandboxadvisory-allowlist); unqualified, results go to the local-inference scorecard; see [Local model qualification](#local-model-qualification) below |
+| `local` | `local3090/worker-fast` or `local3090/devstral` via OpenCode | **Sandbox/advisory only** — `supervised-experiment` and `corpus-run` task classes; unqualified, no worker route in `model-routing.json`; results go to the local-inference scorecard; see [Local model qualification](#local-model-qualification) below |
 | `expert` | Claude Sonnet via `expert` agent | Read-only analysis of current behaviour |
 | `frontier-plan` / `operator` | Frontier coordinator / human | Design, enforcement boundaries, anything needing approval |
 
@@ -93,13 +93,15 @@ A worker that fails an item twice at one tier escalates one tier with a
 
 - **Coordinator** (frontier session): selects items, writes the brief, reviews,
   integrates, and owns sprintctl item state. Workers never change sprintctl.
-- **Worker** (`.claude/agents/worker.md`): one item, own worktree, proves the
+The agent definitions are in `/projects/dev/.claude/agents/`, not in this repository.
+
+- **Worker** (`worker.md`): one item, own worktree, proves the
   change with the repository's tests, commits on its branch, never pushes.
-- **Expert** (`.claude/agents/expert.md`): analysis items; evidence tagged
+- **Expert** (`expert.md`): analysis items; evidence tagged
   verified / inferred / unknown.
-- **Sage** (`.claude/agents/sage.md`): answers mid-item design questions so the
+- **Sage** (`sage.md`): answers mid-item design questions so the
   worker brief does not have to guess.
-- **Oracle** (`.claude/agents/oracle.md`): keeps the lane pointed at recorded
+- **Oracle** (`oracle.md`): keeps the lane pointed at recorded
   target state; proposes adding or retiring items.
 
 Two conventions back interrupted-item handoff between sessions: the
@@ -151,7 +153,7 @@ Two conventions back interrupted-item handoff between sessions: the
    text to a file and pass `--detail "$(cat <file>)"` from a plain
    single-line command, or run `bash <script-file>` instead.
 
-   OpenCode packets use `hybrid_dispatch.py` as documented.
+   Start an OpenCode worker with `agentops dispatch run --worker opencode`.
 3. **Review.** The coordinator, not the worker, decides acceptance:
    - the diff touches only `Writable` paths;
    - the validation commands pass when re-run by the coordinator in the worktree;
@@ -340,9 +342,8 @@ count — see below.
 
 ## Local model qualification
 
-This section is the qualification standard referenced from
-[`model-routing.md`'s sandbox/advisory allowlist](../dispatch/model-routing.md#unqualified-local-models-sandboxadvisory-allowlist).
-It replaces a flat "≥10 attempts" threshold for the `local` tier with a
+`model-routing.md` retired its worker routes and local-model allowlist on 2026-09-17,
+so this section is the only qualification standard for local models. It replaces a flat "≥10 attempts" threshold for the `local` tier with a
 per-task-class sampling floor, class-specific pass criteria, and a
 zero-critical-failure rule. It governs only `local_workstation` routes
 (`local3090/worker-fast`, `local3090/devstral`); it does not change the

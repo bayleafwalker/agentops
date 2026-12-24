@@ -23,14 +23,20 @@ per-entry fields is therefore asserted here in both directions.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
+import io
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/session_binding.py"
@@ -367,6 +373,417 @@ class SessionBindingV0(unittest.TestCase):
                                         skill="any")
         result = self._run_record_skill(payload)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    # -- slash loads (#2488) ------------------------------------------------------
+
+    def _session(self, session_id="slash", *, agents=None, hook=True):
+        """A bound Claude session in an isolated home, with its transcript path."""
+        home = self.tmp / "home"
+        (home / ".claude").mkdir(parents=True, exist_ok=True)
+        hooks = {"PostToolUse": [{"matcher": "Skill", "hooks": [
+            {"type": "command", "command": "/x/hooks/session-skill.sh"}]}]}
+        (home / ".claude" / "settings.json").write_text(
+            json.dumps({"hooks": hooks if hook else {}}))
+        workspace = self.tmp / "ws-slash"
+        (workspace / ".claude" / "agents").mkdir(parents=True, exist_ok=True)
+        if agents:
+            (workspace / ".claude" / "agents" / "a.md").write_text(agents)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            result = _run({"session_id": session_id, "cwd": str(workspace)}, self.bindings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.transcript = self.tmp / f"{session_id}.jsonl"
+        self.transcript.write_text("")
+        self.cwd = workspace
+        return session_id
+
+    def _write(self, *records):
+        with self.transcript.open("a") as handle:
+            for record in records:
+                handle.write(json.dumps(record) + "\n")
+
+    @staticmethod
+    def _command(name, uuid="c1", args="PRIVATE ARGUMENT"):
+        return {"type": "user", "uuid": uuid, "message": {"content":
+                f"<command-message>{name}</command-message>\n<command-name>/{name}"
+                f"</command-name>\n<command-args>{args}</command-args>"}}
+
+    @staticmethod
+    def _expansion(text="# Skill body", parent="c1", **extra):
+        return {"type": "user", "uuid": "e-" + parent, "parentUuid": parent, "isMeta": True,
+                "timestamp": "2026-12-01T10:00:00.000Z",
+                "message": {"content": [{"type": "text", "text": text}]}, **extra}
+
+    PROMPT = {"type": "user", "uuid": "p", "message": {"content": "do the work"}}
+
+    def _scan(self, session_id="slash"):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            session_binding.scan_skills(self.bindings, session_id, self.transcript,
+                                        cwd=self.cwd)
+        self.scan_error = err.getvalue()
+        return self._binding(session_id)["instructions"]
+
+    def _read(self, session_id="slash", **kwargs):
+        return session_binding.read_skills(
+            self._binding(session_id), self.transcript, **kwargs)
+
+    def test_a_slash_load_is_recorded_once_with_a_digest_and_no_content(self):
+        self._session()
+        skill = self.cwd / ".claude" / "skills" / "my-skill" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("on disk")
+        self._write(self.PROMPT, self._command("my-skill"),
+                    {"type": "attachment"}, self._expansion("SECRET BODY"),
+                    self._command("plug:in", "c2", args=""), self._expansion("other", "c2"))
+        self._scan()
+        instructions = self._scan()  # a re-scan adds nothing
+
+        first, second = instructions["skills"]
+        self.assertIsNone(first["loaded_sha256"])  # it had arguments, which a digest would betray
+        self.assertEqual(second["loaded_sha256"], hashlib.sha256(b"other").hexdigest())
+        self.assertEqual(first["sha256"], hashlib.sha256(b"on disk").hexdigest())
+        self.assertEqual(first["transcript_ref"], "slash.jsonl:4")
+        self.assertEqual((first["observed_via"], first["loaded_at"]),
+                         ("native-slash", "2026-12-01T10:00:00.000Z"))
+        self.assertEqual((second["name"], second["resolution"], second["sha256"]),
+                         ("plug:in", "unresolved", None))
+        stored = (self.bindings / "slash.json").read_text()
+        for private in ("SECRET BODY", "PRIVATE ARGUMENT", "do the work"):
+            self.assertNotIn(private, stored)
+        self.assertEqual(self._read()["status"], "loaded")
+        self.assertEqual(schema_check.validate(self._binding("slash"),
+                                               json.loads(SCHEMA.read_text())), [])
+
+    def test_a_digest_is_stored_only_for_a_load_without_arguments(self):
+        self._session()
+        bare = self._command("no-args-element", "c3")
+        bare["message"]["content"] = "<command-name>/no-args-element</command-name>"
+        loose = self._command("loose-text", "c5")
+        loose["message"]["content"] = "<command-name>/loose-text</command-name> my words"
+        late = self._command("arguments-line", "c6", args="")
+        unknown = self._command("unknown-element", "c7", args="")
+        unknown["message"]["content"] = ("<command-name>/unknown-element</command-name>"
+                                         "<command-input>my words</command-input>")
+        message = self._command("message-text", "c8", args="")
+        message["message"]["content"] = ("<command-message>message-text my words"
+                                         "</command-message><command-name>/message-text</command-name>")
+        harness = self._command("harness", "c9", args="")
+        harness["message"]["content"] = ("<command-message>harness</command-message>"
+                                         "<command-name>harness</command-name>"
+                                         "<skill-format>true</skill-format>")
+        self._write(self._command("blank", "c1", args=" \n"), self._expansion("a", "c1"),
+                    self._command("multi", "c2", args="one\ntwo <b>"), self._expansion("b", "c2"),
+                    bare, self._expansion("c", "c3"),
+                    self._command("typed", "c4", args="x <command-args></command-args>"),
+                    self._expansion("d", "c4"), loose, self._expansion("e", "c5"),
+                    late, self._expansion("body\n\nARGUMENTS: my words", "c6"),
+                    unknown, self._expansion("f", "c7"), message, self._expansion("g", "c8"),
+                    harness, self._expansion("h", "c9"))
+        digests = {s["name"]: s["loaded_sha256"] for s in self._scan()["skills"]}
+        self.assertEqual(digests, {"blank": hashlib.sha256(b"a").hexdigest(),
+                                   "no-args-element": hashlib.sha256(b"c").hexdigest(),
+                                   "multi": None, "typed": None, "loose-text": None,
+                                   "arguments-line": None, "unknown-element": None,
+                                   "message-text": None,
+                                   "harness": hashlib.sha256(b"h").hexdigest()})
+        self.assertEqual(self._read()["status"], "loaded")
+
+    def test_a_rescan_after_the_skill_file_changed_adds_no_duplicate(self):
+        self._session()
+        skill = self.cwd / ".claude" / "skills" / "my-skill" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("one")
+        self._write(self._command("my-skill"), self._expansion(), self._command("late", "c2"))
+        self.assertEqual(len(self._scan()["skills"]), 1)  # incomplete: "late" has no result yet
+        skill.write_text("two")
+        self.assertEqual(len(self._scan()["skills"]), 1)
+
+    def test_records_that_are_not_slash_loads_add_nothing(self):
+        self._session()
+        self._write(
+            self._command("clear"),  # followed by an unrelated isMeta record, as measured
+            {"type": "user", "uuid": "m", "parentUuid": "system-1", "isMeta": True,
+             "message": {"content": "<local-command-caveat>x</local-command-caveat>"}},
+            self._command("model", "c2"),
+            {"type": "user", "parentUuid": "c2",
+             "message": {"content": "<local-command-stdout>x</local-command-stdout>"}},
+            {"type": "user", "uuid": "f",
+             "message": {"content": "please run /recording-acceptance or "
+                         "<command-name>/recording-acceptance</command-name>"}},
+            self.PROMPT)
+        self.assertEqual(self._scan()["skills"], [])
+        self.assertEqual(self._read()["status"], "none-loaded")
+
+    def test_an_unscanned_session_reads_as_unknown(self):
+        self._session()
+        self._write(self.PROMPT)
+        result = self._read()
+        self.assertEqual((result["skills"], result["complete"], result["status"]),
+                         ([], False, "unknown"))
+        self.assertEqual(result["paths"]["native-slash"], "unknown")
+        self.assertEqual(session_binding.read_skills({})["status"], "unknown")
+
+    def test_a_late_load_is_unknown_until_the_next_scan(self):
+        self._session()
+        self._write(self.PROMPT)
+        boundary = self._scan()["skill_scan"]["offset_bytes"]
+        self.assertEqual(self._read()["status"], "none-loaded")
+
+        self._write(self._command("late"), self._expansion())
+        self.assertEqual(self._read()["status"], "unknown")
+        self.assertEqual(self._read(boundary=boundary)["status"], "none-loaded")
+        self.assertEqual(self._read(boundary=boundary + 1)["status"], "unknown")
+        # Without the transcript nothing proves where the session ended.
+        self.assertEqual(session_binding.read_skills(self._binding("slash"))["status"],
+                         "unknown")
+
+        self.assertEqual([s["name"] for s in self._scan()["skills"]], ["late"])
+        self.assertTrue(self._read()["complete"])
+
+    def test_a_failed_scan_is_unknown_and_keeps_the_old_checkpoint(self):
+        tails = {
+            "partial line": b'{"type": "user"',
+            "corrupt line": b"{nope}\n",
+            "not a record": b"[]\n",
+            "command still open": json.dumps(self._command("open")).encode() + b"\n",
+            "unlinked expansion": (json.dumps(self._command("s")) + "\n" + json.dumps(
+                self._expansion(parent="elsewhere")) + "\n").encode(),
+            "expansion without a command": json.dumps(self._expansion(
+                "Base directory for this skill: /x")).encode() + b"\n",
+            "expansion of a local command": (json.dumps(self._command("clear")) + "\n" +
+                json.dumps(self._expansion()) + "\n").encode(),
+        }
+        for index, (label, tail) in enumerate(tails.items()):
+            with self.subTest(label):
+                session = self._session(f"fail{index}")
+                self._write(self.PROMPT)
+                good = self._scan(session)["skill_scan"]
+                with self.transcript.open("ab") as handle:
+                    handle.write(tail)
+                instructions = self._scan(session)
+                self.assertIn("skill scan incomplete", self.scan_error)
+                self.assertEqual(instructions["skill_scan"], good)
+                self.assertEqual({row["path"]: row["status"] for row in
+                                  instructions["skill_coverage"]}["native-slash"], "unknown")
+                self.assertEqual(instructions["skills"], [])
+                self.assertEqual(self._read(session)["status"], "unknown")
+
+    @staticmethod
+    def _injected(name, uuid="c1"):
+        """The command record the harness writes itself: isMeta, and no slash."""
+        return {"type": "user", "uuid": uuid, "isMeta": True, "message": {"content":
+                f"<command-message>{name}</command-message>\n<command-name>{name}"
+                "</command-name>\n<skill-format>true</skill-format>"}}
+
+    def test_a_load_whose_command_record_is_meta_is_recorded(self):
+        self._session()
+        self._write(self.PROMPT, self._injected("workflow-authoring"),
+                    self._expansion("Base directory for this skill: /x"))
+        self.assertEqual([s["name"] for s in self._scan()["skills"]], ["workflow-authoring"])
+        self.assertEqual(self._read()["status"], "loaded")
+        self.assertTrue(self._read()["complete"])
+
+    @staticmethod
+    def _skill_call(name, call="t1", *, error=False, result=True, expansion=True):
+        records = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": call, "name": "Skill", "input": {"skill": name}}]}}]
+        if result:
+            records.append({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": call, "is_error": error,
+                 "content": "x"}]}})
+        if expansion:
+            records.append({"type": "user", "isMeta": True, "sourceToolUseID": call,
+                            "message": {"content": [{"type": "text", "text":
+                                        "Base directory for this skill: /x"}]}})
+        return records
+
+    def test_a_skill_call_the_hook_did_not_record_is_unknown(self):
+        cases = {"expansion": {}, "forked, no expansion": {"expansion": False},
+                 "no result yet": {"result": False, "expansion": False}}
+        for index, (label, kwargs) in enumerate(cases.items()):
+            with self.subTest(label):
+                session = self._session(f"call{index}")
+                self._write(self.PROMPT, *self._skill_call("missed", **kwargs))
+                self._scan(session)
+                result = self._read(session)
+                self.assertEqual((result["paths"]["skill-tool"], result["status"]),
+                                 ("unknown", "unknown"))
+                session_binding.record_skill(self.bindings, session, "missed", cwd=self.cwd)
+                self.assertTrue(self._read(session)["complete"])
+                self.assertEqual(len(self._binding(session)["instructions"]["skills"]), 1)
+
+    def test_a_refused_skill_call_loaded_nothing(self):
+        self._session()
+        self._write(self.PROMPT, *self._skill_call("nope", error=True, expansion=False))
+        self._scan()
+        self.assertEqual(self._read()["status"], "none-loaded")
+
+    def test_a_tool_expansion_without_its_call_is_unknown(self):
+        self._session()
+        self._write(self.PROMPT, self._skill_call("lost")[-1])
+        self._scan()
+        self.assertEqual(self._read()["status"], "unknown")
+
+    def test_a_subagents_unrecorded_skill_call_is_unknown(self):
+        self._session()
+        self._write(self.PROMPT)
+        self._scan()
+        child = self.tmp / "slash" / "subagents" / "agent-1.jsonl"
+        child.parent.mkdir(parents=True)
+        child.write_text("".join(json.dumps(r) + "\n" for r in self._skill_call("inner")))
+        self.assertEqual(self._read()["status"], "unknown")
+        session_binding.record_skill(self.bindings, "slash", "inner", cwd=self.cwd)
+        self.assertTrue(self._read()["complete"])
+
+    def test_doubtful_records_leave_the_scan_incomplete(self):
+        string = {"type": "user", "uuid": "s", "parentUuid": "elsewhere", "isMeta": True,
+                  "message": {"content": "expanded text"}}
+        stdout = {"type": "user", "parentUuid": "c1", "message": {
+            "content": "<local-command-stdout>forked result</local-command-stdout>"}}
+        deep = b'{"type": "user", "x": ' + b"[" * 200000 + b"]" * 200000 + b"}\n"
+        cases = {
+            "unlinked string expansion": [self._command("s"), string],
+            "second expansion without the prefix":
+                [self._command("s"), self._expansion("one"),
+                 {**self._expansion("two"), "parentUuid": "e-c1"}],
+            "second linked expansion":
+                [self._command("s"), self._expansion("one"), self._expansion("two")],
+            "string expansion without a command": [{**string, "message": {
+                "content": "Base directory for this skill: /x"}}],
+            "command followed by a prompt": [self._command("forked"), self.PROMPT],
+            "command with only output": [self._command("forked"), stdout],
+            "command then a tool load": [self._command("s"), self._skill_call("t")[-1]],
+            "unfamiliar command record": [{"type": "user", "message": {
+                "content": "<command-new>s</command-new>"}}],
+            "no message": [{"type": "user", "isMeta": True}],
+            "message is not an object": [{"type": "user", "message": "x"}],
+            "very deep record": deep,
+        }
+        for index, (label, records) in enumerate(cases.items()):
+            with self.subTest(label):
+                session = self._session(f"doubt{index}")
+                if isinstance(records, bytes):
+                    self.transcript.write_bytes(records)
+                else:
+                    self._write(*records)
+                self._write(self._command("after", "c9"), self._expansion("later", "c9"))
+                instructions = self._scan(session)
+                self.assertIn("skill scan incomplete", self.scan_error)
+                self.assertNotIn("skill_scan", instructions)
+                self.assertFalse(self._read(session)["complete"])
+                # A doubtful record does not hide a load that is plain.
+                self.assertIn("after", [s["name"] for s in instructions["skills"]])
+
+    def test_a_scan_that_cannot_get_the_lock_gives_up_as_unknown(self):
+        self._session()
+        self._write(self.PROMPT)
+        self._scan()
+        self._write(self._command("late"), self._expansion())
+        with (self.bindings / "slash.json.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with mock.patch.object(session_binding, "SCAN_LOCK_SECONDS", 0.2):
+                started = time.monotonic()
+                self._scan()
+                self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("cannot scan skills", self.scan_error)
+        self.assertEqual(self._read()["status"], "unknown")
+
+    def test_an_earlier_boundary_leaves_out_later_loads(self):
+        self._session()
+        self._write(self.PROMPT)
+        early = self.transcript.stat().st_size
+        self._write(self._command("slash-later"), self._expansion())
+        middle = self.transcript.stat().st_size
+        self._write(*self._skill_call("tool-later"))
+        session_binding.record_skill(self.bindings, "slash", "tool-later", cwd=self.cwd)
+        self._scan()
+        names = lambda **kw: [s["name"] for s in self._read(**kw)["skills"]]  # noqa: E731
+        self.assertEqual(self._read(boundary=0)["status"], "none-loaded")
+        self.assertEqual(self._read(boundary=early)["status"], "none-loaded")
+        self.assertEqual(names(boundary=middle), ["slash-later"])
+        self.assertEqual(sorted(names()), ["slash-later", "tool-later"])
+        # A recorded load that no record places in time could be on either side.
+        session_binding.record_skill(self.bindings, "slash", "unplaced", cwd=self.cwd)
+        self.assertEqual(self._read(boundary=early)["status"], "unknown")
+
+    def test_an_unreadable_or_foreign_transcript_is_unknown(self):
+        self._session()
+        self._write(self.PROMPT)
+        self._scan()
+        self.transcript.unlink()
+        self._scan()
+        self.assertEqual(self._read()["status"], "unknown")
+        self.transcript = self.tmp / "another-session.jsonl"
+        self._write(self.PROMPT)
+        self.assertNotEqual(self._scan()["skill_scan"]["offset_bytes"], 0)
+        self.assertEqual(self._read()["status"], "unknown")
+
+    def test_a_replaced_transcript_is_rescanned_from_the_start(self):
+        self._session()
+        load = (self._command("again"), self._expansion())
+        self._write(*load, self.PROMPT, self.PROMPT)
+        old = self._scan()["skill_scan"]
+        self.transcript.write_text("")
+        self._write(*load)  # shorter: the cursor is past the end
+        self.assertEqual(self._read()["status"], "loaded")
+        self.assertFalse(self._read()["complete"])
+        new = self._scan()
+        self.assertEqual(len(new["skills"]), 1)
+        self.assertLess(new["skill_scan"]["offset_bytes"], old["offset_bytes"])
+
+        # Same path, longer, different bytes: a count alone would call this covered.
+        self.transcript.write_text("")
+        self._write({**self.PROMPT, "uuid": "changed"}, self._command("new", "c9"),
+                    self._expansion("new body", "c9"), *[self.PROMPT] * 9)
+        self.assertFalse(self._read()["complete"])
+        self.assertEqual([s["name"] for s in self._scan()["skills"]], ["again", "new"])
+
+    def test_every_other_in_use_path_must_be_observed_or_guarded(self):
+        for label, kwargs, path in (
+                ("no Skill hook", {"hook": False}, "skill-tool"),
+                ("a preloading agent", {"agents": "---\nname: a\nskills: [x]\n---\n"},
+                 "preloaded")):
+            with self.subTest(label):
+                session = self._session(path, **kwargs)
+                self._write(self.PROMPT)
+                self._scan(session)
+                result = self._read(session)
+                self.assertEqual(result["paths"][path], "unobserved")
+                self.assertEqual(result["status"], "unknown")
+        codex = session_binding.build({"session_id": "x", "cwd": str(self.tmp)},
+                                      records_dir=RECORDS, harness="codex")
+        self.assertEqual(session_binding.read_skills(codex)["paths"], {"codex": "unobserved"})
+
+    def test_a_binding_from_before_coverage_stays_valid_and_unknown(self):
+        self._session()
+        path = self.bindings / "slash.json"
+        binding = json.loads(path.read_text())
+        del binding["instructions"]["skill_coverage"]
+        path.write_text(json.dumps(binding))
+        schema = json.loads(SCHEMA.read_text())
+        self.assertEqual(schema_check.validate(binding, schema), [])
+        self._write(self.PROMPT)
+        self._scan()
+        self.assertEqual(self._read()["paths"], {
+            "skill-tool": "unknown", "native-slash": "observed", "preloaded": "unknown"})
+        self.assertEqual(schema_check.validate(self._binding("slash"), schema), [])
+
+    def test_the_scan_and_read_commands(self):
+        self._session()
+        self._write(self._command("cli"), self._expansion())
+        command = [sys.executable, str(SCRIPT), "--bindings-dir", str(self.bindings)]
+        event = {"session_id": "slash", "transcript_path": str(self.transcript),
+                 "cwd": str(self.cwd)}
+        for payload in (event, {}, [], {**event, "session_id": "no-binding"},
+                        {**event, "session_id": "../slash"}):
+            result = subprocess.run([*command, "--scan-skills"], input=json.dumps(payload),
+                                    text=True, capture_output=True)
+            self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+        self.assertEqual([p.name for p in self.bindings.glob("no-binding*")], [])
+        result = subprocess.run([*command, "--read-skills", "slash", "--transcript",
+                                 str(self.transcript)], text=True, capture_output=True)
+        answer = json.loads(result.stdout)
+        self.assertEqual((answer["complete"], [s["name"] for s in answer["skills"]]),
+                         (True, ["cli"]))
 
 
 if __name__ == "__main__":

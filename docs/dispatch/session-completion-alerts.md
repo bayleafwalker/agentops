@@ -1,5 +1,8 @@
 # Session completion alert consumer
 
+> Retired 2026-09-16 with the agent cockpit: the consumer and its unit were deleted
+> (`aa555d6`). Kept as a historical record; do not configure a caller from it.
+
 This is the AgentOps P4 consumer for the ratified
 `session.completion-observed/v1` stream. ActionQ remains the owner of the
 session fact, producer outbox, served completion log, and ingest authority.

@@ -65,7 +65,7 @@ DEFAULT_ROOTS: tuple[tuple[str, Path], ...] = (
     ("agentops", REPO_ROOT),
     ("sprintctl", DEV / "sprintctl"),
     ("vuoro", DEV / "vuoro" / "contracts"),
-    ("cred-broker", DEV / "cred-broker"),
+    ("cred-broker", DEV / "cred-broker-public"),  # the public GitHub repository, never the private one
     ("sovite", DEV / "sovite"),
 )
 

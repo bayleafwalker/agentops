@@ -9,8 +9,8 @@ are setting up or repairing a host, not at session start. The legacy vscode-shel
 - Plain NixOS VM; `/home/agent` and `/projects/dev` persist. System packages come from
   `gitops-nixos/hosts/devbox/` (no sudo; deploy through the infra path).
 - Python tools: `uv tool install 'name[extras] @ /projects/dev/<repo>/'` as `agent`
-  (lands in `~/.local/bin`). sprintctl needs the `remote` extra, or it fails with
-  "psycopg is not installed".
+  (lands in `~/.local/bin`). sprintctl needs the `served` extra
+  and Python 3.12 or later. The `remote` extra is for database administration only.
 - No cluster tools and no Talos/TrueNAS reach. Its auto-loaded guidance is
   `templates/workspace/CLAUDE.devbox.md`.
 - Shared agent assets: run the tracked `/projects/dev/agentops/scripts/sync-devbox.sh`
@@ -153,7 +153,7 @@ Rationale for the durability table in the workspace `AGENTS.md`:
 `docs/plans/agentops/operative-position-durability-2026-08-29.md`. The shard append-only
 check was retired with `templates/dispatch` on 2026-09-17 (S2 item 6) and restored
 under TS-6 at `scripts/check_append_only_shards.py`, run by
-`.github/workflows/protected-paths.yml`. The producer inventory instrument
+`.github/workflows/protected-paths.yml` and `append-only-shards-push.yml`. The producer inventory instrument
 (`check_producers.py`) is restored at `scripts/check_producers.py` per TS-12 of
 `docs/plans/2026-09-17-target-state.md`: it now scans the top-level contract
 directories (`schemas/`, `model/`, `session-mechanization/`, `environment-record/`,

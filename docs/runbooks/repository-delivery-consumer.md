@@ -161,9 +161,16 @@ continue:
    <execution-id>`, naming the exact execution that was lost.
 
 The consumer reads that execution at its owner and refuses unless it is `failed`,
-`cancelled` or `blocked` with every attempt ended, and was submitted by this
-delivery. It then plans one new execution. The submission key comes from the Work
-run, so the same run can never get a second one. The lost run stays in
+`cancelled` or `blocked` with every attempt either ended or `uncertain`, and was
+submitted by this delivery. An `uncertain` attempt may have had effects, so reconcile
+it first (step 1). The consumer then plans one new execution. The submission key comes
+from the Work run, so the same run can never get a second one.
+
+The work owner allows several successors of one run. Before it submits, the consumer
+therefore lists the caller's newest runs at the execution owner, and refuses with
+`another-execution-of-this-work` if another one for the same packet is still open or
+has completed. Two controllers that check at the same moment are separated only by the
+work lease, which one run holds at a time. The lost run stays in
 `execution_history` and is listed as `predecessor_executions` in the accepted
 evidence. Its usage is not refunded, and the new execution has the packet's full
 cost limit. Repeating the command changes nothing. Executions lost during a
@@ -299,4 +306,7 @@ DISPOSABLE_CONTAINER=1 /opt/execution/bin/python \
   --receipt /tmp/receipt.json
 ```
 
-It needs empty databases, so use a new PostgreSQL container for each run.
+It needs empty databases, so use a new PostgreSQL container for each run. The harness
+removes its root directory, with the run's keys and tokens, when it ends or is stopped;
+`--keep` keeps it for debugging. A killed (`SIGKILL`) run leaves it, so remove both
+containers and their network afterwards (`docker rm -f`, `docker network rm`).

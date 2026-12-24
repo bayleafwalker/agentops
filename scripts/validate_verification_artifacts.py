@@ -111,7 +111,7 @@ def _string_list(value: Any, field: str, path: Path, *, allow_empty: bool = Fals
 
 
 def validate_manifest(value: dict[str, Any], path: Path, root: Path) -> list[dict[str, Any]]:
-    _require(value, ("schema_version", "repo_id", "adoption_level", "routing", "skills", "verification", "hooks"), path)
+    _require(value, ("schema_version", "repo_id", "adoption_level", "routing", "skills", "hooks"), path)
     if value["schema_version"] not in {1, 2}:
         raise ValueError(f"{path}: schema_version must be 1 or 2")
     if value["schema_version"] == 2:
@@ -189,10 +189,13 @@ def validate_manifest(value: dict[str, Any], path: Path, root: Path) -> list[dic
         if not (root / overlay).is_file():
             raise ValueError(f"{path}: overlay does not exist: {overlay}")
 
-    verification = value["verification"]
-    if not isinstance(verification, dict):
-        raise ValueError(f"{path}: verification must be an object")
-    _string_list(verification.get("command_families"), "verification.command_families", path)
+    # Optional: no code selects anything from this section (agentops#2488). Its shape is
+    # still checked while a manifest carries it.
+    if "verification" in value:
+        verification = value["verification"]
+        if not isinstance(verification, dict):
+            raise ValueError(f"{path}: verification must be an object")
+        _string_list(verification.get("command_families"), "verification.command_families", path)
 
     surfaces = value.get("risk_surfaces", [])
     if not isinstance(surfaces, list):

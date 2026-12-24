@@ -1,5 +1,8 @@
 # Dispatch Workflow Topology
 
+This describes the saved workflows as built. `AGENTS.md` does not admit them for new work;
+use the [routing practice](model-routing.md#active-dogfood-practice-2026-11-04).
+
 The stable default is one accountable tract owner with shallow, selective delegation. Neither one
 agent per backlog item nor one frontier-model session for an entire tract is a useful invariant.
 The delegation boundary is the reasoning unit: one invariant, subsystem contract, or tightly
