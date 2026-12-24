@@ -12,6 +12,7 @@ projections are disposable, and keeping only the projection inverts that.
 | `46ba1aac` | 1.0.1 | **PASS** | 1.000 | After the deploy. All eight hard gates and the soft gate. Recovery cost 1.35s. |
 | `d7fc543e` | 1.0.1 | FAIL | 0.722 | The same pre-deploy candidate output, re-scored once acceptance-lab pinned scorer revisions. |
 | `e7876b67` | 1.0.1 | **PASS** | 1.000 | The same post-deploy candidate output, re-scored under pinned scorers. This is the citable one. |
+| `9b53913b` | 2.0.0 | **PASS** | 1.000 | First run on the S6 ledger checkpoint. Both sessions were scripted processes, not models. See below. |
 
 ## Why the last two runs exist
 
@@ -59,3 +60,61 @@ The first `46ba1aac` attempt, before the correction, still recovered the revisio
 scraping a sha out of the response blob rather than by reading a field that means
 "checkpoint". That is why the fallback now marks what it finds as scraped: a probe that
 cannot tell a lucky grep from a recovery will eventually report one as the other.
+
+## Scenario 2.0.0: the S6 ledger checkpoint (agentops#2484)
+
+The probe and scenario 1.0.2 were deleted in `0baa680` (the item names `0799ced`, which did
+not delete them). They scored `handoff/v1`, so they were rebuilt and not restored:
+`scripts/resume_rehearsal.py` and `scripts/acceptance/resume-and-settle.scenario.json`.
+Scores of 1.x and 2.0.0 are not comparable.
+
+`9b53913b` ran on a local throwaway sprintctl 0.33.0 database and a throwaway git
+repository. A scripted predecessor process committed step 1, wrote a `lane.checkpoint` note
+and was killed while still running; its directory was deleted. A second process started from
+the database and the git remote, acknowledged the checkpoint and finished step 2. It was
+scored by acceptance-lab `530e030`.
+
+What this run does not show:
+
+- **No model resumed anything.** The scripted successor always follows the protocol. The run
+  shows that the checkpoint holds enough to continue and that the gates measure it.
+- **The cross-harness leg has not been run.** There is no pass or fail verdict for it, and
+  the TS-8 tripwire has still not been tested.
+- **The served backend was not used.**
+
+### The gates can fail
+
+`resume_rehearsal.py control` repeats the run with one fault each. acceptance-lab scored
+all three FAIL; `controls-2026-12-24.json` lists the hard gates that failed.
+
+| Fault | Score |
+|---|---|
+| The checkpoint has no `worktree_host` | 0.904 |
+| The item was revised after the checkpoint, so its Release digest is stale | 0.923 |
+| The successor never acknowledged the checkpoint | 0.712 |
+
+### Attempt with a model, 2026-12-23
+
+One Claude Code 2.1.357 session (Haiku, 0.0057 USD) was launched as the predecessor. It
+recorded no checkpoint, so nothing was scored. The host has no `bwrap` or `socat`; Claude
+Code switched its sandbox off and then refused each `./tracker` command with "This command
+requires approval". The rig now refuses to launch Claude Code without both tools. With both
+on `PATH`, Claude Code reported its sandbox as enabled; no session has run that way yet.
+
+To run the two model legs from one Claude checkpoint (three short sessions):
+
+    R="python3 scripts/resume_rehearsal.py"
+    $R prepare --rig DIR
+    nix shell nixpkgs#bubblewrap nixpkgs#socat -c $R originate --rig DIR --harness claude --model haiku
+    nix shell nixpkgs#bubblewrap nixpkgs#socat -c $R resume --rig DIR --leg claude --harness claude --model haiku
+    $R resume --rig DIR --leg codex --harness codex --model gpt-6-luna
+    $R emit --rig DIR --leg codex --out candidate.json
+
+Then score each candidate with `acceptlab evaluate --db events.db`. Use a `DIR` outside any
+project, and pass `--deny-write` for each extra directory your Claude settings allow.
+
+### Found on the way
+
+With a local database, `sprintctl next-work --explain --json --include-checkpoints` leaves
+out `checkpointed_unacked` without saying so (0.33.0). The text form lists the item but not
+the note id, Release digest or predecessor. A successor needs `item show --json` for those.

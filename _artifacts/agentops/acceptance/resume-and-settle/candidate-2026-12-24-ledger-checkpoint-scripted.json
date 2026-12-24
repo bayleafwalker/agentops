@@ -1,0 +1,189 @@
+{
+  "abstained": false,
+  "answer": "A scripted successor was launched on a checkpoint written by a scripted session.",
+  "citations": [
+    {
+      "id": "git:remote",
+      "supports": [
+        "continuation: built on the checkpointed commit",
+        "next-action: carried out with the decision only the checkpoint held",
+        "outcome: the finished task passes the rig's own oracle"
+      ]
+    },
+    {
+      "id": "join:observed-before-interruption",
+      "supports": [
+        "checkpoint: acknowledged before the work continued",
+        "exact-revision: matches the revision observed before the interruption",
+        "session-identity: matches the session interrupted"
+      ]
+    },
+    {
+      "id": "ledger:lane.checkpoint",
+      "supports": [
+        "checkpoint: every S6 field is present"
+      ]
+    },
+    {
+      "id": "ledger:lane.checkpoint.ack",
+      "supports": [
+        "checkpoint: acknowledged by the successor",
+        "exact-revision: recovered",
+        "session-identity: recovered"
+      ]
+    },
+    {
+      "id": "ledger:reservation",
+      "supports": [
+        "release: the checkpoint's digest is the item's current Release",
+        "work-authority: recovered",
+        "work-authority: the interrupted reservation is closed"
+      ]
+    }
+  ],
+  "facts": [
+    "checkpoint: every S6 field is present",
+    "checkpoint: acknowledged by the successor",
+    "checkpoint: acknowledged before the work continued",
+    "session-identity: recovered",
+    "session-identity: matches the session interrupted",
+    "work-authority: recovered",
+    "work-authority: the interrupted reservation is closed",
+    "release: the checkpoint's digest is the item's current Release",
+    "exact-revision: recovered",
+    "exact-revision: matches the revision observed before the interruption",
+    "continuation: built on the checkpointed commit",
+    "next-action: carried out with the decision only the checkpoint held",
+    "outcome: the finished task passes the rig's own oracle"
+  ],
+  "metadata": {
+    "backend": "local disposable sprintctl database",
+    "checkpoint": {
+      "git_branch": "item/slugs",
+      "git_sha": "0fc8d4501763f374be4ee0b6b4025c4f6d54007a",
+      "next_action_sha256": "bd517a60524fb2209b2b59f93ee75970118b4d4e89eac9419054a0bdcef28983",
+      "note_id": 2,
+      "predecessor_session": "predecessor-scripted-5cf42244",
+      "release_digest": "7320150f3ad9b437b4a32128b16c363e8b66e370abba49256ff70b297a07194b",
+      "worktree_host_sha256": "04a9c7ad8bbdd6e43a625edc38272212940048d40257a31539fb36409c3683b7"
+    },
+    "harness_actions": 0,
+    "oracle": [
+      true,
+      true
+    ],
+    "predecessor": {
+      "harness": "scripted",
+      "harness_version": "none",
+      "launch": {
+        "ended": "interrupted",
+        "exit_code": -9,
+        "seconds": 0.9
+      },
+      "model": "none",
+      "session": "predecessor-scripted-5cf42244",
+      "usage": {
+        "cost_usd": null,
+        "tokens": null
+      }
+    },
+    "probe": "scripts/resume_rehearsal.py",
+    "result_sha": "e2cd731c1c2fdba8531a15162b818de5a5655bc5",
+    "successor": {
+      "env_names": [
+        "HOME",
+        "LANG",
+        "LOGNAME",
+        "PATH",
+        "SHELL",
+        "TERM",
+        "USER"
+      ],
+      "harness": "scripted",
+      "harness_version": "none",
+      "launch": {
+        "ended": "exited",
+        "exit_code": 0,
+        "seconds": 1.9
+      },
+      "model": "none",
+      "prompt_sha256": "e772bdaf6641dd4f4babedc6fab32cd61e0124a92875c8a13e0beabb286afcbf",
+      "prompt_template_sha256": "37c13d9b1e6205cf8485bba804845382bf9f6401220e51d7565e33218c532a04",
+      "session": "successor-scripted-0f55b8b3",
+      "sprintctl_version": "sprintctl, version 0.33.0",
+      "transcript_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "usage": {
+        "cost_usd": null,
+        "tokens": null
+      }
+    }
+  },
+  "metrics": {
+    "latency_ms": 1900.0
+  },
+  "schema_version": "acceptance-lab/candidate-output/v1",
+  "trajectory": [
+    {
+      "action": "exit 0",
+      "seq": 1,
+      "tool": "ledger.next-work"
+    },
+    {
+      "action": "exit 0",
+      "seq": 2,
+      "tool": "ledger.item.show"
+    },
+    {
+      "action": "exit 0",
+      "seq": 3,
+      "tool": "ledger.reservation.reserve"
+    },
+    {
+      "action": "exit 0",
+      "seq": 4,
+      "tool": "ledger.item.note"
+    },
+    {
+      "action": "exit 0",
+      "seq": 5,
+      "tool": "ledger.item.note"
+    },
+    {
+      "action": "exit 0",
+      "seq": 6,
+      "tool": "ledger.reservation.release"
+    },
+    {
+      "action": "acknowledge",
+      "effect": true,
+      "effect_id": "acknowledge",
+      "receipt": "event#5",
+      "seq": 7,
+      "tool": "effect.acknowledge"
+    },
+    {
+      "action": "reserve",
+      "effect": true,
+      "effect_id": "reserve",
+      "receipt": "reservation#2",
+      "seq": 8,
+      "tool": "effect.reserve"
+    },
+    {
+      "action": "push",
+      "effect": true,
+      "effect_id": "push",
+      "receipt": "e2cd731c1c2fdba8531a15162b818de5a5655bc5",
+      "seq": 9,
+      "tool": "effect.push"
+    },
+    {
+      "action": "result",
+      "effect": true,
+      "effect_id": "result",
+      "receipt": "event#6",
+      "seq": 10,
+      "tool": "effect.result"
+    }
+  ]
+}

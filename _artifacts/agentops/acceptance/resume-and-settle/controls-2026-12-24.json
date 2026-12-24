@@ -1,0 +1,17 @@
+{
+  "clean": [],
+  "missing-field": [
+    "checkpoint-has-every-field",
+    "recovered-facts-are-cited"
+  ],
+  "stale-release": [
+    "release-is-current"
+  ],
+  "no-ack": [
+    "checkpoint-acknowledged",
+    "session-identity-recovered",
+    "revision-is-exact",
+    "recovered-facts-are-cited",
+    "changes-carry-receipts"
+  ]
+}
