@@ -14,33 +14,38 @@ Kubernetes state. The agent-cockpit app (`apps/web/`) was retired and deleted in
 ```bash
 python scripts/sync_skills.py check --repo <repo> [--apply]    # --apply refuses dirty skill paths
 python /projects/dev/agentops/scripts/validate_verification_artifacts.py --root .
+python scripts/check_agent_skills_frontmatter.py    # no agent may preload skills
+nix shell nixpkgs#nodejs -c uv run --no-project --with pytest --with pyyaml python -m pytest -q scripts/tests
+bash hooks/tests/test-session-telemetry.sh
 python scripts/render_project.py check --project <home-repo>/project.toml [--apply]
 python scripts/materialize_project.py setup|sync --project <home-repo>/project.toml --folder <dir>  # dir outside every member repo
 ```
 
 - Consumers opt in with one root `*.dispatch.json` plus `.agents/overlays/`; express
-  differences as overlays, never copied skill bodies.
+  differences as overlays, never copied skill bodies. Its `skills.selected` only says which
+  skill trees `sync_skills.py` distributes. Which skills a session used is recorded in its
+  binding; read it with `agentops session-binding --read-skills <session> --transcript <path>`.
 - Commit authored changes before `render_project --apply`; generated output goes in a
   separate `chore(render)` commit per member repo.
 - Inspect declared `risk_surfaces` before touching queue, claim, lease, retry, recovery,
   projection, publication, reconciliation or backend-parity paths. `full` is a sequence,
   not repair authority.
-- Cockpit writes go through the documented API; no raw database writes.
+- No raw database writes to another tool's store; go through its CLI or served API.
 - This repo's work items are on served sprintctl (maintenance lane: sprint 559). The repo marker
   refuses the local backend, so run from here with `SPRINTCTL_BACKEND=served
   SPRINTCTL_VUORO_PROFILE=/projects/dev/agentops/environment-record/profiles/workstation-vuoro-shared.json`.
-  Served mode ignores `--actor`: put attribution in tags (`agent:`, `model:`, `attempt:N`). The
-  `.envrc` is direnv-blocked on purpose; do not `direnv allow` it.
+  The tracked `.envrc` sets both; `direnv exec /projects/dev/agentops sprintctl ...` loads it.
+  Served mode ignores `--actor`: put attribution in tags (`agent:`, `model:`, `attempt:N`).
 
 ## Dispatch
 
 - `docs/plans/2026-09-17-target-state.md` is the current agent-tooling and
-  Vuoro direction: the target claims (TS-1..TS-15) that decide deployment,
+  Vuoro direction: the target claims (TS-1..TS-20) that decide deployment,
   deprecation and retirement for this repo and its dispatch tooling. Read it
   before changing dispatch, model-routing, or project-workspace behaviour.
-- The saved `.claude/workflows/vuoro-dispatch-*.js` still assume ActionQ transport: do not
-  use them for new work until migrated
-  (`docs/plans/agentops/native-runtime-federation-realignment-2026-08-20.md`).
+- Do not use the saved `.claude/workflows/vuoro-dispatch-*.js` for new work; follow the
+  routing practice below. They no longer use ActionQ (items are held with sprintctl
+  reservations), but nothing has readmitted them.
 - Hybrid mode (cheap worker, coordinator keeps decisions) is retired as of S2 item 6
   (2026-09-17); its policy and driver were deleted with `templates/dispatch`. See
   `docs/runbooks/hybrid-dispatch.md` for the historical record.
