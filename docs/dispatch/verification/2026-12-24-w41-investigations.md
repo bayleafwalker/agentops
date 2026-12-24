@@ -194,8 +194,7 @@ Gaps:
 
 Run it with a disposable database and sprintctl installed:
 `SPRINTCTL_TEST_PG_URL=... python -m pytest scripts/qualification/managed_workflow_owners.py`.
-**This file does not run in CI yet**: the `repository-delivery-owners` job in
-`scripts-tests.yml` names its files explicitly and needs this one added.
+CI runs it in the `repository-delivery-owners` job of `scripts-tests.yml`.
 
 ## R6: browser login boundary (#2652)
 
