@@ -69,6 +69,8 @@ jobs:
         run: python -m pytest -q scripts/context_economy
       - name: agentops.dispatch.json validates against the schema (stale observed digests warn)
         run: python3 scripts/validate_dispatch_manifest.py --digests-warn agentops.dispatch.json
+      - name: no agent definition preloads skills (no observer would record them)
+        run: python3 scripts/check_agent_skills_frontmatter.py .claude/agents
       - name: every plan file is in the plan register
         run: python3 scripts/plan_register.py --check
       - name: operator command packages are well formed

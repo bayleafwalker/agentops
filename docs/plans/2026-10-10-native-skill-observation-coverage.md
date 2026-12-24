@@ -427,12 +427,12 @@ uses the value; shape checks are listed separately.
 |---|---|---|---|
 | `skills.selected` | `sync_skills.py` | both validators; `risk_surfaces[].skills` must be a subset | keep: distribution configuration |
 | `skills.overlays` | saved workflow prompts | both validators | keep |
-| `verification` | saved workflow prompts name its commands | `validate_verification_artifacts.py`, schema | removable once the prompts read `AGENTS.md` |
+| `verification` | saved workflow prompts name its commands | `validate_verification_artifacts.py`, schema | optional; removed here, commands moved to `AGENTS.md` |
 | `risk_surfaces` | `jev_shadow.py`, saved workflow prompts, `AGENTS.md`; vuoro `scripts/verification_profile.py` | `validate_verification_artifacts.py`, which homelab-gitops-template CI runs from agentops `main` and vuoro CI runs pinned | live; move, never drop |
 | `hybrid.protected_paths` | `check_protected_paths.py`, `dispatch_publish_check.py`; vuoro `scripts/verification_profile.py` | schema | live safety check; move, never drop |
 | `hybrid.hand_pass_actors` | `check_protected_paths.py` | schema | moves with `protected_paths` |
-| `hybrid.enabled`, `worker_routes`, `commands` | none here; actionq tests read their own manifest | schema `required` | removable from this repository |
-| `hybrid` worktree, timeout, cost and token limits | none | schema | removable from this repository |
+| `hybrid.enabled`, `worker_routes`, `commands` | none here; actionq tests read their own manifest | schema, optional | removed here |
+| `hybrid` worktree, timeout, cost and token limits | none | schema | removed here |
 
 `sync_skills.py`, `validate_dispatch_manifest.py` and the schema therefore all still have live
 readers and stay.
