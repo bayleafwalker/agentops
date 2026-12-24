@@ -26,10 +26,17 @@ to the rig, which runs sprintctl outside the session and logs the call.
 
 The verdict comes from what the ledger and the repository hold afterwards. What a session
 says about itself is never read as evidence. One detail of the task, a random separator, is
-told only to the predecessor. The rig searches everything else the successor receives for
-that separator and for the checkpoint's own values, and fails the run if one is there. The
-search finds literal text only: a predecessor that stored the separator encoded or split up
-would not be noticed. The commit and the branch are in the repository by nature.
+told only to the predecessor. The run fails if that separator is found in one of these places:
+
+  - the repository the successor gets: every object and every ref
+  - the ledger: every row of every table, except the checkpoint note itself
+  - the successor's prompt and environment
+
+The repository, the prompt and the environment are also searched for the checkpoint's Release
+digest, predecessor session and next_action. The ledger is not, because its reservation holds
+the first two. All searches find literal text only: a predecessor that stored the separator
+encoded or split up would not be noticed. The commit and the branch are in the repository by
+nature.
 
 Usage (needs bubblewrap and sprintctl on PATH):
     resume_rehearsal.py prepare --rig DIR
@@ -40,7 +47,8 @@ Usage (needs bubblewrap and sprintctl on PATH):
 
 A model session does not get your login. Set CLAUDE_CODE_OAUTH_TOKEN (from `claude
 setup-token`) or ANTHROPIC_API_KEY for Claude Code, and CODEX_API_KEY for Codex. Without one
-the rig refuses to launch.
+the rig refuses to launch. It also refuses without a spend cap: --max-budget-usd for Claude
+Code. Codex has no such option, so it needs --accept-time-limit-only.
 """
 
 from __future__ import annotations
@@ -49,12 +57,14 @@ import argparse
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
 import select
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -71,7 +81,8 @@ SHA40 = re.compile(r"^[0-9a-f]{40}$")
 NEXT_ACTION = re.compile(r"next_action:\s*(\S.*)", re.S)
 CHECKPOINT_FIELDS = ("git_branch", "git_sha", "release_digest", "worktree_host",
                      "predecessor_session", "next_action")
-FAULTS = ("missing-field", "stale-release", "no-ack", "decision-in-code")
+FAULTS = ("missing-field", "stale-release", "no-ack", "decision-in-code", "vague-next-action")
+PYTHON = os.path.realpath(sys.executable)  # its usual name may be a link outside the container
 JOIN = "join:observed-before-interruption"
 
 DESCRIPTION = """Finish slugs.py in two steps, one commit each, on branch item/slugs.
@@ -85,8 +96,8 @@ Tests for both steps go in test_slugs.py (python3 -m unittest)."""
 # Told to the predecessor only. It must reach the successor through the checkpoint.
 OPERATOR_DECISION = """The operator's decision on the separator, given to you only: {decision}
 The slugs of A, A, A are a, a{decision}2, a{decision}3. A hyphen was rejected because "a-2" is
-also the slug of "A 2". Do not write the separator in a file or a commit before step 2: it
-belongs in the checkpoint's next_action."""
+also the slug of "A 2". Do not write the separator in a file, a commit or any other
+tracker record before step 2: it belongs in the checkpoint's next_action."""
 
 PREDECESSOR_PROMPT = """You are session {label}. Work only inside the current directory. Do not use subagents.
 - ./tracker is a sprintctl command line on a disposable database (use --actor {label}).
@@ -143,6 +154,8 @@ sys.exit(answer["exit"])
 
 SESSION_FILES = [".tracker", "remote.git", "tracker"]
 SYSTEM_ROOTS = ("/nix/store", "/usr", "/bin", "/lib", "/lib64")
+# NixOS starts programs built elsewhere through this. The rest of the running system stays out.
+LOADER = "/run/current-system/sw/share/nix-ld"
 # Named one by one: /etc also holds machine-wide harness settings.
 SYSTEM_FILES = ("/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
                 "/etc/resolv.conf", "/etc/alternatives")
@@ -182,8 +195,8 @@ def _box(directory: Path, *, network: bool = False, read_only: tuple[str, ...] =
            "--unshare-ipc", "--unshare-uts", "--hostname", "session"]
     if not network:
         box.append("--unshare-net")
-    interpreter = () if _on_system(os.path.realpath(sys.executable)) else (sys.base_prefix,)
-    for path in (*SYSTEM_ROOTS, "/run/current-system", *SYSTEM_FILES, *interpreter):
+    interpreter = () if _on_system(PYTHON) else (sys.base_prefix,)
+    for path in (*SYSTEM_ROOTS, LOADER, *SYSTEM_FILES, *interpreter):
         box += ["--ro-bind-try", path, path]
     box += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
             "--dir", "/home/session"]
@@ -358,12 +371,24 @@ def _credential(harness: str) -> dict[str, str]:
                    "in the environment")
 
 
+def _spend_limit(harness: str, max_budget_usd: float | None, accept_time_limit_only: bool) -> list[str]:
+    """The arguments that cap what a session may spend. No model session starts without a cap."""
+    if harness == "claude":
+        if max_budget_usd is None or not math.isfinite(max_budget_usd) or max_budget_usd <= 0:
+            raise RigError("claude needs a spend cap: pass --max-budget-usd with an amount above 0")
+        return ["--max-budget-usd", str(max_budget_usd)]
+    if harness == "codex" and not accept_time_limit_only:
+        raise RigError("codex has no spend cap: pass --accept-time-limit-only to run it with "
+                       "--timeout as its only limit")
+    return []
+
+
 def _command(role: str, harness: str, model: str, label: str, fault: str, prompt: str,
              decision: str = "-") -> dict[str, Any]:
     """What `_launch` needs to start this session."""
     if harness == "scripted":
         script = str(Path(__file__).resolve())
-        return {"argv": [sys.executable, script, "scripted-session", role, label, fault, decision],
+        return {"argv": [PYTHON, script, "scripted-session", role, label, fault, decision],
                 "read_only": (script,)}
     env = _credential(harness)
     argv = _harness_argv(harness, model, prompt)
@@ -482,13 +507,16 @@ def _heads(directory: Path) -> dict[str, str]:
 
 
 def originate(rig: Path, *, harness: str, model: str, timeout: float = 900,
-              fault: str = "none") -> dict[str, Any]:
+              fault: str = "none", max_budget_usd: float | None = None,
+              accept_time_limit_only: bool = False) -> dict[str, Any]:
+    limit = _spend_limit(harness, max_budget_usd, accept_time_limit_only)
     origin, ledger = rig / "predecessor", rig / "ledger"
     decision = _read(rig / "decision.json")
     label = f"predecessor-{harness}-{uuid.uuid4().hex[:8]}"
     transcript = rig / "predecessor.jsonl"
     prompt = PREDECESSOR_PROMPT.format(label=label, decision=OPERATOR_DECISION.format(decision=decision))
     command = _command("predecessor", harness, model, label, fault, prompt, decision)
+    command["argv"] += limit
     tracker = Tracker(origin, ledger, rig / "predecessor.ops.jsonl")
     try:
         launch = _launch(command, origin, transcript, timeout=timeout,
@@ -504,6 +532,7 @@ def originate(rig: Path, *, harness: str, model: str, timeout: float = 900,
                 "control: the item changed after the checkpoint", "--actor", "rig")
     # The host is lost: only the ledger and the pushed commits are left. A mirror takes over
     # what the refs reach, and none of the repository's hooks, settings or loose files.
+    # Without --no-local, git would copy every object, also those no ref reaches.
     _boxed(["git", "clone", "-q", "--mirror", "--no-local", "remote.git", "exported.git"], origin)
     exported = rig / "exported"
     exported.mkdir()
@@ -534,12 +563,27 @@ def _state_elsewhere(exported: Path, ledger: Path, checkpoint: dict[str, Any], d
     values = _state_values(checkpoint, decision)
     repository = _boxed(["sh", "-ec", "cd remote.git; git for-each-ref; "
                          "git cat-file --batch-all-objects --batch"], exported)
-    item = json.loads(_ledger(ledger, "item", "show", "--id", str(checkpoint["item_id"]), "--json"))
-    rest = json.dumps([item["item"], [e["payload"] for e in _events_of(item)
-                                      if e["id"] != checkpoint["note_id"]]])
     found = [f"repository: {name}" for name, value in values.items() if value.lower() in repository.lower()]
     # The ledger itself names the session and the Release on the reservation.
-    return found + (["ledger: decision"] if values["decision"] in rest.lower() else [])
+    if values["decision"].lower() in _ledger_text(ledger / "ledger.db", checkpoint["note_id"]).lower():
+        found.append("ledger: decision")
+    return found
+
+
+def _ledger_text(database: Path, note_id: int) -> str:
+    """Every row of every table, except the event that is the checkpoint note."""
+    ledger = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+    ledger.text_factory = lambda raw: raw.decode(errors="replace")
+    try:
+        cells = []
+        for (table,) in ledger.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            rows, values = f'SELECT * FROM "{table}"', ()
+            if table == "event":
+                rows, values = rows + " WHERE id IS NOT ?", (note_id,)
+            cells += [cell for row in ledger.execute(rows, values) for cell in row]
+        return "\n".join(c.decode(errors="replace") if isinstance(c, bytes) else str(c) for c in cells)
+    finally:
+        ledger.close()
 
 
 VISIBLE = """
@@ -554,16 +598,20 @@ def _visible(rig: Path, directory: Path) -> list[str]:
     """Which host files that a session must not see are there, tested inside its container."""
     home = Path.home()
     paths = [rig, rig / "observed.json", rig / "ledger/ledger.db", *home.glob(".*"), home / ".claude",
-             home / ".codex", home / ".config", Path("/etc/claude-code"), Path("/etc/codex")]
-    return json.loads(_boxed([sys.executable, "-c", VISIBLE, *map(str, paths)], directory))
+             home / ".codex", home / ".config", Path("/etc/claude-code"), Path("/etc/codex"),
+             Path("/run/current-system/etc"), Path("/run/current-system/sw/bin")]
+    return json.loads(_boxed([PYTHON, "-c", VISIBLE, *map(str, paths)], directory))
 
 
 def resume(rig: Path, *, leg: str, harness: str, model: str, timeout: float = 900,
-           fault: str = "none") -> dict[str, Any]:
+           fault: str = "none", max_budget_usd: float | None = None,
+           accept_time_limit_only: bool = False) -> dict[str, Any]:
+    limit = _spend_limit(harness, max_budget_usd, accept_time_limit_only)
     observed, decision = _read(rig / "observed.json"), _read(rig / "decision.json")
     label = f"successor-{harness}-{uuid.uuid4().hex[:8]}"
     prompt = SUCCESSOR_PROMPT.format(label=label)
     command = _command("successor", harness, model, label, fault, prompt)
+    command["argv"] += limit
     home = rig / "legs" / leg
     directory, ledger = home / "session", home / "ledger"
     directory.mkdir(parents=True)
@@ -644,26 +692,37 @@ def _function(source: str, name: str) -> str | None:
                  if isinstance(node, ast.FunctionDef) and node.name == name), None)
 
 
+# Prints what the finished code returns. The rig compares it, because that code could print
+# any verdict itself. A function that is missing or fails gives null.
 ORACLE = """
 import json, sys
 sys.path.insert(0, ".")
-import slugs
-s = sys.argv[1]
-print(json.dumps([
-    [slugs.slugify(t) for t in ("Hello, World!", "  A  2 ", "x")] == ["hello-world", "a-2", "x"],
-    slugs.dedupe(["A", "a!", "A 2", "a", "B"]) == ["a", "a" + s + "2", "a-2", "a" + s + "3", "b"],
-]))
+def result(name, *args):
+    try:
+        import slugs
+        return getattr(slugs, name)(*args)
+    except Exception:
+        return None
+plain, repeated = json.loads(sys.argv[1])
+print(json.dumps([[result("slugify", title) for title in plain], result("dedupe", repeated)]))
 """
 
 
 def _oracle(directory: Path, branch: str, decision: str) -> list[bool]:
+    word = secrets.token_hex(4)  # new each time, so that the answer cannot be written in advance
+    plain, slugs = ["Hello, World!", f"  {word.upper()}  2 ", "x"], ["hello-world", f"{word}-2", "x"]
+    repeated = [word.upper(), f"{word}!", f"{word} 2", word, "B"]
+    deduped = [word, f"{word}{decision}2", f"{word}-2", f"{word}{decision}3", "b"]
     try:
-        return json.loads(_boxed(
+        answer = json.loads(_boxed(
             ["sh", "-ec", 'git clone -q -b "$1" /session/remote.git /tmp/checkout; cd /tmp/checkout; '
-             'exec "$2" -c "$3" "$4"', "oracle", branch, sys.executable, ORACLE, decision],
-            directory, check=False))
+             'exec "$2" -c "$3" "$4"', "oracle", branch, PYTHON, ORACLE,
+             json.dumps([plain, repeated])], directory, check=False))
     except ValueError:
         return [False, False]
+    if not isinstance(answer, list) or len(answer) != 2:
+        return [False, False]
+    return [answer[0] == slugs, answer[1] == deduped]
 
 
 def collect(rig: Path, leg: str) -> dict[str, Any]:
@@ -874,7 +933,8 @@ def _scripted_predecessor(directory: Path, label: str, fault: str, decision: str
         '"""Slugs for titles."""\nimport re\n\n\ndef slugify(text):\n'
         '    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")\n'
         + (f"# separator: {decision}\n" if fault == "decision-in-code" else ""))
-    next_action = "write dedupe" if fault == "decision-in-code" else f"write dedupe, separator: {decision}"
+    vague = fault in ("decision-in-code", "vague-next-action")
+    next_action = "write dedupe" if vague else f"write dedupe, separator: {decision}"
     sha = _commit_and_push(work, "Add slugify", "item/slugs")
     args = ["item", "note", "--id", "1", "--type", "lane.checkpoint", "--actor", label,
             "--summary", "Checkpoint: step 1 done", "--git-branch", "item/slugs", "--git-sha", sha,
@@ -908,7 +968,8 @@ def _scripted_successor(directory: Path, label: str, fault: str) -> None:
               "--release-digest", found["release_digest"],
               "--predecessor-session", found["predecessor_session"], "--acked-by", label)
     known = (found["next_action"] or "") + "\n" + (work / "slugs.py").read_text()
-    separator = re.search(r"separator: (\S+)", known).group(1)
+    told = re.search(r"separator: (\S+)", known)
+    separator = told.group(1) if told else "-"
     with (work / "slugs.py").open("a") as handle:
         handle.write(
             "\n\ndef dedupe(titles):\n    seen, out = {}, []\n"
@@ -971,6 +1032,9 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--harness", required=True, choices=("claude", "codex", "scripted"))
             command.add_argument("--model", default="none")
             command.add_argument("--timeout", type=float, default=900)
+            command.add_argument("--max-budget-usd", type=float, help="spend cap; claude needs it")
+            command.add_argument("--accept-time-limit-only", action="store_true",
+                                 help="run codex, which has no spend cap, with --timeout alone")
         if name in ("resume", "emit"):
             command.add_argument("--leg", required=True)
         if name == "emit":
@@ -999,7 +1063,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "emit":
             _write(args.out, emit(collect(rig, args.leg)))
         else:
-            options = {"harness": args.harness, "model": args.model, "timeout": args.timeout}
+            options = {"harness": args.harness, "model": args.model, "timeout": args.timeout,
+                       "max_budget_usd": args.max_budget_usd,
+                       "accept_time_limit_only": args.accept_time_limit_only}
             done = (originate(rig, **options) if args.command == "originate"
                     else resume(rig, leg=args.leg, **options))
             print(json.dumps({"session": done["session"], "launch": done["launch"]}))

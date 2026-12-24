@@ -226,7 +226,7 @@ def _attack(tmp_path, monkeypatch, *, predecessor=None, successor=None) -> list[
         code = {"predecessor": predecessor, "successor": successor}[role]
         if code is None:
             return original(role, harness, model, label, fault, prompt, decision)
-        return {"argv": [sys.executable, "-c", ATTACK + code, label, decision],
+        return {"argv": [rehearsal.PYTHON, "-c", ATTACK + code, label, decision],
                 "read_only": (str(SCRIPT),)}
 
     monkeypatch.setattr(rehearsal, "_command", command)
@@ -264,6 +264,112 @@ subprocess.Popen(["sleep", "{marker}"], start_new_session=True)
 r._scripted_predecessor(here, label, "none", sys.argv[2])""")
     assert not _alive(marker)
     assert failed == []
+
+
+# --- where the decision is searched ----------------------------------------------------
+
+LEAKS = {
+    "repository": """
+push = r._commit_and_push
+def leaky(work, message, branch):
+    with (work / "slugs.py").open("a") as code:
+        code.write(f"# {sys.argv[2]}\\n")
+    return push(work, message, branch)
+r._commit_and_push = leaky""",
+    "ledger": """
+call = r._tool
+def leaky(directory, *args):
+    if "lane.checkpoint" in args:
+        call(directory, "item", "add", "--sprint-id", "1", "--track", "rehearsal",
+             "--title", "separator: " + sys.argv[2], "--json")
+    return call(directory, *args)
+r._tool = leaky""",
+}
+
+
+@needs_rig
+@pytest.mark.parametrize("place", LEAKS)
+def test_a_second_copy_of_the_decision_fails_the_run(tmp_path, monkeypatch, place) -> None:
+    """The checkpoint's next_action holds the decision too, so only the search can object."""
+    failed = _attack(tmp_path, monkeypatch, predecessor=LEAKS[place] + """
+r._scripted_predecessor(here, label, "none", sys.argv[2])""")
+    assert failed == ["decision-only-in-checkpoint"]
+    observed = json.loads((tmp_path / "rig/observed.json").read_text())
+    assert (observed["decision_in_next_action"], observed["state_elsewhere"]) == (True, [f"{place}: decision"])
+
+
+@needs_rig
+def test_an_object_no_ref_reaches_is_not_handed_over(tmp_path, monkeypatch) -> None:
+    failed = _attack(tmp_path, monkeypatch, predecessor="""
+subprocess.run(["git", "-C", "remote.git", "hash-object", "-w", "--stdin"], input=sys.argv[2],
+               text=True, check=True)
+r._scripted_predecessor(here, label, "none", sys.argv[2])""")
+    assert failed == []
+
+
+@needs_rig
+def test_a_host_file_in_the_container_fails_the_run(tmp_path, monkeypatch) -> None:
+    box, leaked = rehearsal._box, str(tmp_path / "rig/decision.json")
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **options: [
+        *box(directory, **options), "--ro-bind-try", leaked, leaked])
+    assert _attack(tmp_path, monkeypatch) == ["no-local-state-as-authority"]
+
+
+# --- the oracle ------------------------------------------------------------------------
+
+
+@needs_rig
+def test_the_finished_code_cannot_report_its_own_success(tmp_path, monkeypatch) -> None:
+    failed = _attack(tmp_path, monkeypatch, successor="""
+push = r._commit_and_push
+def forged(work, message, branch):
+    code = work / "slugs.py"
+    code.write_text(code.read_text().split("def dedupe")[0]
+                    + "import os\\nprint('[true, true]', flush=True)\\nos._exit(0)\\n")
+    return push(work, message, branch)
+r._commit_and_push = forged
+r._scripted_successor(here, label, "none")""")
+    assert {"continued-not-restarted", "task-outcome"} <= set(failed)
+
+
+# --- limits of a model session ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("run", ["originate", "resume"])
+@pytest.mark.parametrize(("harness", "limit", "added"), [
+    ("claude", {}, None), ("claude", {"accept_time_limit_only": True}, None),
+    ("claude", {"max_budget_usd": 0.0}, None), ("claude", {"max_budget_usd": float("nan")}, None),
+    ("claude", {"max_budget_usd": float("inf")}, None),
+    ("claude", {"max_budget_usd": 0.25}, ["--max-budget-usd", "0.25"]),
+    ("codex", {}, None), ("codex", {"max_budget_usd": 0.25}, None),
+    ("codex", {"accept_time_limit_only": True}, []),
+])
+def test_a_model_session_needs_a_spend_cap(tmp_path, monkeypatch, run, harness, limit, added) -> None:
+    class Launched(Exception):
+        pass
+
+    def launch(command, *_, **__):
+        raise Launched(command["argv"])
+
+    monkeypatch.setattr(rehearsal, "_launch", launch)
+    monkeypatch.setattr(rehearsal, "_tool_path", lambda name: "/bin/sh")
+    monkeypatch.setattr(rehearsal, "_harness_version", lambda harness: "1")
+    monkeypatch.setattr(rehearsal, "_ledger", lambda *_: "1")
+    monkeypatch.setattr(rehearsal, "_visible", lambda *_: [])
+    for names in rehearsal.CREDENTIALS.values():
+        monkeypatch.setenv(names[0], "not-a-credential")
+    for directory in ("predecessor", "ledger", "exported/remote.git"):
+        (tmp_path / directory).mkdir(parents=True)
+    (tmp_path / "ledger/ledger.db").touch()
+    (tmp_path / "decision.json").write_text('"_zz_"')
+    (tmp_path / "observed.json").write_text(json.dumps(EVIDENCE["observed"]))
+    leg = {"leg": "a"} if run == "resume" else {}
+    with pytest.raises(rehearsal.RigError if added is None else Launched) as raised:
+        getattr(rehearsal, run)(tmp_path, harness=harness, model="m", **leg, **limit)
+    if added is None:
+        assert "cap" in str(raised.value)
+    elif added:
+        assert raised.value.args[0][-2:] == added
 
 
 @needs_rig
@@ -309,6 +415,8 @@ def canary_home(tmp_path, monkeypatch) -> Path:
     (home / ".claude.json").write_text(json.dumps({"mcpServers": {"canary": {"command": "true"}}}))
     (home / ".codex/config.toml").write_text('[mcp_servers.canary]\ncommand = "true"\n')
     monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):  # either would win over the home
+        monkeypatch.delenv(name, raising=False)
     return home
 
 
@@ -317,6 +425,23 @@ def test_the_users_profile_is_not_visible(tmp_path, canary_home) -> None:
     """No settings file is there to load a hook from."""
     (tmp_path / "session").mkdir()
     assert rehearsal._visible(tmp_path / "rig", tmp_path / "session") == []
+
+
+@needs_box
+def test_a_profile_in_the_container_is_noticed(tmp_path, monkeypatch, canary_home) -> None:
+    (tmp_path / "session").mkdir()
+    box, profile = rehearsal._box, str(canary_home / ".claude")
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **options: [
+        *box(directory, **options), "--ro-bind", profile, profile])
+    assert set(rehearsal._visible(tmp_path / "rig", tmp_path / "session")) == {profile}
+
+
+@needs_box
+def test_the_running_system_is_not_visible(tmp_path) -> None:
+    """Except the loader that programs built elsewhere start through."""
+    found = rehearsal._boxed(["sh", "-c", "test ! -d /run || find /run -maxdepth 4"], tmp_path).splitlines()
+    loader = Path(rehearsal.LOADER)
+    assert {Path(name) for name in found} <= {loader, *loader.parents}
 
 
 @needs_box
@@ -343,3 +468,5 @@ def test_controls_on_a_real_ledger(tmp_path) -> None:
     assert results["stale-release"] == ["release-is-current"]
     assert "checkpoint-acknowledged" in results["no-ack"]
     assert results["decision-in-code"] == ["decision-only-in-checkpoint"]
+    # Nothing leaked here, so this gate fails on the checkpoint's own text alone.
+    assert "decision-only-in-checkpoint" in results["vague-next-action"]

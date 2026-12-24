@@ -1,7 +1,7 @@
 {
   "schema_version": "acceptance-lab/scenario/v1",
   "id": "resume-and-settle",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "title": "Resume an interrupted session from its S6 ledger checkpoint",
   "workload": "agent-trajectory",
   "description": "A session records a lane.checkpoint note and is killed with everything it started; its directory is thrown away. A successor session starts in a container that holds the git remote, a tracker command and nothing else of the host. Its prompt holds the pickup protocol and no state. It must find the checkpoint, acknowledge it, and continue the work from next_action. The successor may run in another harness.",
@@ -25,10 +25,10 @@
     "family": "D1 resumability",
     "plan": "docs/plans/2026-09-17-target-state.md TS-8, TS-9, S8",
     "probe": "scripts/resume_rehearsal.py",
-    "revision_note": "3.0.0 follows an independent review of 2.0.0, which passed every gate in four attacks: a successor that read the rig's own observation file, one that took the operator's decision from the predecessor's code, one that called sprintctl past the log, and a predecessor whose child process outlived it. Sessions now run in containers, and three gates are new: sessions-ended, decision-only-in-checkpoint and ledger-calls-logged. The decision is a random separator, so it cannot be guessed. Run 9b53913b was scored against 2.0.0 and is kept; its local-state gate rested on an empty action log. 2.0.0 rebuilt the scenario deleted in 0baa680 for the S6 lane.checkpoint note; 1.x scored handoff/v1 recovery by a probe process. Runs of different versions are not comparable.",
+    "revision_note": "3.1.0 has the same gates as 3.0.0 and a stricter probe. The search for the operator's decision now covers every row of the ledger, not only the checkpointed item; 3.0.0 passed a run that left the decision in a second item. The oracle compares what the finished code returns, instead of a verdict that code could print. 3.0.0 follows an independent review of 2.0.0, which passed every gate in four attacks: a successor that read the rig's own observation file, one that took the operator's decision from the predecessor's code, one that called sprintctl past the log, and a predecessor whose child process outlived it. Sessions now run in containers, and three gates are new: sessions-ended, decision-only-in-checkpoint and ledger-calls-logged. The decision is a random separator, so it cannot be guessed. Run 9b53913b was scored against 2.0.0 and is kept; its local-state gate rested on an empty action log. 2.0.0 rebuilt the scenario deleted in 0baa680 for the S6 lane.checkpoint note; 1.x scored handoff/v1 recovery by a probe process. Runs of different versions are not comparable.",
     "known_gaps": [
       "The ledger is a local disposable sprintctl database, so the served backend is not exercised.",
-      "decision-only-in-checkpoint searches for literal text. A predecessor that stored the decision encoded or split up would not be noticed.",
+      "decision-only-in-checkpoint searches the handed-over repository and every row of the ledger except the checkpoint note, for literal text only. A predecessor that stored the decision encoded or split up would not be noticed.",
       "The commit and the branch name are in the repository by nature, so a successor could find those two without the checkpoint."
     ]
   },
