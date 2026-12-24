@@ -8,6 +8,8 @@ the thread is already open in. The rest are rofi menus over the same list. It ow
 agent behaviour; the one thing it records is which threads had a window (``save``).
 
   agentops workbench list [--days N] [--json]    threads active in the last N days (7)
+  agentops workbench presence                   bounded session metadata for this host
+  agentops workbench fleet [--host ALIAS]        local and explicitly selected SSH hosts
   agentops workbench open <tool>:<id>            focus its window, or reopen it in kitty
   agentops workbench pick                        choose a thread, then open it
   agentops workbench menu                        pick, plus rows for the three below
@@ -42,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -58,6 +61,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping
 
 from workbench_desk import Desk
+import workbench_presence as presence
 
 TOOLS = ("codex", "claude", "opencode")
 RESUME = {
@@ -450,20 +454,35 @@ def parse_time(value: str) -> float | None:
 # Index
 # ---------------------------------------------------------------------------
 
-def pending_ci(stores: Stores, now: float) -> dict[str, str]:
+def pending_ci(stores: Stores, now: float, coverage: dict[str, str] | None = None) -> dict[str, str]:
     """thread key -> CI target, for ci-wake waiters that have not finished."""
     out: dict[str, str] = {}
-    if not stores.ci_wake.is_dir():
+    try:
+        paths = [path for path in stores.ci_wake.iterdir() if path.suffix == ".json"]
+    except FileNotFoundError:
+        if coverage is not None:
+            coverage['ci-wake'] = 'not-found'
         return out
-    for path in stores.ci_wake.glob("*.json"):
+    except OSError:
+        if coverage is not None:
+            coverage['ci-wake'] = 'unavailable'
+        return out
+    if coverage is not None:
+        coverage['ci-wake'] = 'observed'
+    for path in paths:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             wakes = str(data.get("wakes") or "")
             if data.get("outcome") or ":" not in wakes:
                 continue  # finished, or waking a foreground caller rather than a thread
-            if now - float(data.get("updated") or data.get("started") or 0) > 86400:
+            updated = float(data.get("updated") or data.get("started"))
+            if not math.isfinite(updated) or updated < 0 or updated > now + presence.FUTURE_SECONDS:
+                raise ValueError('invalid waiter time')
+            if now - updated > 86400:
                 continue  # a waiter that stopped recording a day ago is not waiting
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            if coverage is not None:
+                coverage['ci-wake'] = 'partial'
             continue  # bookkeeping only: a bad file must not break the listing
         out[wakes] = clean(data.get("target") or "CI", 80)
     return out
@@ -472,7 +491,8 @@ def pending_ci(stores: Stores, now: float) -> dict[str, str]:
 def collect(stores: Stores, *, tools: Iterable[str] = TOOLS, since: float = 0,
             ids: Mapping[str, set[str]] | None = None, hidden: bool = False,
             archived: bool = False, now: float | None = None,
-            warn: Callable[[str], None] | None = None) -> list[Thread]:
+            warn: Callable[[str], None] | None = None,
+            coverage: dict[str, str] | None = None) -> list[Thread]:
     now = time.time() if now is None else now
     warn = warn or (lambda msg: print(f"workbench: {msg}", file=sys.stderr))
     threads: list[Thread] = []
@@ -480,18 +500,30 @@ def collect(stores: Stores, *, tools: Iterable[str] = TOOLS, since: float = 0,
         wanted = None if ids is None else ids.get(tool)
         if ids is not None and not wanted:
             continue
+        if coverage is not None:
+            coverage[tool] = 'observed'
+
+        def report(message):
+            if coverage is not None:
+                coverage[tool] = 'partial'
+            warn(f"{tool}: {message}")
+
         try:
-            found = ADAPTERS[tool](stores, since, wanted, now, lambda m, t=tool: warn(f"{t}: {m}"))
+            found = ADAPTERS[tool](stores, since, wanted, now, report)
         except StoreMissing:
+            if coverage is not None:
+                coverage[tool] = 'not-found'
             continue
         except Exception as exc:  # noqa: BLE001 - one broken store must not hide the others
+            if coverage is not None:
+                coverage[tool] = 'unavailable'
             warn(f"{tool}: store unreadable ({type(exc).__name__}: {clean(exc, 200)})")
             continue
         if ids is None:  # file times can be newer than the last activity they hold
             found = [t for t in found if t.updated >= since
                      and (hidden or not t.hidden) and (archived or not t.archived)]
         threads.extend(found)
-    ci = pending_ci(stores, now)
+    ci = pending_ci(stores, now, coverage)
     for thread in threads:
         thread.ci = ci.get(thread.key)
     threads.sort(key=lambda t: t.updated, reverse=True)
@@ -662,6 +694,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list", help="list threads, newest activity first")
     window(p_list)
     p_list.add_argument("--json", action="store_true", help="JSON rows instead of a table")
+    p_presence = sub.add_parser("presence", help="bounded, title-free observation of this host (JSON)")
+    presence.options(p_presence)
+    p_fleet = sub.add_parser("fleet", help="discover sessions on this host and selected SSH aliases")
+    presence.options(p_fleet)
+    p_fleet.add_argument("--host", action="append", default=[], help="existing trusted SSH config alias (repeatable)")
+    p_fleet.add_argument("--json", action="store_true", help="versioned per-host JSON observations")
     p_open = sub.add_parser("open", help="open a thread in kitty, resumed in its folder")
     p_open.add_argument("key", help="<tool>:<id>, as the THREAD column shows it")
     p_open.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
@@ -696,6 +734,25 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     command = args.command or "list"
     dry_run = getattr(args, "dry_run", False)
     desk = Desk.from_env(env)
+    if command in ("presence", "fleet"):
+        try:
+            request = presence.query(args)
+            coverage = {}
+            threads = collect(stores, since=now - args.days * 86400 if args.days else 0,
+                              hidden=args.hidden, archived=args.archived, now=now,
+                              warn=lambda _: None, coverage=coverage)
+            windows_observed = bool(desk and desk.mark(threads))
+            local = presence.snapshot(threads, coverage, request, now, windows_observed=windows_observed)
+            if command == "presence":
+                print(json.dumps(local))
+                return 0
+            allowed_hosts = presence.configured_aliases(Path(home or Path.home())) if args.host else set()
+            result = presence.fleet(local, args.host, request, time.time(), allowed_hosts=allowed_hosts)
+            print(json.dumps(result, indent=2) if args.json else presence.table(result, time.time(), age))
+            return int(any(record['status'] != 'observed' for record in result['hosts']))
+        except ValueError as exc:
+            print(f"workbench: {exc}", file=sys.stderr)
+            return 2
     if command == "open":
         return open_thread(stores, args.key, dry_run=dry_run, desk=desk)
     menu = shlex.split(args.menu) if getattr(args, "menu", None) else MENU

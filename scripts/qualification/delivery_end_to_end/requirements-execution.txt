@@ -1,0 +1,2 @@
+# Released execution owner; also provides the released client the harness uses.
+sovite-platform[retention] @ https://github.com/bayleafwalker/sovite/releases/download/v0.1.25/sovite_platform-0.1.25-py3-none-any.whl#sha256=cda551bb56fdc88a74e27d863a3dcd2b722531373d889fce4d76cff9883c8fc1

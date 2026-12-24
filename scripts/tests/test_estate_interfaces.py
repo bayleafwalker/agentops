@@ -370,3 +370,21 @@ def test_every_listed_repository_is_public_on_github_now(data):
     except OSError as exc:
         pytest.skip(f"GitHub not reachable: {exc}")
     assert forge_of(data) <= forge
+
+
+@pytest.mark.parametrize("field", ["item", "captured_at"])
+@pytest.mark.parametrize("text", ["hidden-thing", "vuoro-cloud:src/a.py"])
+def test_the_short_fields_are_searched_too(data, field, text):
+    whole = complete_with(data, HIDDEN, NAMED)
+    whole[field] = text
+    public = inventory.publish(whole, forge_of(data))
+    assert any("private repository" in line for line in inventory.guard(public, whole, forge_of(data)))
+
+
+@pytest.mark.parametrize("place", [
+    lambda d: d["repositories"][0], lambda d: d["boundaries"][0],
+    lambda d: next(b for b in d["boundaries"] if b.get("members"))["members"][0],
+])
+def test_an_owner_is_a_name_and_not_a_sentence(data, place):
+    place(data)["owner"] = "vuoro-cloud, which signs people in with a password"
+    assert refused(data, "owner must be a bare name")
