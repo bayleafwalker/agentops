@@ -123,6 +123,28 @@ class RepositoryContractValidatorTests(unittest.TestCase):
                 [],
             )
 
+    def test_verification_is_optional_but_still_checked_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {
+                "schema_version": 1,
+                "repo_id": "example",
+                "adoption_level": "guidance-only",
+                "routing": {"action_classes": {}},
+                "skills": {"selected": ["verify-state-protocols"]},
+                "hooks": {"publishers": []},
+                "risk_surfaces": [{"id": "x", "paths": ["a/**"], "skills": ["not-a-skill"]}],
+            }
+            path = root / "example.dispatch.json"
+            # Leaving verification out does not loosen the risk_surfaces check.
+            with self.assertRaisesRegex(ValueError, "invalid skills"):
+                VALIDATOR.validate_manifest(manifest, path, root)
+            manifest["risk_surfaces"] = []
+            self.assertEqual(VALIDATOR.validate_manifest(manifest, path, root), [])
+            for malformed in (None, {}, {"command_families": []}):
+                with self.assertRaisesRegex(ValueError, "verification"):
+                    VALIDATOR.validate_manifest({**manifest, "verification": malformed}, path, root)
+
     def test_rejects_malformed_v2_instruction_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

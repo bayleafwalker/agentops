@@ -110,7 +110,9 @@ Per-member fields:
 **Retired, no successor** (`docs/plans/2026-09-17-target-state.md` TS-3): role
 and skills are observed at session start, not compiled, so a compiled
 `role_presets` table has no place in the target state. The description below
-is historical.
+is historical. The record of skill use is the session binding's
+`instructions.skills` read with `instructions.skill_coverage`; a manifest's
+`skills.selected` only configures distribution and validation.
 
 An optional `role_presets` table provides project-scoped model/behavior defaults
 for `planner`, `worker`, and `reviewer`. The preset vocabulary is deliberately

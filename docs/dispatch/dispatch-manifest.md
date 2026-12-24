@@ -2,7 +2,7 @@
 
 The dispatch manifest is the repo-local record of dispatch defaults that a coordinator and the
 selected native harness read. It is not an authority (TS-11). It is intentionally smaller than `AGENTS.md`: it names the repo's adoption level,
-selected shared skills, routing defaults, verification families, and hook publishers.
+shared skills to distribute, routing defaults, verification families, and hook publishers.
 
 Schema:
 
@@ -108,6 +108,12 @@ Shared skill templates live under:
 ```text
 /projects/dev/agentops/skills/
 ```
+
+`skills.selected` is distribution and validation configuration: `sync_skills.py` copies those
+trees and the validators check names against it. It is not a record of the skills a session
+used. That record is `instructions.skills` in the session binding, read with
+`instructions.skill_coverage` (`agentops session-binding --read-skills`); an empty list there
+means "none" only when every load path is covered.
 
 Repos should select shared skills in the manifest and commit only overlay fragments for local
 differences: domain boundaries, test commands, specialist roster, architecture rules, cluster
