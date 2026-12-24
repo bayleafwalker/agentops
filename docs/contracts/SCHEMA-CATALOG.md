@@ -12,7 +12,7 @@ Git roots are read from tracked content only: agentops from its working tree (`g
 
 | Repository | Status | Source | Files scanned | Ids defined |
 |---|---|---|---|---|
-| agentops | scanned | working tree, tracked files | 1850 | 106 |
+| agentops | scanned | working tree, tracked files | 1856 | 106 |
 | sprintctl | scanned | origin/main @ 2ee1ca2931f1 | 1051 | 74 |
 | vuoro | scanned | origin/main @ 1570c057a2af | 5 | 2 |
 | cred-broker | scanned | origin/main @ 9bd9f547ed23 | 36 | 0 |
