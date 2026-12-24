@@ -136,7 +136,9 @@ def test_the_successor_prompt_carries_no_state() -> None:
 # --- ending a session ------------------------------------------------------------------
 
 # Stands in for bubblewrap: reports its own process id, then becomes the command.
-STAND_IN = ["sh", "-c", 'fd=$2; shift 2; eval "echo \'{\\"child-pid\\": $$}\' >&$fd"; exec "$@"', "box"]
+STAND_IN = [sys.executable, "-c", """import json, os, sys
+os.write(int(sys.argv[2]), json.dumps({"child-pid": os.getpid()}).encode())
+os.execvp(sys.argv[3], sys.argv[3:])"""]
 
 
 def _alive(marker: str) -> list[int]:
