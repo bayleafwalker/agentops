@@ -17,10 +17,20 @@ refuses:
   expiry and an owner item (or the statement that EC-19 must commission one);
 * a repository with neither a boundary nor a reason for having none;
 * an unclaimed earlier record, a stale count or a stale readable summary;
-* a private repository whose name this checkout does not already publish, or
-  any source detail about one.
+* a row that is not a public GitHub repository, consumer evidence from anywhere
+  else, and any statement about what is installed or running.
 
-With local checkouts it also compares the inventory with the estate itself:
+The complete inventory, with private repositories and live observations, is kept
+outside this repository. `--complete FILE` checks it, and with `--publish` writes
+the public document and its summary from it. Publishing asks GitHub, without
+credentials, which repositories are public. A repository GitHub does not confirm,
+and every repository on another forge, is private: only its count is published. Read
+every sentence yourself first: no check can recognise a private fact that names no
+repository. `--confirm` asks GitHub about the committed document. If
+private detail is left in the result, or GitHub cannot be asked, nothing is written.
+
+With local checkouts these compare the inventory (the complete one when given)
+with the estate itself:
 
 * `--discover DIR` finds Git checkouts and refuses one the inventory lacks;
 * `--forge-list FILE` does the same for `gh repo list --json name,visibility`,
@@ -30,13 +40,13 @@ With local checkouts it also compares the inventory with the estate itself:
   plugin in the source that no boundary covers. `--current` looks at the fetched
   default branch instead of the pin, to find interfaces added since.
 
-`--private FILE` adds the companion for private repositories; it stays outside
-this repository. `--write-summary` rewrites the readable summary and the counts.
+`--write-summary` rewrites the readable summary and the counts.
 Source is read from Git objects only. Exit 0 when everything passes, 1 otherwise.
 """
 from __future__ import annotations
 
 import argparse
+import copy
 import fnmatch
 import hashlib
 import json
@@ -45,6 +55,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import urllib.request
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
@@ -59,6 +70,17 @@ ITEM = re.compile(r"^[a-z0-9][a-z0-9.-]*#\d+$")
 COMMISSION = "EC-19 (agentops#2752) must commission"
 REVISION = re.compile(r"^[0-9a-f]{40}$")
 PRIVATELY = "recorded-privately"
+OWNER = "bayleafwalker"
+FORGE = f"https://api.github.com/users/{OWNER}/repos?type=owner&per_page=100"
+# Words that say what runs or is installed somewhere. The public document has none.
+LIVE_WORDS = re.compile(
+    r"\b(workstation|devbox|infra|installed|deployed|observed|operator cluster"
+    r"|(?<![/-])live|(?<!long-)running|\d+\.\d+\.\d+\.\d+)\b", re.I)
+# Private repositories this repository names elsewhere, for the check without the
+# complete inventory. Never add a name here that is not published already.
+NAMED_PRIVATE = ("vuoro-cloud", "appservice", "gitops-nixos", "datacluster", "local-inference", "frontier-weave")
+# Where a name that is already public may stand: as an owner, or in a tracker reference.
+OWNER_FIELDS = {"owner", "authority_and_persistence", "members.owner"}
 
 # Every field the plan's "EC-01 records for each boundary" list names. The value
 # may be the word "unknown"; the field may not be missing.
@@ -206,7 +228,6 @@ def _boundary(entry: dict, repos: dict[str, dict], observations: dict, root: Pat
     evidence = source.get("evidence") or []
     if not evidence:
         bad.append(f"{label}: no evidence")
-    hidden = bool(repo) and repo.get("visibility") != "public" and not repo.get("companion")
     for item in evidence:
         if "document" in item:
             path = root / item["document"]
@@ -214,12 +235,7 @@ def _boundary(entry: dict, repos: dict[str, dict], observations: dict, root: Pat
                 bad.append(f"{label}: evidence document {item['document']} does not exist")
         elif not item.get("path") or not re.fullmatch(r"[0-9a-f]{64}", item.get("sha256", "")):
             bad.append(f"{label}: evidence needs a document, or a path and its SHA-256")
-        elif hidden:
-            bad.append(f"{label}: source detail of a private repository belongs in the companion")
-    if hidden:
-        if source.get("revision") != PRIVATELY or source.get("covers"):
-            bad.append(f"{label}: source detail of a private repository belongs in the companion")
-    elif repo and source.get("revision") != repo.get("revision"):
+    if repo and source.get("revision") != repo.get("revision"):
         bad.append(f"{label}: source revision differs from its repository's")
 
     live = entry.get("live_observation") or {}
@@ -261,68 +277,179 @@ def names(repo: dict) -> set[str]:
     return {repo["name"], *repo.get("aliases", [])}
 
 
-def check(data: dict, root: Path = ROOT, companion: dict | None = None) -> list[str]:
-    bad: list[str] = []
-    for title, document in (("inventory", data), ("companion", companion)):
-        if document is not None and document.get("schema") != SCHEMA:
-            return [f"{title}: schema must be {SCHEMA}"]
-    listed = data.get("repositories", [])
-    entries = list(data.get("boundaries", []))
-    if companion:
-        for repo in companion.get("repositories", []):
-            repo["companion"] = True
-        withheld = sum(not repo.get("named_publicly") for repo in companion["repositories"])
-        stated = data.get("withheld", {}).get("repositories")
-        if withheld != stated:
-            bad.append(f"inventory withholds {stated} private repositories, the companion has {withheld}")
-        private_ids = {b.get("id") for b in companion.get("boundaries", [])}
-        bad += [f"{name}: in both documents" for name in private_ids & {b.get("id") for b in entries}]
+# Every key the public document may hold. Anything else is refused, not copied.
+KEYS = {
+    "": {"schema", "captured_at", "item", "statement", "migration_rule", "gaps", "withheld", "counts",
+         "repositories", "boundaries"},
+    "withheld": {"repositories", "boundaries", "consumer_groups", "prior_records"},
+    "repositories": {"name", "owner", "visibility", "forge", "forge_name", "aliases", "revision",
+                     "no_revision_reason", "no_interface_reason", "not_interfaces"},
+    "repositories.not_interfaces": {"signal", "reason"},
+    "boundaries": {*FIELDS, "members", "retirement_candidate"},
+    "boundaries.source": {"revision", "evidence", "covers", "member_covers"},
+    "boundaries.source.evidence": {"path", "sha256", "document"},
+    "boundaries.live_observation": {"state"},
+    "boundaries.consumers": {"population", "basis", "known"},
+    "boundaries.consumers.known": {"name", "kind", "evidence", "version", "migration_owner"},
+    "boundaries.members": {"repository", "owner", "covers", "count"},
+    "boundaries.cutover": set(CUTOVER),
+    "boundaries.retirement_candidate": {"wanted_by", "blocked_by"},
+}
 
-    for document in (data, companion or {}):
-        repos = {repo.get("name"): repo for repo in document.get("repositories", [])}
-        found = document.get("boundaries", [])
-        if len(repos) != len(document.get("repositories", [])):
-            bad.append("a repository is listed twice")
-        for name, count in Counter(entry.get("id") for entry in found).items():
-            if count > 1:
-                bad.append(f"{name}: listed {count} times")
-        holders = {entry.get("repository") for entry in found}
-        holders |= {member["repository"] for entry in found for member in entry.get("members", [])}
-        for name, repo in repos.items():
-            if unset(repo.get("owner")):
-                bad.append(f"{name}: repository has no owner")
-            if name not in holders and unset(repo.get("no_interface_reason")):
-                bad.append(f"{name}: no boundary, and no reason for having none")
-            if repo.get("companion") or repo.get("visibility") == "public":
-                if not REVISION.match(repo.get("revision") or "") and unset(repo.get("no_revision_reason")):
-                    bad.append(f"{name}: needs a full source revision, or a reason for having none")
-            elif repo.get("visibility") != "private":
-                bad.append(f"{name}: visibility must be public or private")
+
+def unlisted(value: object, path: str = ""):
+    """Keys the public document has no place for. `counts` is compared with the computed one."""
+    if isinstance(value, list):
+        for item in value:
+            yield from unlisted(item, path)
+    elif isinstance(value, dict) and path != "counts":
+        for key, item in value.items():
+            if key not in KEYS.get(path, set()):
+                yield f"{path or 'document'}: unlisted key {key}"
             else:
-                if repo.get("revision") != PRIVATELY:
-                    bad.append(f"{name}: a private revision belongs in the companion")
-                published = root / (repo.get("published_in") or "missing")
-                if not published.is_file() or not re.search(
-                        rf"(?<![\w-]){re.escape(name)}(?![\w-])", published.read_text(errors="replace")):
-                    bad.append(f"{name}: private, and published_in does not already name it")
-        for entry in found:
-            bad += _boundary(entry, repos, document.get("observations", {}), root)
-            for member in entry.get("members", []):
-                if member.get("repository") not in repos or unset(member.get("owner")):
-                    bad.append(f"{entry.get('id')}: member {member.get('repository')} needs a listed "
-                               "repository and an owner")
-                elif document is data and repos[member["repository"]].get("visibility") != "public":
-                    bad.append(f"{entry.get('id')}: member {member['repository']} is private; "
-                               "record it in the companion")
+                yield from unlisted(item, f"{path}.{key}" if path else key)
+
+
+def mentions(document: dict, name: str, public_name: bool, shared: bool = False):
+    """Places that name a private repository.
+
+    An unpublished name may appear nowhere. A name this repository already
+    publishes may be an owner or a tracker reference, never a path into the
+    repository. `shared`: a public repository has the same name.
+    """
+    whole = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])", re.I)
+    inside = re.compile(rf"(?<![\w-]){re.escape(name)}(?=[:/])", re.I)
+    for part in ("statement", "migration_rule", "gaps", "repositories", "boundaries"):
+        for path, text in strings(document.get(part), part):
+            field = path.removeprefix("boundaries.").removeprefix("repositories.")
+            if field == "prior_records":
+                continue  # ids of the public October records, compared with those files
+            # A path in a listed public repository is public whatever it is called.
+            own_path = field in {"source.evidence.path", "source.covers", "members.covers", "source.member_covers"}
+            if not public_name:
+                found = whole.search(text)
+            elif own_path:
+                found = None
+            elif inside.search(text):
+                found = True
+            else:
+                found = not shared and field not in OWNER_FIELDS and whole.search(re.sub(r"[\w-]+#\d+", "", text))
+            if found:
+                yield f"{path}: names or quotes private repository {name}"
+
+
+def twins(repos: list[dict]) -> list[str]:
+    seen: dict[tuple, str] = {}
+    bad = []
+    for repo in repos:
+        if repo.get("forge") in (None, "none"):
+            continue
+        key = (repo["forge"], str(forge_name(repo)).lower())
+        if key in seen:
+            bad.append(f"{repo.get('name')}: same forge repository as {seen[key]}")
+        seen.setdefault(key, repo.get("name"))
+    return bad
+
+
+def published(name: str, repo: dict, root: Path = ROOT) -> bool:
+    """True when the document in `published_in` already names it in this repository."""
+    path = root / (repo.get("published_in") or "missing")
+    return path.is_file() and bool(re.search(
+        rf"(?<![\w-]){re.escape(name)}(?![\w-])", path.read_text(errors="replace")))
+
+
+def forge_name(repo: dict) -> str:
+    return repo.get("forge_name", repo["name"])
+
+
+def strings(value: object, path: str = ""):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from strings(item, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item, path)
+    elif isinstance(value, str):
+        yield path, value
+
+
+def sourced(consumer: dict, public: set[str]) -> bool:
+    """True when every piece of evidence is a path in a public repository."""
+    return consumer.get("kind") == "source" and all(
+        re.match(r"^[\w.-]+:\S+$", part) and part.split(":")[0] in public
+        for part in str(consumer.get("evidence")).split("; "))
+
+
+def public_only(data: dict) -> list[str]:
+    """What the public document may not say, as far as it can be judged offline."""
+    bad = list(unlisted(data))
+    public = {repo.get("name") for repo in data.get("repositories", [])}
+    for repo in data.get("repositories", []):
+        if repo.get("visibility") != "public" or repo.get("forge") != "github":
+            bad.append(f"{repo.get('name')}: only public GitHub repositories may be listed")
+    if data.get("observations"):
+        bad.append("live observations belong in the complete inventory")
+    withheld = data.get("withheld", {})
+    if any(not isinstance(withheld.get(kind), int)
+           for kind in ("repositories", "boundaries", "consumer_groups", "prior_records")):
+        bad.append("the document must count what it withholds")
+    for entry in data.get("boundaries", []):
+        if entry.get("live_observation") != {"state": PRIVATELY}:
+            bad.append(f"{entry.get('id')}: live observations belong in the complete inventory")
+        for consumer in (entry.get("consumers") or {}).get("known") or []:
+            if not sourced(consumer, public):
+                bad.append(f"{entry.get('id')}: consumer evidence must be a path in a listed repository")
+    for part, value in data.items():
+        for path, text in strings(value, part):
+            if LIVE_WORDS.search(text):
+                bad.append(f"{path}: describes what runs or is installed somewhere: {text[:60]}")
+    for name in NAMED_PRIVATE:
+        bad += mentions(data, name, public_name=True)
+    return bad
+
+
+def check(data: dict, root: Path = ROOT, complete: bool = False) -> list[str]:
+    if data.get("schema") != SCHEMA:
+        return [f"inventory: schema must be {SCHEMA}"]
+    bad: list[str] = [] if complete else public_only(data)
+    entries = data.get("boundaries", [])
+    repos = {repo.get("name"): repo for repo in data.get("repositories", [])}
+    if len(repos) != len(data.get("repositories", [])):
+        bad.append("a repository is listed twice")
+    bad += twins(data.get("repositories", []))
+    for name, count in Counter(entry.get("id") for entry in entries).items():
+        if count > 1:
+            bad.append(f"{name}: listed {count} times")
+    holders = {entry.get("repository") for entry in entries}
+    holders |= {member["repository"] for entry in entries for member in entry.get("members", [])}
+    for name, repo in repos.items():
+        if unset(repo.get("owner")):
+            bad.append(f"{name}: repository has no owner")
+        if repo.get("visibility") not in ("public", "private"):
+            bad.append(f"{name}: visibility must be public or private")
+        if repo.get("published_in") and not published(name, repo, root):
+            bad.append(f"{name}: published_in does not name it")
+        if name not in holders and unset(repo.get("no_interface_reason")):
+            bad.append(f"{name}: no boundary, and no reason for having none")
+        if not REVISION.match(repo.get("revision") or "") and unset(repo.get("no_revision_reason")):
+            bad.append(f"{name}: needs a full source revision, or a reason for having none")
+    for entry in entries:
+        bad += _boundary(entry, repos, data.get("observations", {}), root)
+        for member in entry.get("members", []):
+            if member.get("repository") not in repos or unset(member.get("owner")):
+                bad.append(f"{entry.get('id')}: member {member.get('repository')} needs a listed "
+                           "repository and an owner")
 
     earlier: set[str] = set()
     for path, groups in PRIOR.items():
         document = json.loads((root / path).read_text())
         earlier |= {record["id"] for group in groups for record in document[group]}
     claimed = {record for entry in entries for record in entry.get("prior_records", [])}
-    bad += [f"{record}: earlier EC-01 record not claimed by any boundary" for record in sorted(earlier - claimed)]
+    if len(earlier - claimed) != data.get("withheld", {}).get("prior_records", 0):
+        bad += [f"{record}: earlier EC-01 record not claimed by any boundary"
+                for record in sorted(earlier - claimed)]
     bad += [f"{record}: claimed, but no earlier EC-01 record has this id" for record in sorted(claimed - earlier)]
-    if data.get("counts") != counts(data):
+    if not complete and data.get("counts") != counts(data):
         bad.append("counts are stale: run with --write-summary")
     return bad
 
@@ -331,16 +458,11 @@ def counts(data: dict) -> dict:
     entries = data.get("boundaries", [])
     return {
         "repositories_listed": len(data.get("repositories", [])),
-        "repositories_public": sum(r.get("visibility") == "public" for r in data.get("repositories", [])),
-        "repositories_private_named": sum(r.get("visibility") == "private" for r in data.get("repositories", [])),
-        "repositories_private_withheld": data.get("withheld", {}).get("repositories"),
         "boundaries": len(entries),
         "family_members": sum(len(e.get("members", [])) for e in entries),
         "dispositions": {d: sum(e.get("disposition") == d for e in entries) for d in DISPOSITIONS},
         "consumer_population": {p: sum((e.get("consumers") or {}).get("population") == p for e in entries)
                                 for p in POPULATIONS},
-        "live_observation": {s: sum((e.get("live_observation") or {}).get("state") == s for e in entries)
-                             for s in LIVE_STATES},
         "retirement_candidates_blocked": sum("retirement_candidate" in e for e in entries),
         "implementation_to_commission": sum(
             str(e.get("implementation_item")).startswith(COMMISSION) for e in entries),
@@ -348,6 +470,82 @@ def counts(data: dict) -> dict:
             str(c.get("migration_owner")).startswith(COMMISSION)
             for e in entries for c in (e.get("consumers") or {}).get("known", [])),
     }
+
+
+# --- publishing -------------------------------------------------------------------------
+
+def forge_public() -> set[str]:
+    """Names of OWNER's repositories that GitHub shows to a caller without credentials."""
+    found: set[str] = set()
+    for page in range(1, 11):
+        request = urllib.request.Request(f"{FORGE}&page={page}", headers={"User-Agent": "estate-interfaces"})
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            listed = json.load(reply)
+        found |= {repo["name"] for repo in listed if repo.get("visibility") == "public"}
+        if len(listed) < 100:
+            break
+    else:
+        raise ValueError("the forge lists more repositories than this reads")
+    if not found:
+        raise ValueError("the forge confirmed no public repository")
+    return found
+
+
+def confirmed(repo: dict, forge: set[str]) -> bool:
+    return repo.get("visibility") == "public" and repo.get("forge") == "github" and forge_name(repo) in forge
+
+
+def publish(complete: dict, forge: set[str]) -> dict:
+    """The public document: only what the confirmed public repositories' own source shows."""
+    rows = [copy.deepcopy(repo) for repo in complete["repositories"] if confirmed(repo, forge)]
+    public = {repo["name"] for repo in rows}
+    hidden = [entry for entry in complete["boundaries"] if entry["repository"] not in public]
+    entries, dropped = [], 0
+    for entry in complete["boundaries"]:
+        if entry["repository"] not in public:
+            continue
+        entry = copy.deepcopy(entry)
+        for name, value in entry.pop("public", {}).items():
+            entry[name] = {**entry[name], **value} if isinstance(value, dict) else value
+        entry["live_observation"] = {"state": PRIVATELY}
+        entry["traffic"] = "Not measured."
+        known = entry["consumers"].get("known") or []
+        kept = [consumer for consumer in known if sourced(consumer, public)]
+        dropped += len(known) - len(kept)
+        entry["consumers"]["known"] = kept
+        if "members" in entry:
+            entry["members"] = [m for m in entry["members"] if m["repository"] in public]
+        entries.append(entry)
+    document = {key: copy.deepcopy(complete[key]) for key in
+                ("schema", "captured_at", "item", "statement", "migration_rule", "gaps")}
+    document["withheld"] = {
+        "repositories": len(complete["repositories"]) - len(rows),
+        "boundaries": len(hidden),
+        "consumer_groups": dropped,
+        "prior_records": len({record for entry in hidden for record in entry.get("prior_records", [])}),
+    }
+    document.update(repositories=rows, boundaries=entries)
+    document["counts"] = counts(document)
+    return document
+
+
+def guard(document: dict, complete: dict, forge: set[str]) -> list[str]:
+    """Judge a public document on its own, whatever produced it."""
+    bad = public_only(document)
+    rows = {repo["name"]: repo for repo in document["repositories"]}
+    bad += [f"{name}: the forge does not confirm it is public"
+            for name, repo in rows.items() if not confirmed(repo, forge)]
+    allowed = {name for name, repo in rows.items() if confirmed(repo, forge)}
+    for entry in document["boundaries"]:
+        for name in [entry["repository"], *(m["repository"] for m in entry.get("members", []))]:
+            if name not in allowed:
+                bad.append(f"{entry['id']}: {name} is not a confirmed public repository")
+    shared = {forge_name(repo).lower() for repo in rows.values()}
+    for repo in complete["repositories"]:
+        if not confirmed(repo, forge):
+            for name in sorted(names(repo) | {forge_name(repo)}):
+                bad += mentions(document, name, published(name, repo), name.lower() in shared)
+    return bad
 
 
 # --- comparison with the estate -------------------------------------------------------
@@ -375,12 +573,11 @@ def discover(base: Path, derived: list[str]) -> dict[str, tuple[str, str]]:
     return found
 
 
-def compare(data: dict, companion: dict | None, args: argparse.Namespace) -> tuple[list[str], list[str]]:
+def compare(data: dict, args: argparse.Namespace) -> tuple[list[str], list[str]]:
     bad, notes = [], []
-    documents = [data] + ([companion] if companion else [])
-    repos = [repo for document in documents for repo in document["repositories"]]
-    known = set().union(*(names(repo) for repo in repos))
-    hint = "" if companion else " (pass --private to include withheld repositories)"
+    repos = data["repositories"]
+    known = set().union(*(names(repo) | {forge_name(repo)} for repo in repos))
+    hint = "" if not data.get("withheld") else " (or it is private: pass --complete)"
     if args.discover:
         found = discover(args.discover, list(data.get("derived_checkouts", {})))
         for directory, origin in sorted(found.values()):
@@ -388,29 +585,27 @@ def compare(data: dict, companion: dict | None, args: argparse.Namespace) -> tup
                 bad.append(f"discovered repository {directory} is missing from the inventory{hint}")
         notes.append(f"{len(found)} repositories discovered below {args.discover}")
     if args.forge_list:
-        public = {name: repo["visibility"] for repo in data["repositories"]
-                  for name in names(repo) if repo.get("forge", "github") == "github"}
+        recorded = {name: repo["visibility"] for repo in repos if repo.get("forge", "github") == "github"
+                    for name in names(repo) | {forge_name(repo)}}
         listed = json.loads(args.forge_list.read_text())
         for repo in listed:
             if repo["name"] not in known:
                 bad.append(f"forge repository {repo['name']} is missing from the inventory{hint}")
-            elif public.get(repo["name"], repo["visibility"].lower()) != repo["visibility"].lower():
-                bad.append(f"{repo['name']}: recorded as {public[repo['name']]}, "
+            elif recorded.get(repo["name"], repo["visibility"].lower()) != repo["visibility"].lower():
+                bad.append(f"{repo['name']}: recorded as {recorded[repo['name']]}, "
                            f"the forge says {repo['visibility'].lower()}")
         notes.append(f"{len(listed)} forge repositories compared")
     if args.verify_source:
         read = 0
-        for document in documents:
-            for repo in document["repositories"]:
-                if not REVISION.match(repo.get("revision") or ""):
-                    continue
-                path = args.verify_source / repo.get("checkout", repo["name"])
-                if not (path / ".git").exists():
-                    notes.append(f"{repo['name']}: source not verified, no checkout")
-                    continue
-                problems = verify(document, repo, path, args.current)
-                bad += problems
-                read += 1
+        for repo in repos:
+            if not REVISION.match(repo.get("revision") or ""):
+                continue
+            path = args.verify_source / repo.get("checkout", repo["name"])
+            if not (path / ".git").exists():
+                notes.append(f"{repo['name']}: source not verified, no checkout")
+                continue
+            bad += verify(data, repo, path, args.current)
+            read += 1
         notes.append(f"{read} repositories verified against source")
     return bad, notes
 
@@ -454,7 +649,7 @@ def verify(document: dict, repo: dict, path: Path, current: bool) -> list[str]:
 
 def render(data: dict) -> str:
     total = counts(data)
-    public = [r for r in data["repositories"] if r["visibility"] == "public"]
+    withheld = data["withheld"]
     lines = [
         "# Estate interface inventory (EC-01)",
         "",
@@ -463,16 +658,14 @@ def render(data: dict) -> str:
         data["statement"],
         "",
         f"The records are in [estate-interface-inventory.json](estate-interface-inventory.json), captured "
-        f"{data['captured_at']}. Source revisions and live observations are separate fields, and a value nobody "
-        "established says `unknown`.",
+        f"{data['captured_at']}. They cover public GitHub repositories only. A value nobody established says "
+        "`unknown`.",
         "",
         "## Counts",
         "",
         "| What | Count |",
         "|---|---:|",
-        f"| Repositories listed | {total['repositories_listed']} ({total['repositories_public']} public, "
-        f"{total['repositories_private_named']} private and already named in this repository) |",
-        f"| Private repositories, inventoried privately | {total['repositories_private_withheld']} |",
+        f"| Public repositories listed | {total['repositories_listed']} |",
         f"| Boundaries | {total['boundaries']} |",
         f"| Repository memberships in shared families | {total['family_members']} |",
     ]
@@ -481,10 +674,13 @@ def render(data: dict) -> str:
         f"| Consumers known | {total['consumer_population']['known']} |",
         f"| Consumers searched for in source only | {total['consumer_population']['source-search-only']} |",
         f"| Consumers unknown | {total['consumer_population']['unknown']} |",
-        f"| Observed live | {total['live_observation']['observed']} |",
         f"| Retirement wanted but blocked | {total['retirement_candidates_blocked']} |",
         f"| Boundaries whose owner task EC-19 must commission | {total['implementation_to_commission']} |",
         f"| Consumer groups whose owner task EC-19 must commission | {total['consumer_groups_to_commission']} |",
+        f"| Withheld: private repositories | {withheld['repositories']} |",
+        f"| Withheld: boundaries of private repositories | {withheld['boundaries']} |",
+        f"| Withheld: consumer groups seen live or in private source | {withheld['consumer_groups']} |",
+        f"| Withheld: October records claimed by those boundaries | {withheld['prior_records']} |",
         "",
         "## What this does not establish",
         "",
@@ -502,13 +698,13 @@ def render(data: dict) -> str:
         if not rows:
             continue
         lines += [f"### {repo['name']}", "",
-                  "| Boundary | Disposition | Owner task | Consumers | Live |", "|---|---|---|---|---|"]
+                  "| Boundary | Disposition | Owner task | Consumers |", "|---|---|---|---|"]
         for entry in rows:
             blocked = " (retirement blocked)" if "retirement_candidate" in entry else ""
             task = entry["implementation_item"]
             task = "EC-19 to commission" if task.startswith(COMMISSION) else task
             lines.append(f"| `{entry['id']}`: {entry['name']} | {entry['disposition']}{blocked} | {task} "
-                         f"| {entry['consumers']['population']} | {entry['live_observation']['state']} |")
+                         f"| {entry['consumers']['population']} |")
         lines.append("")
     lines += ["## Repositories without a boundary of their own", ""]
     holders = {e["repository"] for e in data["boundaries"]}
@@ -520,16 +716,18 @@ def render(data: dict) -> str:
         "",
         "## Check",
         "",
-        "`agentops estate-interfaces` checks the file by itself and runs in CI. On a host with the checkouts, this "
-        "compares it with the estate:",
+        "`agentops estate-interfaces` checks the file by itself and runs in CI. The complete inventory is private. On "
+        "a host that has it, this compares it with the estate, then writes the public files from it:",
         "",
         "```bash",
-        "gh repo list OWNER --limit 300 --json name,visibility > /tmp/forge.json",
-        "agentops estate-interfaces --discover /projects/dev --forge-list /tmp/forge.json \\",
-        "  --verify-source /projects/dev --private /path/to/companion.json",
+        f"gh repo list {OWNER} --limit 300 --json name,visibility > /tmp/forge.json",
+        "agentops estate-interfaces --complete /path/to/complete.json --discover /projects/dev \\",
+        "  --forge-list /tmp/forge.json --verify-source /projects/dev",
+        "agentops estate-interfaces --complete /path/to/complete.json --publish",
         "```",
         "",
-        f"{len(public)} public repositories are pinned to a source revision or say why they have none.",
+        "Publishing asks GitHub which repositories are public and withholds every other one. Read the text before "
+        "publishing: a check cannot recognise a private fact that names no repository.",
         "",
     ]
     return "\n".join(lines)
@@ -538,7 +736,11 @@ def render(data: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inventory", nargs="?", type=Path, default=INVENTORY)
-    parser.add_argument("--private", type=Path, metavar="FILE")
+    parser.add_argument("--complete", type=Path, metavar="FILE", help="the private, complete inventory")
+    parser.add_argument("--publish", action="store_true",
+                        help="write the public inventory and summary from --complete")
+    parser.add_argument("--confirm", action="store_true",
+                        help="ask GitHub whether every listed repository is public now")
     parser.add_argument("--discover", type=Path, metavar="DIR")
     parser.add_argument("--forge-list", type=Path, metavar="FILE")
     parser.add_argument("--verify-source", type=Path, metavar="DIR")
@@ -546,18 +748,35 @@ def main(argv: list[str] | None = None) -> int:
                         help="look for undeclared interfaces at each fetched default branch, not the pin")
     parser.add_argument("--write-summary", action="store_true")
     args = parser.parse_args(argv)
+    if args.publish and not args.complete:
+        parser.error("--publish needs --complete")
     summary = args.inventory.with_suffix(".md")
     try:
-        data = json.loads(args.inventory.read_text())
-        companion = json.loads(args.private.read_text()) if args.private else None
-        if args.write_summary:
-            data["counts"] = counts(data)
-            args.inventory.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
-            summary.write_text(render(data))
-        bad = check(data, companion=companion)
-        if not bad and (not summary.is_file() or summary.read_text() != render(data)):
-            bad.append(f"{summary.name} is stale: run with --write-summary")
-        more, notes = compare(data, companion, args)
+        complete = json.loads(args.complete.read_text()) if args.complete else None
+        bad = check(complete, complete=True) if complete else []
+        if args.publish and not bad:
+            forge = forge_public()
+            data = publish(complete, forge)
+            bad = guard(data, complete, forge) + check(data)
+            if not bad:
+                args.inventory.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+                summary.write_text(render(data))
+        elif not args.publish:
+            data = json.loads(args.inventory.read_text())
+            if args.write_summary:
+                data["counts"] = counts(data)
+                args.inventory.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+                summary.write_text(render(data))
+            bad += check(data)
+            if args.confirm:
+                forge = forge_public()
+                bad += [f"{repo['name']}: the forge does not confirm it is public"
+                        for repo in data["repositories"] if not confirmed(repo, forge)]
+            if not bad and (not summary.is_file() or summary.read_text() != render(data)):
+                bad.append(f"{summary.name} is stale: run with --write-summary")
+        else:
+            data = complete
+        more, notes = compare(complete or data, args)
     except (OSError, ValueError, KeyError) as exc:
         print(f"estate interfaces: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

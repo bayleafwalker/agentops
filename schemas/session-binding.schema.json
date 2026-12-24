@@ -135,7 +135,7 @@
               "resolution": {"enum": ["cwd", "root", "user", "unresolved"]},
               "loaded_at": {"type": "string", "format": "date-time"},
               "observed_via": {"enum": ["skill-tool", "native-slash"], "description": "Absent on entries written before #2488, which are all skill-tool."},
-              "loaded_sha256": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}], "description": "SHA-256 of the expansion text the model received (text blocks joined by newline). Null for skill-tool, where the file digest is the observation."},
+              "loaded_sha256": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}], "description": "SHA-256 of the expansion text the model received (text blocks joined by newline), substituted arguments included, so it identifies the load and not the skill. Null for skill-tool, where the file digest is the observation."},
               "transcript_ref": {"$ref": "#/$defs/nonBlank", "description": "<transcript basename>:<line> of the expansion record. A pointer, never content. native-slash only."}
             },
             "allOf": [

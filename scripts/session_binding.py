@@ -58,6 +58,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,14 +94,17 @@ IN_USE_SKILL_PATHS = {"claude": ("skill-tool", "native-slash", "preloaded"),
 #: ``<command-args>`` is the user's text and is never captured.
 COMMAND_RECORD = re.compile(
     r"\s*(?:<command-message>[^<]*</command-message>\s*)?"
-    r"<command-name>/([^<\s]+)</command-name>")
+    r"<command-name>/?([^<\s]+)</command-name>")
+#: How long a transcript scan waits for the binding lock before it gives up.
+SCAN_LOCK_SECONDS = 10.0
 SKILL_EXPANSION_PREFIX = "Base directory for this skill:"
 
 #: Commands the harness runs itself. They load nothing, so an expansion attached to one
 #: is unexplained and leaves the scan incomplete instead of being recorded or dropped.
+#: This list only decides when a command without an expansion is not a doubt.
 LOCAL_COMMANDS = frozenset((
     "add-dir", "agents", "clear", "compact", "config", "context", "copy", "cost", "exit",
-    "export", "fast", "feedback", "help", "hooks", "login", "logout", "mcp", "memory",
+    "export", "fast", "feedback", "goal", "help", "hooks", "login", "logout", "mcp", "memory",
     "model", "permissions", "plugin", "quit", "reload-plugins", "rename", "resume",
     "rewind", "status", "theme", "usage", "vim",
 ))
@@ -365,20 +369,32 @@ def record_skill(bindings_dir: Path, session_id: str, name: str, *, cwd: Path,
         with _locked_binding(path) as binding:
             _add_skill(binding.setdefault("instructions", {}), entry)
             return binding
-    except (OSError, json.JSONDecodeError) as exc:
+    except Exception as exc:  # a hook must not cost the session
         print(f"session_binding: cannot record skill for session {session_id}: {exc}",
               file=sys.stderr)
         return None
 
 
 @contextlib.contextmanager
-def _locked_binding(path: Path):
-    """Read-modify-write one binding; it is replaced only if the block succeeds."""
+def _locked_binding(path: Path, wait: float | None = None):
+    """Read-modify-write one binding; it is replaced only if the block succeeds.
+
+    With ``wait``, raises ``TimeoutError`` when the lock is not free within that many
+    seconds.
+    """
     # Keep the lock inode stable: unlinking it lets a third writer acquire a
     # different lock while another process is still waiting on the old one.
     # Atomic replacement alone does not protect this read-modify-write.
     with path.with_suffix(".json.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deadline = None if wait is None else time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if deadline else 0))
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("the binding lock is held") from None
+                time.sleep(0.05)
         binding = json.loads(path.read_text(encoding="utf-8"))
         yield binding
         tmp = path.with_suffix(".json.tmp")
@@ -429,8 +445,13 @@ def _covered_offset(scan: dict | None, transcript: Path) -> int | None:
     return offset if all(scan.get(key) == value for key, value in expected.items()) else None
 
 
+def _content(record: dict):
+    message = record.get("message")
+    return message.get("content") if isinstance(message, dict) else None
+
+
 def _record_text(record: dict) -> str:
-    content = (record.get("message") or {}).get("content")
+    content = _content(record)
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
@@ -439,58 +460,124 @@ def _record_text(record: dict) -> str:
                      if isinstance(block, dict) and isinstance(block.get("text"), str))
 
 
+def _parse_record(raw: bytes) -> dict | None:
+    try:
+        record = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def _scan_transcript(transcript: Path, start: int, loads: list[dict]) -> dict:
     """Append slash loads found after ``start`` to ``loads``; return the checkpoint.
 
     A load is a command record followed, as the next user record, by the ``isMeta``
-    expansion whose parent it is. The parent link matters: ``/clear`` and other local
-    commands are routinely followed by unrelated ``isMeta`` records. Raises
-    ``ScanIncomplete`` for anything it cannot account for, so an unfamiliar transcript
-    never proves an empty list.
+    expansion whose parent it is. The command record may itself be ``isMeta``, without a
+    slash, when the harness invokes the skill. The parent link matters: ``/clear`` and
+    other local commands are routinely followed by unrelated ``isMeta`` records.
+
+    Anything that might be a load but does not have that shape raises ``ScanIncomplete``
+    at the end, so an unfamiliar transcript never proves an empty list. The loads that are
+    plain are still in ``loads``.
     """
     digest = hashlib.sha256()
     position = line = 0
     pending = None  # (name, uuid) of a command whose next user record is still unread
+    doubts = []
     with transcript.open("rb") as handle:
         end = os.fstat(handle.fileno()).st_size
         while position < end:
             raw = handle.readline(end - position)
-            if not raw.endswith(b"\n"):
-                raise ScanIncomplete(f"line {line + 1} is partial")
             digest.update(raw)
             position += len(raw)
             line += 1
+            if not raw.endswith(b"\n"):
+                doubts.append(f"line {line} is partial")
+                break
             if position <= start or not raw.strip():
                 continue
-            try:
-                record = json.loads(raw)
-            except ValueError:
-                raise ScanIncomplete(f"line {line} is not JSON") from None
-            if not isinstance(record, dict):
-                raise ScanIncomplete(f"line {line} is not a record")
+            record = _parse_record(raw)
+            if record is None:
+                doubts.append(f"line {line} is not a readable record")
+                continue
             if record.get("type") != "user":
                 continue
-            text = _record_text(record)
+            content, text = _content(record), _record_text(record)
             command, pending = pending, None
-            if record.get("isMeta") is True:
-                if record.get("sourceToolUseID"):
-                    continue  # a Skill-tool load; the PostToolUse hook records it
-                linked = command and command[1] and record.get("parentUuid") == command[1]
-                if linked and text and command[0] not in LOCAL_COMMANDS:
-                    loads.append({
-                        "name": command[0],
-                        "loaded_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                        "transcript_ref": f"{transcript.name}:{line}",
-                        "loaded_at": record.get("timestamp"),
-                    })
-                elif linked or text.startswith(SKILL_EXPANSION_PREFIX) or (
-                        command and isinstance(record["message"].get("content"), list)):
-                    raise ScanIncomplete(f"line {line} is an unexplained expansion")
-            elif match := COMMAND_RECORD.match(text):
-                pending = (match.group(1), record.get("uuid"))
+            if not isinstance(content, (str, list)):
+                doubts.append(f"line {line} has no message content")
+                continue
+            meta = record.get("isMeta") is True and not record.get("sourceToolUseID")
+            opened = None if record.get("sourceToolUseID") else COMMAND_RECORD.match(text)
+            loaded = (command and command[1] and record.get("parentUuid") == command[1]
+                      and meta and text and not opened)
+            if loaded and command[0] not in LOCAL_COMMANDS:
+                loads.append({
+                    "name": command[0],
+                    "loaded_sha256": hashlib.sha256(
+                        text.encode("utf-8", "surrogatepass")).hexdigest(),
+                    "transcript_ref": f"{transcript.name}:{line}",
+                    "loaded_at": record.get("timestamp"),
+                })
+                continue
+            if command and command[0] not in LOCAL_COMMANDS:
+                # Refused, misspelled, or run in a fork that left no expansion here.
+                doubts.append(f"line {line} follows a command that shows no expansion")
+            if opened:
+                pending = (opened.group(1), record.get("uuid"))
+            elif text.lstrip().startswith("<command-"):
+                doubts.append(f"line {line} is an unfamiliar command record")
+            elif meta and (loaded or isinstance(content, list)
+                           or text.startswith(SKILL_EXPANSION_PREFIX)):
+                doubts.append(f"line {line} is an unexplained expansion")
     if pending and pending[0] not in LOCAL_COMMANDS:
-        raise ScanIncomplete("the last command has no following record yet")
+        doubts.append("the last command has no following record yet")
+    if doubts:
+        raise ScanIncomplete(f"{doubts[0]} ({len(doubts)} in total)")
     return _checkpoint(transcript, position, digest.hexdigest())
+
+
+def _skill_calls(transcript: Path, end: int | None = None) -> tuple[set[str], bool]:
+    """Names of the Skill tool calls that may have loaded a skill, and whether all were read.
+
+    A call whose result is an error loaded nothing. One without a result yet might have.
+    """
+    calls: dict[str, str] = {}
+    refused: set[str] = set()
+    explained = True
+    expansions = set()
+    with transcript.open("rb") as handle:
+        while end is None or handle.tell() < end:
+            raw = handle.readline() if end is None else handle.readline(end - handle.tell())
+            if not raw:
+                break
+            # Skip the bulk of a transcript without parsing it.
+            if not (b'"Skill"' in raw or b"sourceToolUseID" in raw
+                    or (calls and b'"tool_result"' in raw)):
+                continue
+            record = _parse_record(raw)
+            if record is None:
+                explained = False
+                continue
+            source = record.get("sourceToolUseID")
+            if source and _record_text(record).startswith(SKILL_EXPANSION_PREFIX):
+                expansions.add(source)
+            content = _content(record)
+            for block in content if isinstance(content, list) else ():
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use" and block.get("name") == "Skill":
+                    given = block.get("input")
+                    name = given.get("skill") if isinstance(given, dict) else None
+                    if isinstance(name, str) and isinstance(block.get("id"), str):
+                        calls[block["id"]] = name
+                    else:
+                        explained = False
+                elif block.get("type") == "tool_result" and block.get("is_error") is True:
+                    refused.add(block.get("tool_use_id"))
+    explained = explained and expansions <= set(calls)
+    return {name for call, name in calls.items()
+            if call not in refused or call in expansions}, explained
 
 
 def scan_skills(bindings_dir: Path, session_id: str, transcript: Path, *,
@@ -499,13 +586,14 @@ def scan_skills(bindings_dir: Path, session_id: str, transcript: Path, *,
 
     Called from the Stop and SubagentStop hooks. ``native-slash`` becomes ``observed``
     only through the end of a complete scan. Any failure sets it to ``unknown`` and
-    leaves the previous checkpoint, which still covers its own prefix. Never raises.
+    leaves the previous checkpoint, which still covers its own prefix. A scan that cannot
+    get the lock writes nothing, and the unscanned tail reads as unknown. Never raises.
     """
     path = bindings_dir / f"{session_id}.json"
     if not path.is_file():
         return None  # no binding: nothing claims coverage for this session
     try:
-        with _locked_binding(path) as binding:
+        with _locked_binding(path, SCAN_LOCK_SECONDS) as binding:
             if (binding.get("harness") or {}).get("name") != "claude":
                 return binding
             instructions = binding.setdefault("instructions", {})
@@ -516,7 +604,7 @@ def scan_skills(bindings_dir: Path, session_id: str, transcript: Path, *,
                     raise ScanIncomplete("the transcript belongs to another session")
                 start = _covered_offset(instructions.get("skill_scan"), transcript) or 0
                 scan = _scan_transcript(transcript, start, loads)
-            except (OSError, ScanIncomplete, ValueError, AttributeError, TypeError) as exc:
+            except Exception as exc:
                 print(f"session_binding: skill scan incomplete for {session_id}: "
                       f"{type(exc).__name__}: {exc}", file=sys.stderr)
             for load in loads:
@@ -533,42 +621,76 @@ def scan_skills(bindings_dir: Path, session_id: str, transcript: Path, *,
                 coverage.append(row)
             row["status"] = "observed" if scan else "unknown"
             return binding
-    except (OSError, ValueError, AttributeError, TypeError) as exc:
+    except Exception as exc:  # a hook must not cost the session
         print(f"session_binding: cannot scan skills for session {session_id}: {exc}",
               file=sys.stderr)
         return None
+
+
+def _skills_through(skills: list[dict], transcript: Path, end: int,
+                    called: set[str]) -> tuple[list[dict], bool]:
+    """The recorded loads made before ``end``, and whether every load could be placed."""
+    with transcript.open("rb") as handle:
+        lines = handle.read(end).count(b"\n")
+    called_ever, _ = _skill_calls(transcript)
+    kept, placed = [], True
+    for entry in skills:
+        if entry.get("observed_via") == "native-slash":
+            if int(entry["transcript_ref"].rpartition(":")[2]) <= lines:
+                kept.append(entry)
+        elif entry.get("name") in called:
+            kept.append(entry)
+        elif entry.get("name") not in called_ever:
+            placed = False  # a subagent's call: its time in this transcript is not known
+    return kept, placed
 
 
 def read_skills(binding: dict, transcript: Path | None = None, *,
                 boundary: int | None = None) -> dict:
     """The recorded skills, and whether the list is complete at ``boundary``.
 
-    ``boundary`` is a transcript byte offset, by default its current end. ``complete`` is
-    false whenever any in-use path is not proven there; an empty list then means
-    "unknown", not "none". Use this instead of reading ``instructions.skills`` directly.
+    ``boundary`` is a transcript byte offset, by default its current end; loads after it
+    are left out. ``complete`` is false whenever any in-use path is not proven there; an
+    empty list then means "unknown", not "none". Use this instead of reading
+    ``instructions.skills`` directly.
+
+    The Skill tool recorder can fail like any hook, so ``skill-tool`` counts as observed
+    only if every Skill call in the transcript and its subagents' transcripts is recorded.
     """
     instructions = binding.get("instructions") or {}
+    skills = instructions.get("skills") or []
     rows = {row["path"]: row for row in instructions.get("skill_coverage") or []}
     in_use = IN_USE_SKILL_PATHS.get((binding.get("harness") or {}).get("name"), ())
     paths = {}
     for path in in_use:
         row = rows.get(path) or {}
         status = row.get("status", "unknown")
-        if path == "native-slash" and status == "observed":
-            try:
-                covered = _covered_offset(instructions.get("skill_scan"), transcript) \
-                    if transcript else None
-                size = transcript.stat().st_size if transcript else 0
-            except OSError:
-                covered, size = None, 0
-            wanted = size if boundary is None else boundary
-            if covered is None or not 0 <= wanted <= covered:
-                status = "unknown"
-        elif status == "unobserved" and row.get("guard"):
-            status = "guarded"
-        paths[path] = status
+        paths[path] = "guarded" if status == "unobserved" and row.get("guard") else status
+
+    scanned = calls_recorded = False
+    if transcript is not None:
+        try:
+            size = transcript.stat().st_size
+            end = size if boundary is None else boundary
+            if 0 <= end <= size:
+                covered = _covered_offset(instructions.get("skill_scan"), transcript)
+                scanned = covered is not None and end <= covered
+                called, calls_recorded = _skill_calls(transcript, end)
+                recorded = {entry.get("name") for entry in skills
+                            if entry.get("observed_via", "skill-tool") == "skill-tool"}
+                calls_recorded = calls_recorded and called <= recorded
+                for child in (transcript.with_suffix("") / "subagents").rglob("*.jsonl"):
+                    inner, read = _skill_calls(child)
+                    calls_recorded = calls_recorded and read and inner <= recorded
+                if end < size:
+                    skills, placed = _skills_through(skills, transcript, end, called)
+                    calls_recorded = calls_recorded and placed
+        except (OSError, ValueError, KeyError, AttributeError):
+            scanned = calls_recorded = False
+    for path, proven in (("native-slash", scanned), ("skill-tool", calls_recorded)):
+        if paths.get(path) == "observed" and not proven:
+            paths[path] = "unknown"
     complete = bool(paths) and all(s in ("observed", "guarded") for s in paths.values())
-    skills = instructions.get("skills") or []
     return {"complete": complete, "skills": skills, "paths": paths,
             "status": "loaded" if skills else "none-loaded" if complete else "unknown"}
 
