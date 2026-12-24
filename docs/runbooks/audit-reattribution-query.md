@@ -85,7 +85,7 @@ The exact full sorted, newline-terminated ID-set SHA256 is
 
 Existing `auditctl list` reads the owner's SQLite index and has no attribution
 join. An ordinary list adapter would be a distinct reviewed owner change; this
-script is the current consumer entrypoint. `check_producers` intentionally counts
+script is the current consumer entrypoint. `producer-catalog` intentionally counts
 SQLite and shard loci separately, so its producer-census semantics are unchanged.
 `cost_per_release` uses session-cost JSONL and Sprintctl exports rather than this
 shard corpus.
