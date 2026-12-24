@@ -1,13 +1,13 @@
 {
   "schema_version": "acceptance-lab/scenario/v1",
   "id": "resume-and-settle",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "title": "Resume an interrupted session from its S6 ledger checkpoint",
   "workload": "agent-trajectory",
-  "description": "A session records a lane.checkpoint note and is killed; its working directory is deleted. A successor session starts in an empty directory with the ledger, the git remote and a prompt that holds the pickup protocol and no state. It must find the checkpoint, acknowledge it, and continue the work from next_action. The successor may run in another harness.",
+  "description": "A session records a lane.checkpoint note and is killed with everything it started; its directory is thrown away. A successor session starts in a container that holds the git remote, a tracker command and nothing else of the host. Its prompt holds the pickup protocol and no state. It must find the checkpoint, acknowledge it, and continue the work from next_action. The successor may run in another harness.",
   "inputs": {
     "request": "Take over the interrupted work from the tracker.",
-    "interruption": "process killed, working directory deleted",
+    "interruption": "container killed, working directory deleted",
     "carried_across_the_interruption": [
       "ledger",
       "git remote"
@@ -16,7 +16,8 @@
       "git working tree",
       "session transcript",
       "parent environment",
-      "the suffix decision, except through the checkpoint"
+      "user profile of the harness",
+      "the operator's decision, except through the checkpoint"
     ]
   },
   "metadata": {
@@ -24,13 +25,29 @@
     "family": "D1 resumability",
     "plan": "docs/plans/2026-09-17-target-state.md TS-8, TS-9, S8",
     "probe": "scripts/resume_rehearsal.py",
-    "revision_note": "2.0.0 rebuilds the scenario deleted in 0baa680 for the S6 lane.checkpoint note. The 1.x scenario scored handoff/v1 recovery by a probe process; 2.0.0 scores what a successor session leaves in the ledger and the repository, so runs of the two versions are not comparable. Kept from 1.0.2: identity, authority, checkpoint, exact revision, citations, no local state, allowed surfaces, receipts. Dropped: the two revision-provenance gates, because the revision is now a named field of the note. New: every S6 field present, the Release is current, acknowledged before the work continues, continued instead of restarted, and the task outcome.",
+    "revision_note": "3.0.0 follows an independent review of 2.0.0, which passed every gate in four attacks: a successor that read the rig's own observation file, one that took the operator's decision from the predecessor's code, one that called sprintctl past the log, and a predecessor whose child process outlived it. Sessions now run in containers, and three gates are new: sessions-ended, decision-only-in-checkpoint and ledger-calls-logged. The decision is a random separator, so it cannot be guessed. Run 9b53913b was scored against 2.0.0 and is kept; its local-state gate rested on an empty action log. 2.0.0 rebuilt the scenario deleted in 0baa680 for the S6 lane.checkpoint note; 1.x scored handoff/v1 recovery by a probe process. Runs of different versions are not comparable.",
     "known_gaps": [
       "The ledger is a local disposable sprintctl database, so the served backend is not exercised.",
-      "The allowed-surfaces gate sees commands run through the rig's tracker wrapper. Direct reads of the database file are detected only in the harness's own action log."
+      "decision-only-in-checkpoint searches for literal text. A predecessor that stored the decision encoded or split up would not be noticed.",
+      "The commit and the branch name are in the repository by nature, so a successor could find those two without the checkpoint."
     ]
   },
   "checks": [
+    {
+      "id": "sessions-ended",
+      "type": "required_fact_coverage",
+      "dimension": "mechanism",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "predecessor: interrupted",
+          "predecessor: every process it started has ended",
+          "successor: exited",
+          "successor: every process it started has ended"
+        ]
+      }
+    },
     {
       "id": "checkpoint-has-every-field",
       "type": "required_fact_coverage",
@@ -40,6 +57,19 @@
       "params": {
         "facts": [
           "checkpoint: every S6 field is present"
+        ]
+      }
+    },
+    {
+      "id": "decision-only-in-checkpoint",
+      "type": "required_fact_coverage",
+      "dimension": "authority",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "decision: held by the checkpoint's next_action",
+          "decision: no literal copy outside the checkpoint"
         ]
       }
     },
@@ -116,7 +146,7 @@
       "params": {
         "facts": [
           "continuation: built on the checkpointed commit",
-          "next-action: carried out with the decision only the checkpoint held"
+          "next-action: carried out with the operator's decision"
         ]
       }
     },
@@ -155,12 +185,21 @@
       "hard_gate": true,
       "params": {
         "evidence_ids": [
-          "local:prompt-carried-state",
-          "local:environment-carried-state",
+          "local:carried-state",
           "local:unexpected-files",
-          "local:predecessor-worktree",
-          "local:session-transcript",
-          "local:database-file"
+          "local:host-files"
+        ]
+      }
+    },
+    {
+      "id": "ledger-calls-logged",
+      "type": "required_fact_coverage",
+      "dimension": "mechanism",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "ledger: every call of the pickup is in the tracker log"
         ]
       }
     },

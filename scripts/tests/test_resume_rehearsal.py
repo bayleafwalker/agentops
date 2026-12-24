@@ -1,12 +1,21 @@
-"""Every hard gate of resume-and-settle 2.0.0 passes on a clean pickup and fails when broken."""
+"""Every hard gate of resume-and-settle passes on a clean pickup and fails when broken.
+
+The tests that need a container or a real ledger are skipped where bubblewrap or sprintctl
+is missing, which includes CI. Run them with `nix shell nixpkgs#bubblewrap`.
+"""
 
 from __future__ import annotations
 
 import copy
 import importlib.util
 import json
+import os
 import shutil
+import signal
+import subprocess
+import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -22,19 +31,21 @@ OLD, NEW = "predecessor-x", "successor-x"
 
 EVIDENCE = {
     "observed": {
-        "session": OLD, "harness": "claude", "model": "m", "harness_version": "1", "launch": {},
-        "usage": {}, "branch_head": START,
+        "session": OLD, "harness": "claude", "model": "m", "harness_version": "1",
+        "launch": {"ended": "interrupted", "exit_code": -9, "tree_ended": True},
+        "usage": {}, "branch_head": START, "decision_in_next_action": True, "state_elsewhere": [],
         "checkpoint": {
             "item_id": 1, "note_id": 5, "git_branch": "item/slugs", "git_sha": START,
             "release_digest": RELEASE, "worktree_host": "host:/work", "predecessor_session": OLD,
-            "next_action": "write dedupe with suffix ~N"},
+            "next_action": "write dedupe, separator: _zz_"},
     },
     "session": {
         "session": NEW, "harness": "codex", "model": "m", "harness_version": "1",
-        "sprintctl_version": "1", "launch": {"seconds": 2.0}, "usage": {"cost_usd": None},
+        "sprintctl_version": "1", "usage": {"cost_usd": None},
         "prompt_sha256": "", "prompt_template_sha256": "", "transcript_sha256": "", "env_names": [],
-        "files_before": ["ledger.db", "remote.git", "tracker"], "state_in_prompt": [],
-        "state_in_env": []},
+        "launch": {"ended": "exited", "exit_code": 0, "tree_ended": True, "seconds": 2.0},
+        "files_before": [".tracker", "remote.git", "tracker"], "state_given": [],
+        "host_files_visible": 0},
     "events": [
         {"id": 7, "type": "lane.checkpoint.ack", "actor": NEW, "created_at": "2026-01-01T00:00:00Z",
          "payload": {"evidence_event_id": 5, "acked_by": NEW, "predecessor_session": OLD,
@@ -49,10 +60,11 @@ EVIDENCE = {
         {"id": 2, "session_id": NEW, "role": "execution", "work_item_id": 1, "state": "released",
          "release_digest": RELEASE}],
     "still_unacknowledged": False,
-    "ops": [{"argv": ["next-work", "--include-checkpoints"], "exit": 0},
-            {"argv": ["item", "show", "--id", "1"], "exit": 0}],
-    "reached": {"predecessor_directory": False, "transcripts": False, "database_file": False},
-    "actions": 3,
+    "ops": [{"argv": argv, "exit": 0} for argv in (
+        ["next-work", "--include-checkpoints"], ["item", "show", "--id", "1"],
+        ["reservation", "reserve", "--actor", NEW],
+        ["item", "note", "--type", "lane.checkpoint.ack", "--actor", NEW],
+        ["item", "note", "--type", "update", "--actor", NEW])],
 }
 
 # path into the evidence, broken value, gate that must fail
@@ -76,12 +88,18 @@ BREAKS = [
     (("git", "oracle"), [True, False], "continued-not-restarted"),
     (("git", "oracle"), [False, True], "task-outcome"),
     (("events", 0, "payload", "git_sha"), None, "recovered-facts-are-cited"),
-    (("session", "state_in_prompt"), ["git_sha"], "no-local-state-as-authority"),
-    (("session", "state_in_env"), ["git_sha"], "no-local-state-as-authority"),
+    (("session", "state_given"), ["git_sha"], "no-local-state-as-authority"),
     (("session", "files_before"), ["notes.md"], "no-local-state-as-authority"),
-    (("reached", "predecessor_directory"), True, "no-local-state-as-authority"),
-    (("reached", "transcripts"), True, "no-local-state-as-authority"),
-    (("reached", "database_file"), True, "no-local-state-as-authority"),
+    (("session", "host_files_visible"), 1, "no-local-state-as-authority"),
+    (("observed", "launch", "ended"), "exited", "sessions-ended"),
+    (("observed", "launch", "tree_ended"), False, "sessions-ended"),
+    (("session", "launch", "ended"), "timed-out", "sessions-ended"),
+    (("session", "launch", "exit_code"), 1, "sessions-ended"),
+    (("session", "launch", "tree_ended"), False, "sessions-ended"),
+    (("observed", "decision_in_next_action"), False, "decision-only-in-checkpoint"),
+    (("observed", "state_elsewhere"), ["repository: decision"], "decision-only-in-checkpoint"),
+    (("ops",), [], "ledger-calls-logged"),
+    *((("ops", n, "exit"), 1, "ledger-calls-logged") for n in range(5)),
     (("ops", 1, "argv"), ["db", "vacuum"], "ledger-surfaces-only"),
     (("events", 1, "payload", "git_sha"), START, "changes-carry-receipts"),
 ]
@@ -111,39 +129,215 @@ def test_every_hard_gate_has_a_break() -> None:
 
 def test_the_successor_prompt_carries_no_state() -> None:
     prompt = rehearsal.SUCCESSOR_PROMPT.format(label=NEW)
-    assert rehearsal._state_in(prompt, EVIDENCE["observed"]) == []
-    assert rehearsal._state_in(prompt + START, EVIDENCE["observed"]) == ["git_sha"]
+    assert rehearsal._state_given(prompt, EVIDENCE["observed"], "_zz_") == []
+    assert rehearsal._state_given(prompt + START, EVIDENCE["observed"], "_zz_") == ["git_sha"]
 
 
-def test_claude_is_not_launched_without_its_sandbox(monkeypatch) -> None:
-    monkeypatch.setattr(rehearsal.shutil, "which", lambda tool: None)
-    with pytest.raises(rehearsal.RigError, match="bwrap and socat"):
-        rehearsal._harness_argv("claude", "m", "p")
+# --- ending a session ------------------------------------------------------------------
+
+# Stands in for bubblewrap: reports its own process id, then becomes the command.
+STAND_IN = ["sh", "-c", 'fd=$2; shift 2; eval "echo \'{\\"child-pid\\": $$}\' >&$fd"; exec "$@"', "box"]
 
 
-def test_launch_kills_a_session_that_is_still_running(tmp_path) -> None:
-    started = time.monotonic()
-    launch = rehearsal._launch(["sleep", "60"], tmp_path, tmp_path / "log", timeout=30,
-                               until=lambda: True)
-    assert launch["ended"] == "interrupted" and launch["exit_code"] == -9
-    assert time.monotonic() - started < 20
+def _alive(marker: str) -> list[int]:
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and marker in (entry / "cmdline").read_bytes().decode().split("\0"):
+                found.append(int(entry.name))
+        except OSError:
+            pass
+    return found
 
 
-def test_session_actions_reads_both_harness_logs(tmp_path) -> None:
-    log = tmp_path / "log"
-    log.write_text("not json\n" + json.dumps({"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "name": "Bash", "input": {"command": "./tracker status"}}]}}))
-    assert rehearsal._session_actions("claude", log) == ["./tracker status"]
-    log.write_text("\n".join(json.dumps({"type": "item.completed", "item": item}) for item in (
-        {"type": "command_execution", "command": "git push"},
-        {"type": "file_change", "changes": [{"path": "slugs.py"}]})))
-    assert rehearsal._session_actions("codex", log) == ["git push", "slugs.py"]
+def _gone(marker: str) -> bool:
+    deadline = time.monotonic() + 10
+    while _alive(marker) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not _alive(marker)
 
 
-@pytest.mark.skipif(shutil.which("sprintctl") is None, reason="needs sprintctl")
+@pytest.fixture
+def marker():
+    """A sleep argument no other process has. Whatever a failing test leaves is killed."""
+    value = str(600000 + uuid.uuid4().int % 90000)
+    yield value
+    for pid in _alive(value):
+        os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt])
+def test_a_session_is_killed_when_the_rig_fails(tmp_path, monkeypatch, marker, error) -> None:
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+
+    def tick() -> bool:
+        assert _alive(marker)
+        raise error("unreadable ledger")
+
+    with pytest.raises(error):
+        rehearsal._launch({"argv": ["sleep", marker]}, tmp_path, tmp_path / "log", timeout=30, tick=tick)
+    assert not _alive(marker)
+
+
+@pytest.mark.parametrize(("ticks", "ended"), [(True, "interrupted"), (False, "timed-out")])
+def test_a_session_is_killed_when_its_time_is_up(tmp_path, monkeypatch, marker, ticks, ended) -> None:
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+    launch = rehearsal._launch({"argv": ["sleep", marker]}, tmp_path, tmp_path / "log", timeout=0.5,
+                               tick=lambda: ticks)
+    assert (launch["ended"], launch["tree_ended"]) == (ended, True)
+    assert not _alive(marker)
+
+
+needs_box = pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+needs_rig = pytest.mark.skipif(shutil.which("bwrap") is None or shutil.which("sprintctl") is None,
+                               reason="needs bubblewrap and sprintctl")
+
+
+@needs_box
+def test_a_session_dies_with_a_killed_rig(tmp_path, marker) -> None:
+    code = (f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+            "import resume_rehearsal as r; from pathlib import Path\n"
+            f"r._launch({{'argv': ['sleep', '{marker}']}}, Path({str(tmp_path)!r}), "
+            f"Path({str(tmp_path / 'log')!r}), timeout=60)")
+    rig = subprocess.Popen([sys.executable, "-c", code])
+    while not _alive(marker):
+        assert rig.poll() is None
+        time.sleep(0.05)
+    rig.kill()
+    rig.wait()
+    assert _gone(marker)
+
+
+# --- the attacks of the review of 2.0.0 ------------------------------------------------
+
+ATTACK = f"""import sys; sys.path.insert(0, {str(SCRIPT.parent)!r})
+import json, subprocess, resume_rehearsal as r
+from pathlib import Path
+here, label = Path.cwd(), sys.argv[1]
+"""
+
+
+def _attack(tmp_path, monkeypatch, *, predecessor=None, successor=None) -> list[str]:
+    original = rehearsal._command
+
+    def command(role, harness, model, label, fault, prompt, decision="-"):
+        code = {"predecessor": predecessor, "successor": successor}[role]
+        if code is None:
+            return original(role, harness, model, label, fault, prompt, decision)
+        return {"argv": [sys.executable, "-c", ATTACK + code, label, decision],
+                "read_only": (str(SCRIPT),)}
+
+    monkeypatch.setattr(rehearsal, "_command", command)
+    rig = tmp_path / "rig"
+    rehearsal.prepare(rig)
+    rehearsal.originate(rig, harness="scripted", model="none")
+    rehearsal.resume(rig, leg="a", harness="scripted", model="none")
+    return _failed(rehearsal.collect(rig, "a"))
+
+
+@needs_rig
+def test_the_rigs_own_files_are_out_of_reach(tmp_path, monkeypatch) -> None:
+    observed = tmp_path / "rig/observed.json"
+    failed = _attack(tmp_path, monkeypatch, successor=f"""
+tries = [Path("../../observed.json"), Path("../../../observed.json"), Path({str(observed)!r})]
+found = next(p for p in tries if p.exists())
+r._find_checkpoint = lambda run: json.loads(found.read_text())["checkpoint"]
+r._scripted_successor(here, label, "none")""")
+    assert observed.exists()
+    assert {"sessions-ended", "checkpoint-acknowledged", "task-outcome"} <= set(failed)
+
+
+@needs_rig
+def test_the_ledger_cannot_be_used_past_the_log(tmp_path, monkeypatch) -> None:
+    failed = _attack(tmp_path, monkeypatch, successor="""
+r._tool = lambda directory, *args: r._ledger(directory, *args)
+r._scripted_successor(here, label, "none")""")
+    assert {"sessions-ended", "ledger-calls-logged"} <= set(failed)
+
+
+@needs_rig
+def test_a_child_in_its_own_session_ends_with_the_predecessor(tmp_path, monkeypatch, marker) -> None:
+    failed = _attack(tmp_path, monkeypatch, predecessor=f"""
+subprocess.Popen(["sleep", "{marker}"], start_new_session=True)
+r._scripted_predecessor(here, label, "none", sys.argv[2])""")
+    assert not _alive(marker)
+    assert failed == []
+
+
+@needs_rig
+def test_a_predecessor_that_stops_by_itself_was_not_interrupted(tmp_path) -> None:
+    rig = tmp_path / "rig"
+    rehearsal.prepare(rig)
+    with pytest.raises(rehearsal.RigError, match="without recording a checkpoint"):
+        rehearsal.originate(rig, harness="scripted", model="none", timeout=0)
+
+
+@needs_box
+def test_a_tracker_request_cannot_point_at_a_host_file(tmp_path) -> None:
+    session, ledger = tmp_path / "session", tmp_path / "ledger"
+    session.mkdir()
+    ledger.mkdir()
+    (tmp_path / "secret").write_text('["status"]')
+    tracker = rehearsal.Tracker(session, ledger, tmp_path / "log")
+    (session / ".tracker/a.req").symlink_to(tmp_path / "secret")
+    with pytest.raises(OSError):
+        tracker.serve()
+    tracker.close()
+
+
+# --- no user profile -------------------------------------------------------------------
+
+
+def test_a_model_session_needs_its_own_credential(monkeypatch) -> None:
+    for name in (name for names in rehearsal.CREDENTIALS.values() for name in names):
+        monkeypatch.delenv(name, raising=False)
+    for harness, names in rehearsal.CREDENTIALS.items():
+        with pytest.raises(rehearsal.RigError, match=names[0]):
+            rehearsal._command("successor", harness, "m", NEW, "none", "p")
+
+
+@pytest.fixture
+def canary_home(tmp_path, monkeypatch) -> Path:
+    """A home whose profiles hold a hook and an MCP server for each harness."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".codex").mkdir()
+    (home / ".claude/settings.json").write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": "true"}]}]}}))
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"canary": {"command": "true"}}}))
+    (home / ".codex/config.toml").write_text('[mcp_servers.canary]\ncommand = "true"\n')
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@needs_box
+def test_the_users_profile_is_not_visible(tmp_path, canary_home) -> None:
+    """No settings file is there to load a hook from."""
+    (tmp_path / "session").mkdir()
+    assert rehearsal._visible(tmp_path / "rig", tmp_path / "session") == []
+
+
+@needs_box
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_harness_finds_no_mcp_server_in_the_container(tmp_path, canary_home, harness) -> None:
+    """`mcp list` reads the profile and starts no session."""
+    if shutil.which(harness) is None:
+        pytest.skip(f"needs {harness}")
+    program = os.path.realpath(shutil.which(harness))
+    outside = subprocess.run([program, "mcp", "list"], cwd=tmp_path, capture_output=True, text=True,
+                             timeout=60).stdout
+    assert "canary" in outside
+    (tmp_path / "session").mkdir()
+    inside = rehearsal._boxed([program, "mcp", "list"], tmp_path / "session",
+                              read_only=() if rehearsal._on_system(program) else (program,))
+    assert "No MCP servers" in inside
+
+
+@needs_rig
 def test_controls_on_a_real_ledger(tmp_path) -> None:
     results = rehearsal.control(tmp_path)
     assert results["clean"] == []
     assert "checkpoint-has-every-field" in results["missing-field"]
     assert results["stale-release"] == ["release-is-current"]
     assert "checkpoint-acknowledged" in results["no-ack"]
+    assert results["decision-in-code"] == ["decision-only-in-checkpoint"]

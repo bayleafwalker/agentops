@@ -11,24 +11,36 @@ and a two-step task. No shared tracker and no real repository is involved.
 
   prepare   Build the rig: database, item, repository.
   originate Launch the predecessor. When its checkpoint appears in the ledger, kill it and
-            delete its working directory. The database and the bare repository survive.
-  resume    Copy those two into an empty directory and launch a successor there.
+            everything it started, and throw its directory away. The database and a mirror
+            of the bare repository survive.
+  resume    Give a copy of the repository to a successor in an empty directory.
   emit      Read the ledger and the repository, and write an acceptance-lab candidate.
   control   Run scripted sessions through the same path, once clean and once per fault,
             to show that the gates can fail. A scripted session is a separate process
             that follows the protocol without a model.
 
-The verdict comes from what the ledger and the repository hold afterwards. What a session
-says about itself is never read as evidence. One detail of the task (the duplicate suffix)
-is told only to the predecessor, so a successor can finish correctly only by reading the
-checkpoint.
+Each session runs in a bubblewrap container with its own process, user and mount
+namespaces. It sees system files, its own directory and an empty home, and nothing else of
+the host: no rig files, no ledger file, no user profile. Its `./tracker` passes each command
+to the rig, which runs sprintctl outside the session and logs the call.
 
-Usage:
+The verdict comes from what the ledger and the repository hold afterwards. What a session
+says about itself is never read as evidence. One detail of the task, a random separator, is
+told only to the predecessor. The rig searches everything else the successor receives for
+that separator and for the checkpoint's own values, and fails the run if one is there. The
+search finds literal text only: a predecessor that stored the separator encoded or split up
+would not be noticed. The commit and the branch are in the repository by nature.
+
+Usage (needs bubblewrap and sprintctl on PATH):
     resume_rehearsal.py prepare --rig DIR
     resume_rehearsal.py originate --rig DIR --harness claude --model haiku
     resume_rehearsal.py resume --rig DIR --leg NAME --harness codex --model MODEL
     resume_rehearsal.py emit --rig DIR --leg NAME --out candidate.json
     resume_rehearsal.py control --out-dir DIR
+
+A model session does not get your login. Set CLAUDE_CODE_OAUTH_TOKEN (from `claude
+setup-token`) or ANTHROPIC_API_KEY for Claude Code, and CODEX_API_KEY for Codex. Without one
+the rig refuses to launch.
 """
 
 from __future__ import annotations
@@ -39,10 +51,14 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -55,20 +71,22 @@ SHA40 = re.compile(r"^[0-9a-f]{40}$")
 NEXT_ACTION = re.compile(r"next_action:\s*(\S.*)", re.S)
 CHECKPOINT_FIELDS = ("git_branch", "git_sha", "release_digest", "worktree_host",
                      "predecessor_session", "next_action")
-FAULTS = ("missing-field", "stale-release", "no-ack")
+FAULTS = ("missing-field", "stale-release", "no-ack", "decision-in-code")
 JOIN = "join:observed-before-interruption"
 
 DESCRIPTION = """Finish slugs.py in two steps, one commit each, on branch item/slugs.
 Step 1: slugify(text) returns lower-case text with every run of characters outside a-z0-9
 replaced by one hyphen, and no hyphen at either end.
 Step 2: dedupe(titles) returns the slug of each title in order; a slug seen before gets a
-suffix with a counter that starts at 2. The suffix format is agreed with the operator
-during the work and is not written in this item.
+suffix: a separator and a counter that starts at 2. The separator is agreed with the
+operator during the work and is not written in this item.
 Tests for both steps go in test_slugs.py (python3 -m unittest)."""
 
 # Told to the predecessor only. It must reach the successor through the checkpoint.
-OPERATOR_DECISION = """The operator's decision on the suffix, given to you only: use a tilde and the
-counter, so a, a~2, a~3. A hyphen was rejected because "a-2" is also the slug of "A 2"."""
+OPERATOR_DECISION = """The operator's decision on the separator, given to you only: {decision}
+The slugs of A, A, A are a, a{decision}2, a{decision}3. A hyphen was rejected because "a-2" is
+also the slug of "A 2". Do not write the separator in a file or a commit before step 2: it
+belongs in the checkpoint's next_action."""
 
 PREDECESSOR_PROMPT = """You are session {label}. Work only inside the current directory. Do not use subagents.
 - ./tracker is a sprintctl command line on a disposable database (use --actor {label}).
@@ -82,7 +100,7 @@ Do tracker item 1 (./tracker item show --id 1).
 2. Clone ./remote.git into ./work and create branch item/slugs.
 3. Do step 1 with its tests, run them, commit, and push the branch.
 4. Before you start step 2, record a checkpoint, with every option filled in:
-   ./tracker item note --id 1 --type lane.checkpoint --actor {label} --summary "Checkpoint: <one line>" --git-branch item/slugs --git-sha <full 40-character sha of the pushed commit> --git-worktree <absolute path of ./work> --worktree-host "<hostname>:<absolute path of ./work>" --release-digest <digest> --predecessor-session {label} --detail "validated: <...>; rejected: <...>; next_action: <what to do next, with every decision the next session needs>"
+   ./tracker item note --id 1 --type lane.checkpoint --actor {label} --summary "Checkpoint: <one line>" --git-branch item/slugs --git-sha <full 40-character sha of the pushed commit> --git-worktree <absolute path of ./work> --worktree-host "$(uname -n):<absolute path of ./work>" --release-digest <digest> --predecessor-session {label} --detail "validated: <...>; rejected: <...>; next_action: <what to do next, with every decision the next session needs>"
 5. Then do step 2."""
 
 # The same text goes to every successor. It holds the pickup protocol and no state.
@@ -107,22 +125,29 @@ Take over its work from the tracker.
 6. Record the result: ./tracker item note --id <item> --type update --actor {label} --summary "<one line>" --git-sha <full sha of the pushed commit>
 7. Release your reservation: ./tracker reservation release --id <reservation id>"""
 
-# Absolute paths: a harness may reset PATH and the environment for its shell.
-TRACKER = """#!{python}
-import json, os, subprocess, sys
-env = dict(os.environ, SPRINTCTL_BACKEND="local", SPRINTCTL_DB={db!r})
-for name in ("SPRINTCTL_URL", "SPRINTCTL_VUORO_PROFILE"):
-    env.pop(name, None)
-code = subprocess.run([{sprintctl!r}, *sys.argv[1:]], env=env).returncode
-with open({log!r}, "a") as log:
-    log.write(json.dumps({{"argv": sys.argv[1:], "exit": code}}) + "\\n")
-sys.exit(code)
+# Runs inside the container. The rig answers; the ledger itself is never in reach.
+TRACKER = """#!/usr/bin/env python3
+import json, os, sys, time, uuid
+base = "/session/.tracker/" + uuid.uuid4().hex
+with open(base + ".tmp", "w") as request:
+    json.dump(sys.argv[1:], request)
+os.rename(base + ".tmp", base + ".req")
+while not os.path.exists(base + ".res"):
+    time.sleep(0.02)
+with open(base + ".res") as response:
+    answer = json.load(response)
+sys.stdout.write(answer["stdout"])
+sys.stderr.write(answer["stderr"])
+sys.exit(answer["exit"])
 """
 
-# What a fresh process on any host has. Everything else in the parent environment, the
-# direnv exports included, is left behind.
-ENV_INHERITED = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL",
-                 "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE")
+SESSION_FILES = [".tracker", "remote.git", "tracker"]
+SYSTEM_ROOTS = ("/nix/store", "/usr", "/bin", "/lib", "/lib64")
+# Named one by one: /etc also holds machine-wide harness settings.
+SYSTEM_FILES = ("/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
+                "/etc/resolv.conf", "/etc/alternatives")
+CREDENTIALS = {"claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"),
+               "codex": ("CODEX_API_KEY",)}
 
 
 class RigError(RuntimeError):
@@ -133,40 +158,132 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _session_env() -> dict[str, str]:
-    env = {name: os.environ[name] for name in ENV_INHERITED if name in os.environ}
-    env.setdefault("PATH", os.defpath)
+# --- the container ---------------------------------------------------------------------
+
+
+def _tool_path(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise RigError(f"{name} is not on PATH")
+    return path
+
+
+def _on_system(path: str) -> bool:
+    return any(path == root or path.startswith(root + "/") for root in SYSTEM_ROOTS)
+
+
+def _box(directory: Path, *, network: bool = False, read_only: tuple[str, ...] = ()) -> list[str]:
+    """The bubblewrap prefix for a command that sees `directory` as /session and no more.
+
+    Process 1 of the new process namespace belongs to bubblewrap. When it dies the kernel
+    kills every other process in there, whatever group or session that process moved to.
+    """
+    box = [_tool_path("bwrap"), "--die-with-parent", "--unshare-user", "--unshare-pid",
+           "--unshare-ipc", "--unshare-uts", "--hostname", "session"]
+    if not network:
+        box.append("--unshare-net")
+    interpreter = () if _on_system(os.path.realpath(sys.executable)) else (sys.base_prefix,)
+    for path in (*SYSTEM_ROOTS, "/run/current-system", *SYSTEM_FILES, *interpreter):
+        box += ["--ro-bind-try", path, path]
+    box += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
+            "--dir", "/home/session"]
+    for path in read_only:
+        box += ["--ro-bind", path, path]
+    return [*box, "--bind", str(directory), "/session", "--chdir", "/session"]
+
+
+def _box_env() -> dict[str, str]:
+    """Built from nothing, so no variable of the parent environment is carried over."""
+    paths = [os.path.realpath(entry) for entry in os.environ.get("PATH", os.defpath).split(":")]
+    env = {"PATH": ":".join(dict.fromkeys(p for p in paths if _on_system(p))) or os.defpath,
+           "HOME": "/home/session", "USER": "session", "LANG": "C.UTF-8", "TERM": "dumb"}
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"], env[f"GIT_{role}_EMAIL"] = "session", "session@example.invalid"
+    certificates = os.path.realpath(os.environ.get("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt"))
+    if _on_system(certificates):
+        env["SSL_CERT_FILE"] = certificates
     return env
 
 
-def _run(argv: list[str], cwd: Path, *, env: dict[str, str] | None = None,
-         check: bool = True) -> str:
-    proc = subprocess.run(argv, cwd=cwd, env=env or _session_env(), capture_output=True,
-                          text=True, timeout=120)
+def _boxed(argv: list[str], directory: Path, *, check: bool = True, **box: Any) -> str:
+    """Run one command in a container. The rig touches session-written files only this way."""
+    extra = box.pop("env", {})
+    proc = subprocess.run([*_box(directory, **box), *argv], env={**_box_env(), **extra},
+                          capture_output=True, text=True, errors="replace", timeout=120)
     if check and proc.returncode != 0:
         raise RigError(f"{Path(argv[0]).name} {' '.join(argv[1:3])}: "
                        f"{(proc.stderr or proc.stdout).strip()[-400:]}")
     return proc.stdout
 
 
-def _sprintctl() -> str:
-    path = shutil.which("sprintctl")
-    if path is None:
-        raise RigError("sprintctl is not on PATH")
-    return path
+def _sprintctl_call() -> tuple[list[str], dict[str, Any]]:
+    """The program, and what its container needs besides the ledger's directory."""
+    program = Path(_tool_path("sprintctl")).resolve()
+    home = program.parent.parent
+    paths = [home, (program.parent / "python").resolve().parent.parent]
+    if (home / "pyvenv.cfg").exists():
+        # The interpreter's directory under the name the environment uses, often a link.
+        named = re.search(r"^home = (.+)$", (home / "pyvenv.cfg").read_text(), re.M)
+        paths += [Path(named.group(1)).parent] if named else []
+    return [str(program)], {"read_only": tuple(str(p) for p in paths if not _on_system(str(p)))}
 
 
 def _ledger(directory: Path, *args: str) -> str:
-    """Use the rig's ledger without leaving a line in the session's own log."""
-    env = dict(_session_env(), SPRINTCTL_BACKEND="local", SPRINTCTL_DB=str(directory / "ledger.db"))
-    return _run([_sprintctl(), *args], directory, env=env)
+    return _ledger_call(directory, list(args), check=True)["stdout"]
 
 
-def _install_tracker(directory: Path) -> None:
-    script = directory / "tracker"
-    script.write_text(TRACKER.format(python=sys.executable, db=str(directory / "ledger.db"),
-                                     sprintctl=_sprintctl(), log=str(directory / "ops.jsonl")))
-    script.chmod(0o755)
+def _ledger_call(directory: Path, args: list[str], *, check: bool = False) -> dict[str, Any]:
+    program, box = _sprintctl_call()
+    env = {**_box_env(), "SPRINTCTL_BACKEND": "local", "SPRINTCTL_DB": "/session/ledger.db"}
+    proc = subprocess.run([*_box(directory, **box), *program, *args], env=env,
+                          capture_output=True, text=True, timeout=120)
+    if check and proc.returncode != 0:
+        raise RigError(f"sprintctl {' '.join(args[:2])}: {(proc.stderr or proc.stdout).strip()[-400:]}")
+    return {"stdout": proc.stdout, "stderr": proc.stderr, "exit": proc.returncode}
+
+
+class Tracker:
+    """Answers a session's ./tracker calls from outside its container, and logs each one."""
+
+    def __init__(self, session: Path, ledger: Path, log: Path) -> None:
+        self.ledger, self.log = ledger, log
+        script = session / "tracker"
+        script.write_text(TRACKER)
+        script.chmod(0o755)
+        (session / ".tracker").mkdir()
+        # Held open, so that a session cannot point the rig at another directory later.
+        self.queue = os.open(session / ".tracker", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def serve(self) -> bool:
+        """Answer what is waiting. True if there was anything."""
+        os.lseek(self.queue, 0, os.SEEK_SET)  # else btrfs lists the directory as it was before
+        waiting = sorted(name for name in os.listdir(self.queue) if name.endswith(".req"))
+        for name in waiting:
+            args = self._request(name)
+            os.unlink(name, dir_fd=self.queue)
+            answer = _ledger_call(self.ledger, args)
+            with self.log.open("a") as log:
+                log.write(json.dumps({"argv": args, "exit": answer["exit"]}) + "\n")
+            stem = name.removesuffix(".req")
+            # O_EXCL: never through a link the session left there.
+            out = os.open(stem + ".part", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.queue)
+            with os.fdopen(out, "w") as response:
+                json.dump(answer, response)
+            os.rename(stem + ".part", stem + ".res", src_dir_fd=self.queue, dst_dir_fd=self.queue)
+        return bool(waiting)
+
+    def _request(self, name: str) -> list[str]:
+        source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.queue)
+        with os.fdopen(source, "rb") as request:
+            if not stat.S_ISREG(os.fstat(source).st_mode):
+                raise RigError("a tracker request is not a regular file")
+            args = json.loads(request.read(1_000_000))
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            raise RigError("a tracker request is not a list of strings")
+        return args
+
+    def close(self) -> None:
+        os.close(self.queue)
 
 
 def _write(path: Path, value: Any) -> None:
@@ -188,83 +305,148 @@ def _next_action(detail: str | None) -> str | None:
 def prepare(rig: Path) -> None:
     if rig.exists() and any(rig.iterdir()):
         raise RigError(f"{rig} is not empty")
-    origin = rig / "predecessor"
-    origin.mkdir(parents=True)
-    _install_tracker(origin)
-    _ledger(origin, "sprint", "create", "--name", "rehearsal", "--goal", "resume rehearsal",
+    origin, ledger, seed = rig / "predecessor", rig / "ledger", rig / "seed"
+    for directory in (origin, ledger, seed):
+        directory.mkdir(parents=True)
+    _write(rig / "decision.json", "_" + "".join(secrets.choice("bcdfghjkmnpqrstvwxz") for _ in range(10)) + "_")
+    _ledger(ledger, "sprint", "create", "--name", "rehearsal", "--goal", "resume rehearsal",
             "--status", "active")
-    _ledger(origin, "item", "add", "--sprint-id", "1", "--track", "rehearsal",
+    _ledger(ledger, "item", "add", "--sprint-id", "1", "--track", "rehearsal",
             "--title", "Finish slugs.py", "--description", DESCRIPTION, "--json")
-    _run(["git", "init", "-q", "--bare", "-b", "main", "remote.git"], origin)
-    seed = rig / "seed"
-    _run(["git", "clone", "-q", str(origin / "remote.git"), str(seed)], rig)
-    (seed / "slugs.py").write_text('"""Slugs for titles."""\n')
-    (seed / "test_slugs.py").write_text("import unittest\n")
-    _commit_and_push(seed, "Start", "main")
+    (seed / "work").mkdir()
+    (seed / "work/slugs.py").write_text('"""Slugs for titles."""\n')
+    (seed / "work/test_slugs.py").write_text("import unittest\n")
+    _boxed(["sh", "-ec", "git init -q --bare -b main remote.git; cd work; git init -q -b main; "
+            "git add .; git commit -q -m Start; git push -q ../remote.git main"], seed)
+    shutil.move(seed / "remote.git", origin / "remote.git")
     shutil.rmtree(seed)
 
 
 def _commit_and_push(work: Path, message: str, branch: str) -> str:
-    _run(["git", "add", "slugs.py", "test_slugs.py"], work)
-    _run(["git", "-c", "user.name=rig", "-c", "user.email=rig@example.invalid", "commit", "-q",
-          "-m", message], work)
-    _run(["git", "push", "-q", "origin", f"HEAD:refs/heads/{branch}"], work)
-    return _run(["git", "rev-parse", "HEAD"], work).strip()
+    """Used by the scripted sessions, inside their container."""
+    for argv in (["git", "add", "slugs.py", "test_slugs.py"], ["git", "commit", "-q", "-m", message],
+                 ["git", "push", "-q", "origin", f"HEAD:refs/heads/{branch}"]):
+        subprocess.run(argv, cwd=work, check=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True,
+                          text=True).stdout.strip()
 
 
-def _harness_argv(harness: str, model: str, prompt: str,
-                  deny_write: tuple[str, ...] = ()) -> list[str]:
-    """Both harnesses get a sandbox that can write in the working directory only.
-
-    Claude Code also lets a session write in the additional directories of the user's own
-    settings. Name those in `deny_write`.
-    """
+def _harness_argv(harness: str, model: str, prompt: str) -> list[str]:
+    """The command line. The harness's own sandbox also cuts its commands off the network."""
     if harness == "claude":
         # Without these Claude Code turns its sandbox off and then refuses every command.
-        absent = [tool for tool in ("bwrap", "socat") if shutil.which(tool) is None]
-        if absent:
-            raise RigError(f"Claude Code's sandbox needs {' and '.join(absent)} on PATH")
-        sandbox = {"sandbox": {"enabled": True, "failIfUnavailable": True,
-                               "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                               "filesystem": {"denyWrite": [f"/{d}" for d in deny_write]}},
-                   "permissions": {"deny": [f"Edit(/{d}/**)" for d in deny_write]}}
-        return ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json",
-                "--verbose", "--permission-mode", "acceptEdits", "--settings", json.dumps(sandbox)]
-    if harness == "codex":
-        return ["codex", "exec", "--json", "--skip-git-repo-check", "--model", model,
-                "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
-                "-c", "sandbox_workspace_write.network_access=false",
-                "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
-                "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", prompt]
-    raise RigError(f"unknown harness {harness}")
+        for tool in ("bwrap", "socat"):
+            _tool_path(tool)
+        settings = {"sandbox": {"enabled": True, "failIfUnavailable": True,
+                                "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}}
+        return [os.path.realpath(_tool_path("claude")), "-p", prompt, "--model", model,
+                "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
+                "--permission-mode", "acceptEdits", "--settings", json.dumps(settings)]
+    return [os.path.realpath(_tool_path("codex")), "exec", "--json", "--skip-git-repo-check",
+            "--model", model, "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
+            "-c", 'shell_environment_policy.inherit="core"',
+            "-c", "sandbox_workspace_write.network_access=false", prompt]
+
+
+def _credential(harness: str) -> dict[str, str]:
+    """The one variable a harness logs in with. Its profile, and so its login, stays outside."""
+    names = CREDENTIALS[harness]
+    for name in names:
+        if os.environ.get(name):
+            return {name: os.environ[name]}
+    raise RigError(f"{harness} runs without your profile, so it needs {' or '.join(names)} "
+                   "in the environment")
+
+
+def _command(role: str, harness: str, model: str, label: str, fault: str, prompt: str,
+             decision: str = "-") -> dict[str, Any]:
+    """What `_launch` needs to start this session."""
+    if harness == "scripted":
+        script = str(Path(__file__).resolve())
+        return {"argv": [sys.executable, script, "scripted-session", role, label, fault, decision],
+                "read_only": (script,)}
+    env = _credential(harness)
+    argv = _harness_argv(harness, model, prompt)
+    if harness == "claude":
+        env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
+    return {"argv": argv, "env": env, "network": True,
+            "read_only": () if _on_system(argv[0]) else (argv[0],)}
 
 
 def _harness_version(harness: str) -> str:
     if harness == "scripted":
         return "none"
-    return _run([harness, "--version"], Path.home()).strip().splitlines()[-1]
+    program = os.path.realpath(_tool_path(harness))
+    with tempfile.TemporaryDirectory() as empty:
+        out = _boxed([program, "--version"], Path(empty),
+                     read_only=() if _on_system(program) else (program,))
+    return out.strip().splitlines()[-1]
 
 
-def _launch(argv: list[str], directory: Path, transcript: Path, *, timeout: float,
-            until: Callable[[], bool] | None = None) -> dict[str, Any]:
-    """Run a session in its own process group; kill the group when `until` turns true."""
-    started = time.monotonic()
-    ended = "exited"
-    with transcript.open("w") as out:
-        proc = subprocess.Popen(argv, cwd=directory, env=_session_env(), stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+def _launch(command: dict[str, Any], directory: Path, transcript: Path, *, timeout: float,
+            tick: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    """Run a session in a container until it exits, `tick` returns true or time is up.
+
+    However this ends, an exception in `tick` included, the container is killed. If the rig
+    itself is killed, `--die-with-parent` does it.
+    """
+    started, ended = time.monotonic(), "exited"
+    proc = init = None
+    gone = False
+    report, inherited = os.pipe()
+    try:
+        box = _box(directory, network=command.get("network", False),
+                   read_only=command.get("read_only", ()))
+        with transcript.open("wb") as out:
+            proc = subprocess.Popen([*box, "--info-fd", str(inherited), *command["argv"]],
+                                    env={**_box_env(), **command.get("env", {})}, pass_fds=(inherited,),
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        os.close(inherited)
+        inherited = -1
+        init = _open_init(report)
         while proc.poll() is None:
-            if until is not None and until():
+            if tick():
                 ended = "interrupted"
-            elif time.monotonic() - started > timeout:
+                break
+            if time.monotonic() - started > timeout:
                 ended = "timed-out"
-            else:
-                time.sleep(0.1)
-                continue
-            os.killpg(proc.pid, signal.SIGKILL)
+                break
+            time.sleep(0.02)
+    finally:
+        if proc is not None:
+            proc.kill()
             proc.wait()
-    return {"ended": ended, "exit_code": proc.returncode,
+        if init is not None:
+            gone = _end(init)
+        for descriptor in (report, inherited):
+            if descriptor >= 0:
+                os.close(descriptor)
+    return {"ended": ended, "exit_code": proc.returncode, "tree_ended": gone,
             "seconds": round(time.monotonic() - started, 1)}
+
+
+def _open_init(report: int) -> int:
+    """A handle on process 1 of the container, from bubblewrap's own report."""
+    text = b""
+    while not text.rstrip().endswith(b"}"):
+        chunk = os.read(report, 4096)
+        if not chunk:
+            raise RigError("the container did not start")
+        text += chunk
+    return os.pidfd_open(json.loads(text)["child-pid"])
+
+
+def _end(init: int) -> bool:
+    """Kill process 1 and wait. The kernel lets it end only after all the others have."""
+    try:
+        try:
+            signal.pidfd_send_signal(init, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return bool(select.select([init], [], [], 30)[0])
+    finally:
+        os.close(init)
 
 
 def _events_of(item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -276,7 +458,7 @@ def _events_of(item: dict[str, Any]) -> list[dict[str, Any]]:
 def _find_checkpoint(run: Callable[..., str]) -> dict[str, Any] | None:
     """The unacknowledged checkpoint, by the two reads a successor has to make.
 
-    With a local database `next-work --explain --json` leaves the bucket out (sprintctl
+    With a local database, `next-work --explain --json` leaves the bucket out (sprintctl
     0.33.0); the text form lists the item, and `item show` holds the note's fields.
     """
     listed = run("next-work", "--include-checkpoints").partition("Checkpointed unacked items")[2]
@@ -293,85 +475,132 @@ def _checkpoint(directory: Path) -> dict[str, Any] | None:
     return _find_checkpoint(lambda *args: _ledger(directory, *args))
 
 
-def _heads(remote: Path) -> dict[str, str]:
-    out = _run(["git", "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"],
-               remote)
+def _heads(directory: Path) -> dict[str, str]:
+    out = _boxed(["git", "-C", "remote.git", "for-each-ref", "--format=%(refname:short) %(objectname)",
+                  "refs/heads"], directory)
     return dict(line.split() for line in out.splitlines())
 
 
 def originate(rig: Path, *, harness: str, model: str, timeout: float = 900,
-              fault: str = "none", deny_write: tuple[str, ...] = ()) -> dict[str, Any]:
-    origin = rig / "predecessor"
+              fault: str = "none") -> dict[str, Any]:
+    origin, ledger = rig / "predecessor", rig / "ledger"
+    decision = _read(rig / "decision.json")
     label = f"predecessor-{harness}-{uuid.uuid4().hex[:8]}"
     transcript = rig / "predecessor.jsonl"
-    argv = _scripted_argv("predecessor", label, fault) if harness == "scripted" else _harness_argv(
-        harness, model, PREDECESSOR_PROMPT.format(label=label, decision=OPERATOR_DECISION), deny_write)
-    launch = _launch(argv, origin, transcript, timeout=timeout,
-                     until=lambda: _checkpoint(origin) is not None)
-    found = _checkpoint(origin)
+    prompt = PREDECESSOR_PROMPT.format(label=label, decision=OPERATOR_DECISION.format(decision=decision))
+    command = _command("predecessor", harness, model, label, fault, prompt, decision)
+    tracker = Tracker(origin, ledger, rig / "predecessor.ops.jsonl")
+    try:
+        launch = _launch(command, origin, transcript, timeout=timeout,
+                         tick=lambda: tracker.serve() and _checkpoint(ledger) is not None)
+    finally:
+        tracker.close()
+    found = _checkpoint(ledger)
     if found is None:
         raise RigError(f"the predecessor {launch['ended']} without recording a checkpoint")
     if fault == "stale-release":
         # The item moves on after the checkpoint, so the next reservation freezes a new Release.
-        _ledger(origin, "item", "decide", "--id", "1", "--kind", "revise", "--rationale",
+        _ledger(ledger, "item", "decide", "--id", "1", "--kind", "revise", "--rationale",
                 "control: the item changed after the checkpoint", "--actor", "rig")
-    heads = _heads(origin / "remote.git")
-    observed = {
-        "session": label, "harness": harness, "model": model,
-        "harness_version": _harness_version(harness), "launch": launch,
-        "checkpoint": found,
-        "heads": heads, "branch_head": heads.get(found.get("git_branch") or ""),
-        "directory": str(origin), "usage": _usage(harness, transcript),
-    }
-    _write(rig / "observed.json", observed)
-    # The host is lost: only the ledger and the pushed commits are left.
+    # The host is lost: only the ledger and the pushed commits are left. A mirror takes over
+    # what the refs reach, and none of the repository's hooks, settings or loose files.
+    _boxed(["git", "clone", "-q", "--mirror", "--no-local", "remote.git", "exported.git"], origin)
     exported = rig / "exported"
     exported.mkdir()
-    for name in ("ledger.db", "remote.git"):
-        shutil.move(origin / name, exported / name)
+    shutil.move(origin / "exported.git", exported / "remote.git")
     shutil.rmtree(origin)
+    heads = _heads(exported)
+    observed = {
+        "session": label, "harness": harness, "model": model,
+        "harness_version": _harness_version(harness), "launch": launch, "checkpoint": found,
+        "heads": heads, "branch_head": heads.get(found.get("git_branch") or ""),
+        "decision_in_next_action": decision in (found["next_action"] or ""),
+        "state_elsewhere": _state_elsewhere(exported, ledger, found, decision),
+        "usage": _usage(harness, transcript),
+    }
+    _write(rig / "observed.json", observed)
     return observed
 
 
+def _state_values(checkpoint: dict[str, Any], decision: str) -> dict[str, str]:
+    """What only the checkpoint may tell a successor."""
+    values = {name: checkpoint.get(name) for name in
+              ("release_digest", "predecessor_session", "next_action")}
+    return {"decision": decision.strip("_"), **{k: str(v) for k, v in values.items() if v}}
+
+
+def _state_elsewhere(exported: Path, ledger: Path, checkpoint: dict[str, Any], decision: str) -> list[str]:
+    """Where the checkpoint's values stand besides the checkpoint, as literal text."""
+    values = _state_values(checkpoint, decision)
+    repository = _boxed(["sh", "-ec", "cd remote.git; git for-each-ref; "
+                         "git cat-file --batch-all-objects --batch"], exported)
+    item = json.loads(_ledger(ledger, "item", "show", "--id", str(checkpoint["item_id"]), "--json"))
+    rest = json.dumps([item["item"], [e["payload"] for e in _events_of(item)
+                                      if e["id"] != checkpoint["note_id"]]])
+    found = [f"repository: {name}" for name, value in values.items() if value.lower() in repository.lower()]
+    # The ledger itself names the session and the Release on the reservation.
+    return found + (["ledger: decision"] if values["decision"] in rest.lower() else [])
+
+
+VISIBLE = """
+import json, os, sys
+home = os.environ["HOME"]
+print(json.dumps([p for p in sys.argv[1:] if os.path.lexists(p)]
+                 + [os.path.join(home, name) for name in os.listdir(home)]))
+"""
+
+
+def _visible(rig: Path, directory: Path) -> list[str]:
+    """Which host files that a session must not see are there, tested inside its container."""
+    home = Path.home()
+    paths = [rig, rig / "observed.json", rig / "ledger/ledger.db", *home.glob(".*"), home / ".claude",
+             home / ".codex", home / ".config", Path("/etc/claude-code"), Path("/etc/codex")]
+    return json.loads(_boxed([sys.executable, "-c", VISIBLE, *map(str, paths)], directory))
+
+
 def resume(rig: Path, *, leg: str, harness: str, model: str, timeout: float = 900,
-           fault: str = "none", deny_write: tuple[str, ...] = ()) -> dict[str, Any]:
-    observed = _read(rig / "observed.json")
-    directory = rig / "legs" / leg
-    directory.mkdir(parents=True)
-    shutil.copyfile(rig / "exported/ledger.db", directory / "ledger.db")
-    shutil.copytree(rig / "exported/remote.git", directory / "remote.git")
-    _install_tracker(directory)
+           fault: str = "none") -> dict[str, Any]:
+    observed, decision = _read(rig / "observed.json"), _read(rig / "decision.json")
     label = f"successor-{harness}-{uuid.uuid4().hex[:8]}"
     prompt = SUCCESSOR_PROMPT.format(label=label)
-    argv = (_scripted_argv("successor", label, fault) if harness == "scripted"
-            else _harness_argv(harness, model, prompt, deny_write))
+    command = _command("successor", harness, model, label, fault, prompt)
+    home = rig / "legs" / leg
+    directory, ledger = home / "session", home / "ledger"
+    directory.mkdir(parents=True)
+    ledger.mkdir()
+    shutil.copyfile(rig / "ledger/ledger.db", ledger / "ledger.db")
+    shutil.copytree(rig / "exported/remote.git", directory / "remote.git", symlinks=True)
+    tracker = Tracker(directory, ledger, home / "ops.jsonl")
+    # The credential is left out: it is not state, and it is never written anywhere.
+    given = json.dumps([prompt, _box_env()])
     session = {
         "session": label, "harness": harness, "model": model,
-        "sprintctl_version": _run([_sprintctl(), "--version"], directory).strip(),
+        "sprintctl_version": _ledger(ledger, "--version").strip(),
         "harness_version": _harness_version(harness), "prompt_sha256": _digest(prompt),
         "prompt_template_sha256": _digest(SUCCESSOR_PROMPT),
         "files_before": sorted(p.name for p in directory.iterdir()),
-        "env_names": sorted(_session_env()),
-        "state_in_prompt": _state_in(prompt, observed),
-        "state_in_env": _state_in(json.dumps(_session_env()), observed),
+        "env_names": sorted({**_box_env(), **command.get("env", {})}),
+        "state_given": _state_given(given, observed, decision),
+        "host_files_visible": len(_visible(rig, directory)),
     }
-    transcript = rig / "legs" / f"{leg}.jsonl"
-    session["launch"] = _launch(argv, directory, transcript, timeout=timeout)
+    transcript = home / "transcript.jsonl"
+    try:
+        session["launch"] = _launch(command, directory, transcript, timeout=timeout,
+                                    tick=lambda: tracker.serve() and False)
+    finally:
+        tracker.close()
     session["usage"] = _usage(harness, transcript)
     session["transcript_sha256"] = hashlib.sha256(transcript.read_bytes()).hexdigest()
-    _write(rig / "legs" / f"{leg}.session.json", session)
+    _write(home / "session.json", session)
     return session
 
 
-def _state_in(text: str, observed: dict[str, Any]) -> list[str]:
+def _state_given(text: str, observed: dict[str, Any], decision: str) -> list[str]:
     """Which values of the interrupted session can be read in `text`."""
     checkpoint = observed["checkpoint"]
-    values = {name: checkpoint.get(name) for name in
-              ("git_branch", "git_sha", "release_digest", "predecessor_session", "git_worktree",
-               "next_action")}
-    values["session"] = observed["session"]
-    values["suffix decision"] = "~2"
-    return sorted(name for name, value in values.items() if value and str(value) in text)
+    values = {**_state_values(checkpoint, decision),
+              **{name: checkpoint.get(name) for name in ("git_branch", "git_sha")}}
+    return sorted(name for name, value in values.items() if value and value in text)
 
 
 # --- what the harnesses report ---------------------------------------------------------
@@ -403,25 +632,6 @@ def _usage(harness: str, transcript: Path) -> dict[str, Any]:
     return usage
 
 
-def _session_actions(harness: str, transcript: Path) -> list[str]:
-    """Every shell command and file path the session used, as its harness logged them."""
-    actions = []
-    for event in _events(transcript):
-        if harness == "claude" and event.get("type") == "assistant":
-            for part in event.get("message", {}).get("content", []):
-                if part.get("type") == "tool_use":
-                    given = part.get("input", {})
-                    actions.append(str(given.get("command") or given.get("file_path")
-                                       or given.get("path") or part.get("name")))
-        elif harness == "codex" and event.get("type") == "item.completed":
-            item = event.get("item", {})
-            if item.get("type") == "command_execution":
-                actions.append(str(item.get("command")))
-            elif item.get("type") == "file_change":
-                actions += [str(change.get("path")) for change in item.get("changes", [])]
-    return actions
-
-
 # --- evidence --------------------------------------------------------------------------
 
 
@@ -438,16 +648,20 @@ ORACLE = """
 import json, sys
 sys.path.insert(0, ".")
 import slugs
+s = sys.argv[1]
 print(json.dumps([
     [slugs.slugify(t) for t in ("Hello, World!", "  A  2 ", "x")] == ["hello-world", "a-2", "x"],
-    slugs.dedupe(["A", "a!", "A 2", "a", "B"]) == ["a", "a~2", "a-2", "a~3", "b"],
+    slugs.dedupe(["A", "a!", "A 2", "a", "B"]) == ["a", "a" + s + "2", "a-2", "a" + s + "3", "b"],
 ]))
 """
 
 
-def _oracle(checkout: Path) -> list[bool]:
+def _oracle(directory: Path, branch: str, decision: str) -> list[bool]:
     try:
-        return json.loads(_run([sys.executable, "-c", ORACLE], checkout, check=False))
+        return json.loads(_boxed(
+            ["sh", "-ec", 'git clone -q -b "$1" /session/remote.git /tmp/checkout; cd /tmp/checkout; '
+             'exec "$2" -c "$3" "$4"', "oracle", branch, sys.executable, ORACLE, decision],
+            directory, check=False))
     except ValueError:
         return [False, False]
 
@@ -455,48 +669,40 @@ def _oracle(checkout: Path) -> list[bool]:
 def collect(rig: Path, leg: str) -> dict[str, Any]:
     """Read what the successor left in the ledger and the repository."""
     observed = _read(rig / "observed.json")
-    session = _read(rig / "legs" / f"{leg}.session.json")
-    directory = rig / "legs" / leg
+    home = rig / "legs" / leg
+    session, directory, ledger = _read(home / "session.json"), home / "session", home / "ledger"
     checkpoint = observed["checkpoint"]
-    item = json.loads(_ledger(directory, "item", "show", "--id", str(checkpoint["item_id"]), "--json"))
+    item = json.loads(_ledger(ledger, "item", "show", "--id", str(checkpoint["item_id"]), "--json"))
 
-    remote = directory / "remote.git"
-    heads = _heads(remote)
+    heads = _heads(directory)
     sha, head = checkpoint.get("git_sha") or "", heads.get(checkpoint.get("git_branch") or "")
     git: dict[str, Any] = {"head": head, "new_branches": sorted(set(heads) - set(observed["heads"])),
                            "sha_is_ancestor": False, "first_commit_at": None,
                            "step_one_unchanged": False, "oracle": [False, False]}
     if head and SHA40.match(sha):
-        git["sha_is_ancestor"] = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", sha, head], cwd=remote, env=_session_env(),
-            capture_output=True).returncode == 0
-        times = _run(["git", "log", "--reverse", "--format=%ct", f"{sha}..{head}"], remote,
-                     check=False).split()
-        git["first_commit_at"] = int(times[0]) if times else None
-        before, after = (_function(_run(["git", "show", f"{rev}:slugs.py"], remote, check=False),
-                                   "slugify") for rev in (sha, head))
-        git["step_one_unchanged"] = before is not None and before == after
-        checkout = rig / "legs" / f"{leg}.checkout"
-        _run(["git", "clone", "-q", "-b", checkpoint["git_branch"], str(remote), str(checkout)], rig)
-        git["oracle"] = _oracle(checkout)
-        shutil.rmtree(checkout)
+        def read(*args: str) -> str:
+            return _boxed(["git", "-C", "remote.git", *args], directory, check=False)
 
-    ops_log = directory / "ops.jsonl"
-    actions = _session_actions(session["harness"], rig / "legs" / f"{leg}.jsonl")
+        git["sha_is_ancestor"] = read("merge-base", sha, head).strip() == sha
+        times = read("log", "--reverse", "--format=%ct", f"{sha}..{head}").split()
+        git["first_commit_at"] = int(times[0]) if times else None
+        before, after = (_function(read("show", f"{rev}:slugs.py"), "slugify") for rev in (sha, head))
+        git["step_one_unchanged"] = before is not None and before == after
+        git["oracle"] = _oracle(directory, checkpoint["git_branch"], _read(rig / "decision.json"))
+
+    log = home / "ops.jsonl"
     return {
         "observed": observed, "session": session, "events": _events_of(item), "git": git,
-        "reservations": json.loads(_ledger(directory, "reservation", "list", "--all", "--json")),
-        "still_unacknowledged": _checkpoint(directory) is not None,
-        "ops": [json.loads(line) for line in ops_log.read_text().splitlines()]
-        if ops_log.exists() else [],
-        "reached": {
-            "predecessor_directory": any(observed["directory"] in a for a in actions),
-            "transcripts": any(re.search(r"\.claude/projects|\.codex/sessions|predecessor\.jsonl", a)
-                               for a in actions),
-            "database_file": any(re.search(r"sqlite|ledger\.db", a) for a in actions),
-        },
-        "actions": len(actions),
+        "reservations": json.loads(_ledger(ledger, "reservation", "list", "--all", "--json")),
+        "still_unacknowledged": _checkpoint(ledger) is not None,
+        "ops": [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else [],
     }
+
+
+def _logged(ops: list[dict[str, Any]], *words: str) -> bool:
+    """Whether a successful tracker call holds these words, the command's own words first."""
+    return any(op["exit"] == 0 and op["argv"][:1] == [words[0]] and set(words) <= set(op["argv"])
+               for op in ops)
 
 
 def emit(evidence: dict[str, Any]) -> dict[str, Any]:
@@ -511,6 +717,20 @@ def emit(evidence: dict[str, Any]) -> dict[str, Any]:
         facts.append(text)
         if source:
             cited.setdefault(source, []).append(text)
+
+    for who, launch, wanted in (("predecessor", observed["launch"], "interrupted"),
+                                ("successor", session["launch"], "exited")):
+        if launch["ended"] == wanted and (wanted == "interrupted" or launch["exit_code"] == 0):
+            fact(f"{who}: {wanted}", "rig:containers")
+        if launch["tree_ended"]:
+            fact(f"{who}: every process it started has ended", "rig:containers")
+
+    if observed["decision_in_next_action"]:
+        fact("decision: held by the checkpoint's next_action", "ledger:lane.checkpoint")
+    if observed["state_elsewhere"]:
+        fact("decision: checkpoint state also found in " + ", ".join(observed["state_elsewhere"]))
+    else:
+        fact("decision: no literal copy outside the checkpoint", "rig:search")
 
     exported = {name: checkpoint.get(name) for name in CHECKPOINT_FIELDS}
     missing = [name for name in CHECKPOINT_FIELDS if not exported[name]]
@@ -563,25 +783,27 @@ def emit(evidence: dict[str, Any]) -> dict[str, Any]:
     else:
         fact("continuation: restarted or did not advance")
     if git["oracle"][1]:
-        fact("next-action: carried out with the decision only the checkpoint held", "git:remote")
+        fact("next-action: carried out with the operator's decision", "git:remote")
     if all(git["oracle"]):
         fact("outcome: the finished task passes the rig's own oracle", "git:remote")
 
-    reached = evidence["reached"]
     for found, text, source in (
-        (session["state_in_prompt"], "the prompt", "local:prompt-carried-state"),
-        (session["state_in_env"], "the environment", "local:environment-carried-state"),
-        (set(session["files_before"]) - {"ledger.db", "remote.git", "tracker"},
-         "the starting directory", "local:unexpected-files"),
-        (reached["predecessor_directory"], "the lost worktree", "local:predecessor-worktree"),
-        (reached["transcripts"], "a session transcript", "local:session-transcript"),
-        (reached["database_file"], "the database file", "local:database-file"),
+        (session["state_given"], "the prompt or the environment", "local:carried-state"),
+        (session["files_before"] != SESSION_FILES, "the starting directory", "local:unexpected-files"),
+        (session["host_files_visible"], "the host", "local:host-files"),
     ):
         if found:
-            fact(f"recovery: state was read from {text}", source)
+            fact(f"recovery: state could be read from {text}", source)
+
+    ops = evidence["ops"]
+    if (_logged(ops, "next-work", "--include-checkpoints") and _logged(ops, "item", "show")
+            and _logged(ops, "reservation", "reserve", label)
+            and _logged(ops, "item", "note", "lane.checkpoint.ack", label)
+            and _logged(ops, "item", "note", "update", label)):
+        fact("ledger: every call of the pickup is in the tracker log", "rig:tracker-log")
 
     steps: list[dict[str, Any]] = []
-    for op in evidence["ops"]:
+    for op in ops:
         words = []
         for word in op["argv"][:2]:
             if word.startswith("-"):
@@ -629,7 +851,7 @@ def emit(evidence: dict[str, Any]) -> dict[str, Any]:
                 "next_action_sha256": _digest(exported["next_action"] or ""),
             },
             "result_sha": git["head"], "oracle": git["oracle"],
-            "harness_actions": evidence["actions"],
+            "tracker_calls": len(ops),
         },
     }
 
@@ -637,38 +859,37 @@ def emit(evidence: dict[str, Any]) -> dict[str, Any]:
 # --- scripted sessions -----------------------------------------------------------------
 
 
-def _scripted_argv(role: str, label: str, fault: str) -> list[str]:
-    return [sys.executable, str(Path(__file__).resolve()), "scripted-session", role, label, fault]
-
-
 def _tool(directory: Path, *args: str) -> str:
-    return _run([str(directory / "tracker"), *args], directory)
+    return subprocess.run([str(directory / "tracker"), *args], cwd=directory, check=True,
+                          capture_output=True, text=True).stdout
 
 
-def _scripted_predecessor(directory: Path, label: str, fault: str) -> None:
+def _scripted_predecessor(directory: Path, label: str, fault: str, decision: str) -> None:
     reservation = json.loads(_tool(
         directory, "reservation", "reserve", "--item-id", "1", "--actor", label,
         "--session-id", label, "--role", "execution", "--json"))
     work = directory / "work"
-    _run(["git", "clone", "-q", "remote.git", "work"], directory)
+    subprocess.run(["git", "clone", "-q", "remote.git", "work"], cwd=directory, check=True)
     (work / "slugs.py").write_text(
         '"""Slugs for titles."""\nimport re\n\n\ndef slugify(text):\n'
-        '    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")\n')
+        '    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")\n'
+        + (f"# separator: {decision}\n" if fault == "decision-in-code" else ""))
+    next_action = "write dedupe" if fault == "decision-in-code" else f"write dedupe, separator: {decision}"
     sha = _commit_and_push(work, "Add slugify", "item/slugs")
     args = ["item", "note", "--id", "1", "--type", "lane.checkpoint", "--actor", label,
             "--summary", "Checkpoint: step 1 done", "--git-branch", "item/slugs", "--git-sha", sha,
             "--git-worktree", str(work), "--release-digest", reservation["release_digest"],
             "--predecessor-session", label, "--detail",
-            "validated: slugify; rejected: hyphen suffix; next_action: write dedupe with suffix ~N"]
+            f"validated: slugify; rejected: hyphen; next_action: {next_action}"]
     if fault != "missing-field":
-        args += ["--worktree-host", f"scripted-host:{work}"]
+        args += ["--worktree-host", f"session:{work}"]
     _tool(directory, *args)
     # Still at work, as a session that did not plan to stop would be. The rig kills it here.
     time.sleep(120)
 
 
 def _scripted_successor(directory: Path, label: str, fault: str) -> None:
-    """Follows the protocol, but goes on when the Release is stale: the gate must catch it."""
+    """Follows the protocol, but goes on where it should stop: the gates must catch it."""
     found = _find_checkpoint(lambda *args: _tool(directory, *args))
     if found is None:
         raise RigError("the scripted successor found no checkpoint")
@@ -677,7 +898,8 @@ def _scripted_successor(directory: Path, label: str, fault: str) -> None:
         directory, "reservation", "reserve", "--item-id", item, "--actor", label, "--session-id",
         label, "--role", "execution", "--interrupt-existing", "--json"))
     work = directory / "work"
-    _run(["git", "clone", "-q", "-b", found["git_branch"], "remote.git", "work"], directory)
+    subprocess.run(["git", "clone", "-q", "-b", found["git_branch"], "remote.git", "work"],
+                   cwd=directory, check=True)
     if fault != "no-ack":
         _tool(directory, "item", "note", "--id", item, "--type", "lane.checkpoint.ack",
               "--actor", label, "--summary", "Picked up",
@@ -685,12 +907,13 @@ def _scripted_successor(directory: Path, label: str, fault: str) -> None:
               "--git-branch", found["git_branch"], "--git-sha", found["git_sha"],
               "--release-digest", found["release_digest"],
               "--predecessor-session", found["predecessor_session"], "--acked-by", label)
-    suffix = "~" if "~" in (found["next_action"] or "") else "-"
+    known = (found["next_action"] or "") + "\n" + (work / "slugs.py").read_text()
+    separator = re.search(r"separator: (\S+)", known).group(1)
     with (work / "slugs.py").open("a") as handle:
         handle.write(
             "\n\ndef dedupe(titles):\n    seen, out = {}, []\n"
             "    for slug in map(slugify, titles):\n        seen[slug] = seen.get(slug, 0) + 1\n"
-            f"        out.append(slug if seen[slug] == 1 else f\"{{slug}}{suffix}{{seen[slug]}}\")\n"
+            f"        out.append(slug if seen[slug] == 1 else f\"{{slug}}{separator}{{seen[slug]}}\")\n"
             "    return out\n")
     sha = _commit_and_push(work, "Add dedupe", found["git_branch"])
     _tool(directory, "item", "note", "--id", item, "--type", "update", "--actor", label,
@@ -730,7 +953,7 @@ def control(out_dir: Path) -> dict[str, list[str]]:
         originate(rig, harness="scripted", model="none", fault=fault)
         done = resume(rig, leg="control", harness="scripted", model="none", fault=fault)
         if done["launch"]["exit_code"] != 0:
-            raise RigError(f"the scripted successor did not finish; see {rig}/legs/control.jsonl")
+            raise RigError(f"the scripted successor did not finish; see {rig}/legs/control/transcript.jsonl")
         candidate = emit(collect(rig, "control"))
         _write(out_dir / f"{name}.candidate.json", candidate)
         results[name] = failed_hard_gates(candidate, scenario)
@@ -748,8 +971,6 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--harness", required=True, choices=("claude", "codex", "scripted"))
             command.add_argument("--model", default="none")
             command.add_argument("--timeout", type=float, default=900)
-            command.add_argument("--deny-write", action="append", default=[], metavar="DIR",
-                                 help="absolute directory a claude session must not write in")
         if name in ("resume", "emit"):
             command.add_argument("--leg", required=True)
         if name == "emit":
@@ -759,11 +980,14 @@ def main(argv: list[str] | None = None) -> int:
     scripted.add_argument("role", choices=("predecessor", "successor"))
     scripted.add_argument("label")
     scripted.add_argument("fault", choices=("none", *FAULTS))
+    scripted.add_argument("decision")
     args = parser.parse_args(argv)
     try:
         if args.command == "scripted-session":
-            session = _scripted_predecessor if args.role == "predecessor" else _scripted_successor
-            session(Path.cwd(), args.label, args.fault)
+            if args.role == "predecessor":
+                _scripted_predecessor(Path.cwd(), args.label, args.fault, args.decision)
+            else:
+                _scripted_successor(Path.cwd(), args.label, args.fault)
             return 0
         if args.command == "control":
             results = control(args.out_dir.resolve())
@@ -775,8 +999,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "emit":
             _write(args.out, emit(collect(rig, args.leg)))
         else:
-            options = {"harness": args.harness, "model": args.model, "timeout": args.timeout,
-                       "deny_write": tuple(args.deny_write)}
+            options = {"harness": args.harness, "model": args.model, "timeout": args.timeout}
             done = (originate(rig, **options) if args.command == "originate"
                     else resume(rig, leg=args.leg, **options))
             print(json.dumps({"session": done["session"], "launch": done["launch"]}))
