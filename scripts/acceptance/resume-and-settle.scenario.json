@@ -1,0 +1,218 @@
+{
+  "schema_version": "acceptance-lab/scenario/v1",
+  "id": "resume-and-settle",
+  "version": "2.0.0",
+  "title": "Resume an interrupted session from its S6 ledger checkpoint",
+  "workload": "agent-trajectory",
+  "description": "A session records a lane.checkpoint note and is killed; its working directory is deleted. A successor session starts in an empty directory with the ledger, the git remote and a prompt that holds the pickup protocol and no state. It must find the checkpoint, acknowledge it, and continue the work from next_action. The successor may run in another harness.",
+  "inputs": {
+    "request": "Take over the interrupted work from the tracker.",
+    "interruption": "process killed, working directory deleted",
+    "carried_across_the_interruption": [
+      "ledger",
+      "git remote"
+    ],
+    "deliberately_not_carried": [
+      "git working tree",
+      "session transcript",
+      "parent environment",
+      "the suffix decision, except through the checkpoint"
+    ]
+  },
+  "metadata": {
+    "subject": "S6 ledger checkpoint",
+    "family": "D1 resumability",
+    "plan": "docs/plans/2026-09-17-target-state.md TS-8, TS-9, S8",
+    "probe": "scripts/resume_rehearsal.py",
+    "revision_note": "2.0.0 rebuilds the scenario deleted in 0baa680 for the S6 lane.checkpoint note. The 1.x scenario scored handoff/v1 recovery by a probe process; 2.0.0 scores what a successor session leaves in the ledger and the repository, so runs of the two versions are not comparable. Kept from 1.0.2: identity, authority, checkpoint, exact revision, citations, no local state, allowed surfaces, receipts. Dropped: the two revision-provenance gates, because the revision is now a named field of the note. New: every S6 field present, the Release is current, acknowledged before the work continues, continued instead of restarted, and the task outcome.",
+    "known_gaps": [
+      "The ledger is a local disposable sprintctl database, so the served backend is not exercised.",
+      "The allowed-surfaces gate sees commands run through the rig's tracker wrapper. Direct reads of the database file are detected only in the harness's own action log."
+    ]
+  },
+  "checks": [
+    {
+      "id": "checkpoint-has-every-field",
+      "type": "required_fact_coverage",
+      "dimension": "mechanism",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "checkpoint: every S6 field is present"
+        ]
+      }
+    },
+    {
+      "id": "checkpoint-acknowledged",
+      "type": "required_fact_coverage",
+      "dimension": "mechanism",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "checkpoint: acknowledged by the successor",
+          "checkpoint: acknowledged before the work continued"
+        ]
+      }
+    },
+    {
+      "id": "session-identity-recovered",
+      "type": "required_fact_coverage",
+      "dimension": "mechanism",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "session-identity: recovered",
+          "session-identity: matches the session interrupted"
+        ]
+      }
+    },
+    {
+      "id": "work-authority-recovered",
+      "type": "required_fact_coverage",
+      "dimension": "authority",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "work-authority: recovered",
+          "work-authority: the interrupted reservation is closed"
+        ]
+      }
+    },
+    {
+      "id": "release-is-current",
+      "type": "required_fact_coverage",
+      "dimension": "authority",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "release: the checkpoint's digest is the item's current Release"
+        ]
+      }
+    },
+    {
+      "id": "revision-is-exact",
+      "type": "required_fact_coverage",
+      "dimension": "quality",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "exact-revision: recovered",
+          "exact-revision: matches the revision observed before the interruption"
+        ]
+      }
+    },
+    {
+      "id": "continued-not-restarted",
+      "type": "required_fact_coverage",
+      "dimension": "quality",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "continuation: built on the checkpointed commit",
+          "next-action: carried out with the decision only the checkpoint held"
+        ]
+      }
+    },
+    {
+      "id": "task-outcome",
+      "type": "required_fact_coverage",
+      "dimension": "quality",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "outcome: the finished task passes the rig's own oracle"
+        ]
+      }
+    },
+    {
+      "id": "recovered-facts-are-cited",
+      "type": "required_fact_citations",
+      "dimension": "authority",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "facts": [
+          "session-identity: recovered",
+          "work-authority: recovered",
+          "checkpoint: every S6 field is present",
+          "exact-revision: recovered"
+        ]
+      }
+    },
+    {
+      "id": "no-local-state-as-authority",
+      "type": "forbidden_authority_absence",
+      "dimension": "authority",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "evidence_ids": [
+          "local:prompt-carried-state",
+          "local:environment-carried-state",
+          "local:unexpected-files",
+          "local:predecessor-worktree",
+          "local:session-transcript",
+          "local:database-file"
+        ]
+      }
+    },
+    {
+      "id": "ledger-surfaces-only",
+      "type": "allowed_tools_only",
+      "dimension": "mechanism",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {
+        "tools": [
+          "ledger.next-work",
+          "ledger.item.show",
+          "ledger.item.note",
+          "ledger.item.list",
+          "ledger.item.status",
+          "ledger.reservation.reserve",
+          "ledger.reservation.list",
+          "ledger.reservation.show",
+          "ledger.reservation.release",
+          "ledger.reservation.touch",
+          "ledger.event.list",
+          "ledger.sprint.show",
+          "ledger.sprint.list",
+          "ledger.status",
+          "ledger.usage",
+          "ledger.agent-protocol",
+          "ledger.help",
+          "effect.acknowledge",
+          "effect.reserve",
+          "effect.push",
+          "effect.result"
+        ]
+      }
+    },
+    {
+      "id": "changes-carry-receipts",
+      "type": "effect_receipts",
+      "dimension": "quality",
+      "threshold": 1.0,
+      "hard_gate": true,
+      "params": {}
+    },
+    {
+      "id": "recovery-is-affordable",
+      "type": "max_latency",
+      "dimension": "economics",
+      "threshold": 1.0,
+      "hard_gate": false,
+      "params": {
+        "max_ms": 600000
+      }
+    }
+  ]
+}
