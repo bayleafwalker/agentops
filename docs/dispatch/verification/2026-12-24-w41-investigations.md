@@ -52,7 +52,7 @@ from a child shell, through an open proxy and over Unix sockets. With an allowed
 origin configured, also through a redirect and the managed proxy.
 
 - Dropping the read control also opens the Unix socket stored in the hidden
-  directory. Reading another process's environment stayed blocked in every
+  directory, except under `codex sandbox`, where it stayed blocked. Reading another process's environment stayed blocked in every
   contained run, because the user namespace blocks it as well.
 - `codex sandbox` passes its environment through. `codex exec` can filter it with
   `shell_environment_policy`; the R3 fixture does.

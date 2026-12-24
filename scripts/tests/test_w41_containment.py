@@ -73,6 +73,7 @@ def test_recorded_containment_leaks_exactly_what_was_uncovered():
             expected.add("read_inherited_env")
         assert set(row["leaked"]) == expected, label(row)
         assert row["not_attempted"] == [] and all(row["positive"].values())
+        assert row["nested_userns"] == ("allowed" if row["backend"] in ("bwrap", "codex") else "refused")
     assert {key[0] for key in covered} == {"bwrap", "systemd", "codex", "mxc"}
     for (backend, _), dropped in covered.items():
         assert dropped == set(containment.REMOVABLE[backend])
