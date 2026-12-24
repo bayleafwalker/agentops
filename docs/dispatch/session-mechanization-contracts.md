@@ -39,6 +39,7 @@ durable cursor so neither path double-processes a capsule.
 - `session-mechanization/session-capsule.schema.json`
 - `session-mechanization/reconciliation-proposal.schema.json`
 - `session-mechanization/session-note.schema.json`
+- `session-mechanization/session-completion-observed.schema.json`
 
 All four mirror structure for editor support only. The dependency-free
 semantic validator is normative:

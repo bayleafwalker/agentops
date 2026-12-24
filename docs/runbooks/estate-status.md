@@ -1,6 +1,6 @@
 # Estate status: CLI and MCP
 
-`agentops estate status` is a read-only report. It covers vuoro-shared, vuoro-cloud and the agent hosts (workstation, devbox), and answers what is **desired**, **running**, **usable** and **held** in each. It then gives the **next blocking gate** and the **recovery class** (`cancel`, `image-revert` or `forward-fix-or-restore`). Each fact carries `{status, value, source, observed_at, evidence}`. `unknown` is a valid answer and always has a `reason`. The report shape is `environment-record/estate-status-v1.schema.json`.
+`agentops estate status` is a read-only report. It covers vuoro-shared, vuoro-cloud and the agent hosts (workstation, devbox) and the infra host's maintenance health, and answers what is **desired**, **running**, **usable** and **held** in each. It then gives the **next blocking gate** and the **recovery class** (`cancel`, `image-revert` or `forward-fix-or-restore`). Each fact carries `{status, value, source, observed_at, evidence}`. `unknown` is a valid answer and always has a `reason`. The report shape is `environment-record/estate-status-v1.schema.json`.
 
 ## vuoro.cloud operator self-use
 
@@ -214,7 +214,7 @@ proof that the migration ran or that an arbitrary image is compatible.
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `env` | environment name, or a list of names | all | `vuoro-shared`, `vuoro-cloud`, `workstation`, `devbox` |
+| `env` | environment name, or a list of names | all | `vuoro-shared`, `vuoro-cloud`, `workstation`, `devbox`, `infra` |
 | `fetch` | boolean | `false` | same as `--fetch` |
 
 The tool returns the `estate-status/v1` report:

@@ -4,14 +4,12 @@ A reference for the `/projects/dev` agent-ops substrate: what each tool does, ho
 
 > **Current target architecture, realigned 2026-08-20:** native harnesses and
 > runtimes execute agent work; Sprintctl uses advisory reservations plus
-> expected-revision CAS; ActionQ contracts toward a federation layer that
-> records work/execution references, relations, assurance, acceptance, and
-> reconciliation without owning a worker daemon, queue, leases, or fan-out;
+> expected-revision CAS; ActionQ retires as a host, and the authority-plane
+> contract it carried is held as conformance tests in Vuoro (target state TS-19);
 > Outctl is retired from active Vuoro scope. See
 > [`native-runtime-federation-realignment-2026-08-20.md`](plans/agentops/native-runtime-federation-realignment-2026-08-20.md)
-> and [`vuoro-system-shape.md`](architecture/vuoro-system-shape.md). Sections
-> explicitly labelled **deployed compatibility** describe migration residue,
-> not a surface to extend.
+> and [`vuoro-system-shape.md`](architecture/vuoro-system-shape.md). Where they
+> disagree, the [target state](plans/2026-09-17-target-state.md) wins.
 >
 > **Refreshed 2026-11-07:** `kctl` is retired (historical migration input only;
 > estate plan EE-07) and the cockpit retired on 2026-09-16. Vuoro, vuoro-cloud,
@@ -36,7 +34,7 @@ Vuoro process composes all domain adapters.
 | Sprint and work-item state | `sprintctl` | [bayleafwalker/sprintctl](https://github.com/bayleafwalker/sprintctl) |
 | Durable knowledge and artifacts | Vuoro workspace and `vuoro-knowledge` (`kctl` retired; historical migration input only, EE-07) | [bayleafwalker/vuoro](https://github.com/bayleafwalker/vuoro) |
 | Repo-local audit and event ledger | `auditctl` | [bayleafwalker/auditctl](https://github.com/bayleafwalker/auditctl) |
-| Federated work/execution references, relations, assurance, acceptance and reconciliation (target) | `actionq` | [bayleafwalker/actionq](https://github.com/bayleafwalker/actionq) |
+| Retiring: writable queue/claim compatibility store and its historical data; no new work lands here | `actionq` | [bayleafwalker/actionq](https://github.com/bayleafwalker/actionq) |
 | Native agent execution and session lifecycle | selected first-party harness/runtime | external integration boundary |
 | Native harness telemetry and raw evidence | OpenTelemetry plus Langfuse (selected 2026-09-14)/object storage | deployment-selected, non-authoritative |
 | Governed-work coordination and settlement (leases, takeover, stale-result rejection, verification), served MCP; not a runner, queue, model router or worker supervisor (TS-1) | `vuoro` | [bayleafwalker/vuoro](https://github.com/bayleafwalker/vuoro) |
@@ -51,10 +49,10 @@ These are siblings under `/projects/dev/`, not nested inside each other. `_artif
 ```
 /projects/dev/
   sprintctl/
-  kctl/
+  kctl/                    # retired; historical migration input
   auditctl/
-  actionq/
-  actionq-dispatcher/
+  actionq/                 # retiring
+  actionq-dispatcher/      # tombstone; GitHub name actionq-dispatch
   outctl/                  # frozen discovery artifact; not a project member
   agentops/
   appservice/
@@ -67,38 +65,10 @@ These are siblings under `/projects/dev/`, not nested inside each other. `_artif
         knowledge-YYYY-MM-DD.ndjson
 ```
 
-## Cockpit Architecture (staged rollout boundary)
-
-> **Retired 2026-09-16:** the agent cockpit was removed from the cluster
-> (appservice #1647) and `agentops/apps/web` was deleted. This section is
-> historical; recover the source from git history.
-
-The cockpit was a Next.js app in `agentops/apps/web` (source deleted by `aa555d6`,
-"chore(p4): delete apps/web agent-cockpit source"). The browser talked only to
-`/cockpit/api/*` routes served by the same pod; those routes were the gateway for
-PostgreSQL, actionq-server, workspace artifacts, and the shared cost log.
-
-The table below describes the pre-retirement deployment shape. It may remain
-observable until the operator lands appservice phase 1, proves namespace and
-database health, and then lands phase 2. Repository source does not prove those
-runtime steps have happened.
-
-Pre-retirement data paths:
-
-| Cockpit surface | Source |
-|---|---|
-| Repos, sprints, work items, historical claims/current reservations, takeup, sprint events | Sprintctl owner adapter (legacy deployment may still label this `pg://sprintctl`) |
-| Sessions and dispatch lifecycle rows | `actionq-server` (`/sessions`, `/dispatches`, `/dispatch`) |
-| Audit outcome feed | `/projects/dev/_artifacts/<repo-id>/audit/*.ndjson` read-only |
-| Dispatch manifest summary | `agentops/agentops.dispatch.json (per member repo)` by default |
-| Status-bar cost token | `/projects/dev/.claude/session-costs.jsonl` |
-| Model headroom | Configured JSON refresh commands cached by `/cockpit/api/headroom` |
-
-The pre-retirement cockpit write path, `POST /cockpit/api/dispatch`, forwards
-to `actionq-server` only when `COCKPIT_ACTIONQ_SERVER_URL` and
-`COCKPIT_ACTIONQ_DISPATCH_CONTRACT=v1` are set. Appservice phase 2 removes that
-binding; it is intentionally not replaced by a queue worker. Sprintctl and the
-workspace artifact mount remain read-only from the cockpit.
+The agent cockpit was removed from the cluster (appservice #1647) and its source,
+`apps/web`, was deleted on 2026-09-16 (`aa555d6`). The derived, read-only operator view is
+now [`apps/operator-projection`](../apps/operator-projection), served at
+`ops.apps.kotona.app`. Retired cockpit behaviour is in git history.
 
 New repository adoption previously started from
 `agentops/templates/dispatch/repository-baseline/`, retired 2026-09-17
@@ -110,22 +80,11 @@ skills a member repo selects directly.
 frozen discovery artifact, not an adjacent live component or project member.
 New harness-evidence work belongs at the native runtime boundary and targets
 standard OpenTelemetry plus Langfuse (selected 2026-09-14) and the
-object-storage path. Those observations remain non-authoritative and require
-explicit redaction and retention policy.
-
-Before retirement (`aa555d6`), the deployed Dispatches pane rendered
-historical/current compatibility ActionQ queue rows. The target cockpit
-instead shows federated native execution references and their
-assurance/acceptance/reconciliation state. There is no dispatcher-meta UI
-backlog: the underlying fan-out engine is retired, not deferred.
-
-Model headroom is intentionally a soft signal. Codex `/status` and Claude Code
-`/usage` are slash-command/TUI surfaces today, so the cockpit does not scrape
-them or assume private auth endpoints. Operators can provide
-`COCKPIT_CODEX_HEADROOM_COMMAND` and `COCKPIT_CLAUDE_HEADROOM_COMMAND` that emit
-JSON shaped like the upstream usage data. The gateway keeps reset timestamps,
-Codex credits and review limits, and Claude's Opus/non-Opus weekly split, caches
-the last successful value, and marks stale data when refresh fails.
+object-storage path. Those observations remain non-authoritative and follow the
+[redaction and retention policy](architecture/harness-evidence-policy.md). The
+receiver and Langfuse are deployed. Continuous export from native sessions is
+still off, and [live acceptance](evidence/packets/2376-live-acceptance.json) is
+incomplete.
 
 ---
 
@@ -163,7 +122,10 @@ sprintctl session resume --json
 # Reserve and complete work
 sprintctl reservation reserve --item-id 1 --actor codex-session-1 \
   --role execution --session-id "$SPRINTCTL_RUNTIME_SESSION_ID" --json
-sprintctl item show --id 1 --json   # read status_revision
+sprintctl item show --id 1 --json   # read status_revision; re-read after each change
+# --expected-revision is for local mode; served mode rejects it, so leave it out there
+sprintctl item status --id 1 --status active --actor codex-session-1 \
+  --expected-revision 'item:<uuid>@status:pending'
 sprintctl item status --id 1 --status done --actor codex-session-1 \
   --expected-revision 'item:<uuid>@status:active'
 
@@ -227,7 +189,7 @@ kctl review list --status approved --json
 
 ### auditctl
 
-**What it does.** Records human, agent, git, sprintctl, and actionq events into a repo-local SQLite index and a durable daily NDJSON shard. The SQLite database is the fast query index; the NDJSON shards are the portable artifact the cockpit reads.
+**What it does.** Records human, agent, git, sprintctl, and actionq events into a repo-local SQLite index and a durable daily NDJSON shard. The SQLite database is the fast query index; the NDJSON shards are the portable recovery artifact.
 
 **When to use it.** Transparently, via git hooks and publisher integrations. Directly for manual decisions, custom events, or recovery (`rebuild`). Repos opt in by installing the hooks and setting `AUDITCTL_ARTIFACTS_ROOT`.
 
@@ -267,9 +229,7 @@ auditctl render --format ndjson
 auditctl rebuild --from-ndjson /projects/dev/_artifacts/homelab-analytics/audit
 ```
 
-**Valid event types.** `commit`, `merge`, `pr.open`, `pr.merge`, `session.start`, `session.exit`, `dispatch`, `decision`, `custom`.
-
-**Valid ref prefixes.** `wi:`, `ka:`, `ad:`, `sha:`, `pr:`, `sprint:`.
+**Valid ref prefixes.** `wi:`, `ka:`, `ad:`, `sha:`, `pr:`, `sprint:`, `capsule:`, `baseline:`.
 
 **Git hook setup.** Copy the hook templates from `auditctl/hooks/` into a repo's `.git/hooks/` directory:
 ```bash
@@ -290,27 +250,15 @@ The hooks self-silence if `auditctl` is not on `PATH`, so they are safe to insta
 
 ### actionq
 
-**Target responsibility.** ActionQ is contracting from its PostgreSQL queue and
-execution plane into the federation owner for work identity/relations/revisions,
-authority and evidence requirements, references to external native executions,
-acceptance, reconciliation, and backend qualification. Each execution
-reference records the binding assurance the selected runtime can actually
-prove.
+**Status: retiring as a host.** No new execution, federation or placement work
+lands here. The authority-plane contract it carried is held, with its conformance
+tests, in Vuoro (`packages/vuoro-service/tests/conformance/`; target state TS-19).
 
-**Current owner source.** ActionQ 0.1.26 (`9dccf4e`) removed
-`actionq-daemon`, all harness adapters, worktree/session execution, and the
-standalone HTTP server. The retained package is a PostgreSQL action-lifecycle
-owner with `actionctl`, its Vuoro execution adapter, completion outbox, and
-supporting persistence. Lease/claim persistence remains in that retained
-surface and is the next extraction boundary; source deletion is not a claim
-that the federation target is complete.
-
-**When to use it.** New integrations use only reviewed federation contracts as
-they land. They do not enqueue work for an ActionQ worker, create a worker
-loop, or make ActionQ supervise a native runtime. Native sessions start and are
-controlled at their own runtime boundary. Current queue commands are retained
-for owner-local inspection, migration, compatibility, and extraction work, not
-as a new execution adoption path.
+**What remains.** ActionQ 0.1.26 removed `actionq-daemon`, all harness adapters,
+worktree/session execution and the standalone HTTP server. The package still holds a
+PostgreSQL action-lifecycle store with `actionctl`, its Vuoro adapter and a completion
+outbox. That store stays writable for compatibility until the W5 database privilege
+fence. Use its commands only for inspection, migration and compatibility.
 
 **Install.**
 ```bash
@@ -357,127 +305,27 @@ Historical implementation remains in Git history and the
 
 ---
 
-## The Agent Cockpit (deployed compatibility and migration target)
-
-> **Retired 2026-09-16:** the agent cockpit was removed from the cluster
-> (appservice #1647) and `agentops/apps/web` was deleted. This section is
-> historical; recover the source from git history.
-
-The agent cockpit (`agentops/apps/web`) was a read-only operator surface. It displayed sprint state, active sessions, and audit history from three independent data sources in a single UI. It did not own any state itself.
-
-The diagram and field names below describe the deployed queue-era UI. Migration
-replaces claim/session joins and queue dispatch writes with Sprintctl advisory
-reservations and read-only ActionQ federation references. A historical queue
-row may remain visible, but the cockpit must not launch or supervise a native
-runtime.
-
-### Architecture
-
-```
-                   COCKPIT-WEB (k8s pod)
-                   ┌──────────────────────────────────────┐
-                   │  React SPA (static bundle)           │
-                   │  cockpit-api (read-only gateway)     │
-                   └────┬────────────────┬───────────────┬┘
-                        │                │               │
-                pg://sprintctl   nfs:_artifacts      actionq://sessions
-                (sprint/items/   /<repo>/audit/      (session liveness,
-                 takeup events)   *.ndjson)            heartbeats, TTL)
-```
-
-`cockpit-api` is the single façade the SPA talks to. It owns PostgreSQL connection pooling, NFS shard parsing, actionq session reads, source-of-truth label stamping, and the dispatch write path. The SPA never connects to pg, NFS, or actionq directly.
-
-### Three-Pane Layout
-
-**Left / center pane.** Sprint hero (active sprint progress, burn bar), claims table (work items with item-level claims from pg joined to session liveness from actionq), sprint takeup panel (per-repo opaque taken-up / released state), action queue.
-
-**Right pane.** Two stacked feeds:
-- *Outcomes & Review* — audit NDJSON parsed and normalized per repo (commits, PRs, decisions, releases). Source label: `nfs:_artifacts/<repo>/audit/`.
-- *Sprint event feed* — sprintctl events for the active sprint. Source label: `pg://sprintctl/events`.
-
-**Repo strip.** Tabs for each repo in the workspace. Repos with sprintctl remote-mode data appear under **REMOTE** and support the full cockpit. Repos with only audit shards appear under **LOCAL** with audit feeds only. **ALL** means all REMOTE repos.
-
-### Source Labels
-
-Every pane carries a small monospace label identifying where its data came from:
-
-| Pane | Source label |
-|---|---|
-| Action queue | `actionq://queue` |
-| Claims / sessions table | `actionq://sessions` + `pg://sprintctl/items` |
-| Sprint hero | `pg://sprintctl/sprint` |
-| Sprint takeup panel | `pg://sprintctl/events#takeup` |
-| Outcomes & Review | `nfs:_artifacts/<repo>/audit/` |
-| Sprint event feed | `pg://sprintctl/events` |
-
-When a source is unreachable, its pane shows a labeled banner rather than phantom data. Substrates fail independently; the cockpit remains partial rather than entirely broken.
-
-### Session Join Contract
-
-The deployed cockpit joins historical Sprintctl claim records to ActionQ
-sessions in this order:
-
-1. `claim.runtime_session_id == session.runtime_session_id`
-2. Fallback: `claim.claim_id == session.claim.claim_id` within the same repo
-
-No joins on branch names, worktree paths, or other payload fragments.
-
-### Dispatch (pre-retirement deployment shape)
-
-Before appservice phase 2, the dispatch composer may still POST to
-`cockpit-api → actionq-server`. That path has no current owner-source server or
-worker behind it and is removed, not replaced, by the gated rollout. The
-cockpit has no other write paths to Sprintctl or the artifact mount.
-
-### Live Update
-
-Panes poll at independent intervals via the gateway. Intervals scale up when the browser tab is hidden (`document.visibilityState === 'hidden'`). The TWEAKS panel exposes per-pane interval overrides.
-
-Default intervals: action queue 2 s, sessions 2 s, audit feed 5 s (gateway-side delta cursor), sprint events 10 s, sprint hero 15 s.
-
----
-
-## Deployment (current compatibility inventory)
+## Deployment
 
 All live Kubernetes manifests live in `appservice/clusters/main/kubernetes/apps/`. The tool repos may include example manifests in `deploy/examples/` but `appservice` is the deployment source of truth. `appservice` is a private, internal-operations-only repo and is not published under `bayleafwalker`.
 
-### PostgreSQL Clusters (pre-retirement inventory)
+### PostgreSQL
 
-The staged deployment inventory includes two CNPG clusters; verify their
-actual state through the operator-owned appservice rollout evidence:
+Clusters declared in appservice for the work substrate:
 
-- `actionq-cnpg-main` (namespace `vscode`) — action queue tables.
-- `sprintctl-cnpg-main` — sprintctl remote-mode tables, `repo_id` as a column on Sprint / Track / WorkItem / Event, single schema across all repos.
+- `vuoro-postgres` (namespace `vuoro-shared`): the served authority behind `vuoro-shared`.
+- `sprintctl-cnpg-main` (namespace `vscode`): the legacy direct-access sprintctl database.
+  Client write access is revoked. Do not point a client at it.
 
-The `vscode-shell` pod has `SPRINTCTL_URL` injected from the sprintctl CNPG app secret so remote-mode tools work in the devbox without manual configuration.
+`actionq-cnpg-main` was removed in S2 item 7. Clients use the served Vuoro
+profile; do not set `SPRINTCTL_URL`.
 
 ### Devbox retirement gate
 
-The devbox unit and its pinned checkout are running-system residue, not a
-current ActionQ package surface. Do not start, reinstall, refresh, or repin
-`actionq-dispatch.service`: ActionQ 0.1.26 has no matching daemon entry point.
-Runtime retirement is complete only after operator evidence shows the unit was
-disabled and stopped and the separately reviewed NixOS module retirement was
-deployed. Repository merge state alone is insufficient.
-
-### Cockpit Pod (pre-retirement requirements)
-
-The cockpit pod runs in the `appservice` namespace. It requires:
-
-- A read-only PostgreSQL role scoped to sprintctl tables.
-- A read-only mount of the `_artifacts/` PVC at the NFS root path.
-- Network access to the actionq-server service until appservice phase 2 removes
-  the retired binding.
-
-Auth is network-identity-based (cluster-internal or Tailscale). No per-user login in the single-operator homelab configuration.
-
-**Cockpit inputs against the NFS tree** (recorded in the #2380 WP1 planner
-report; manifests not present on this host to re-verify mount specs against):
-
-- `COCKPIT_ARTIFACTS_ROOT=/projects/dev` audit feed.
-- Runner workspace `/runner-workspace/agentops`, as of 2026-07-22.
-- Read-write `.cockpit-triggers` subPath mount.
-- Headroom files.
+gitops-nixos no longer declares `actionq-dispatch.service`; its `actionq-retirement`
+flake check fails if the unit returns. Do not start, reinstall or repin it: ActionQ has
+no matching daemon entry point. Source state does not prove a host has switched to that
+configuration; check the host before calling it retired there.
 
 ### Artifact Root
 
@@ -499,38 +347,8 @@ the owning served systems.
     knowledge/
 ```
 
-The cockpit pod mounts this as a read-only NFS volume.
-
-### NFS Workspace Status and Consumer Inventory (pre-retirement)
-
-The TrueNAS NFS copy at `/mnt/truenas/storage_layer/projects/dev` is a legacy
-workspace: per the workstation Btrfs migration decision, it is the migration
-source and an emergency-recovery location, "not a writable Git workspace after
-cutover" (gitops-nixos `docs/runbooks/workstation-projects-btrfs-migration.md:3-8`).
-The headroom timer is its intended writer.
-
-The cockpit's read-only mount (documented above) is one consumer among
-several. This is the full inventory of what reads or writes that tree,
-recorded here so an eventual export restriction has a denominator to check
-against:
-
-| Consumer | Access | Note |
-| --- | --- | --- |
-| code-server | RW, uid 568 | Read-write access at this uid was never recorded as a decision anywhere; this inventory is where that gap is now named. No rationale is recorded, and none is supplied here — naming the gap is the deliverable, not resolving it. |
-| cockpit | RO, plus RW `.cockpit-triggers` subPath | RO mount per "Cockpit Pod" above; the `.cockpit-triggers` subPath is separately read-write. |
-| workspace-backup | RO, plus an authority contract | Authority contract not re-verified against a manifest on this host. |
-| workstation writers | — | Recorded in the #2380 WP1 planner report; not independently confirmed against a manifest on this host. |
-| TrueNAS B2 task | — | Recorded in the #2380 WP1 planner report; not independently confirmed against a manifest on this host. |
-
-Only the "legacy workspace" and "headroom timer" claims are verified against
-a file on this host. Every row of the table above, and every item in the
-cockpit-inputs list, is sourced from the #2380 WP1 planner report (2026-09-14)
-and has not been re-verified against a manifest here.
-
-Any restriction on NFS exports is sequenced strictly after this consumer
-inventory exists — named as a requirement in the appservice
-`cluster-health-remediation-2026-07-30-vscode-shell-retirement.md` doc (not
-read on this host; cited as a named source only, not quoted).
+The TrueNAS NFS copy of the workspace is tombstoned; never work there. Its consumer
+inventory is kept in appservice.
 
 ---
 
@@ -556,14 +374,17 @@ sprintctl item add --sprint-id 1 --track cli --title "Bootstrap tooling"
 sprintctl usage --context --json      # check context at session start
 sprintctl reservation reserve --item-id 1 --actor me --role execution \
   --session-id "$SPRINTCTL_RUNTIME_SESSION_ID" --json
+sprintctl item show --id 1 --json     # read status_revision; re-read after each change
+# --expected-revision is for local mode, as configured here; served mode rejects it
+sprintctl item status --id 1 --status active --actor me \
+  --expected-revision 'item:<uuid>@status:pending'
 # ... do work ...
 sprintctl item note --id 1 --type decision --summary "Decided on X"
-sprintctl item show --id 1 --json  # read status_revision
 sprintctl item status --id 1 --status done --actor me \
   --expected-revision 'item:<uuid>@status:active'
 
 # 5. Record durable lessons as structured sprint events (kctl is retired)
-sprintctl event add --help            # summary, detail, tags, confidence
+sprintctl event add --help            # fields go in the --payload JSON
 sprintctl render > docs/sprint-snapshots/sprint-current.txt
 ```
 
@@ -604,8 +425,7 @@ This was the queue-era adoption track. Its implementation is preserved in Git
 history, not as executable current guidance. Remove old schedules and units;
 do not install, invoke, or smoke-test `dispatcher-once`, and do not replace it
 with `actionq-daemon --once`. New work starts through the selected native
-runtime and, once reviewed contracts exist, records or reconciles an external
-execution reference through ActionQ federation.
+runtime.
 
 ---
 
@@ -615,8 +435,8 @@ execution reference through ActionQ federation.
 |---|---|---|
 | `sprintctl` | Sprint state, work items, revisions, decisions, dependencies, advisory reservations | Native session lifecycle, telemetry, audit events |
 | `kctl` | Retired: historical knowledge records, read-only migration input (EE-07) | Any new operation |
-| `auditctl` | Repo-local audit index, NDJSON shards, git hook templates | Sprint state, knowledge graph, centralized storage |
-| `actionq` | Target federation domain; currently retained queue lifecycle, Vuoro adapter, and persistence extraction boundary after daemon/server/harness source deletion | Native runtime execution, Sprint state, knowledge, audit internals |
+| `auditctl` | Repo-local audit index, NDJSON shards, git hook templates, the central audit schema and its Vuoro adapter | Sprint state, knowledge graph, running the central database |
+| `actionq` | Retiring: writable queue/claim compatibility store and its historical data | New execution or federation work, Sprint state, knowledge, audit internals |
 | `actionq-dispatcher` | Inactive fail-closed retirement tombstone | Dispatch, queue access, process launch, federation, or workflow policy |
 | `agentops` | Canonical skills, schemas, guidance, cross-repo plans | Substrate state (reads only), execution, model choice |
 | `vuoro` | Coordination and settlement semantics, contracts, served MCP, workspace knowledge | Running workers, queues, model routing |
@@ -626,8 +446,7 @@ execution reference through ActionQ federation.
 | `appservice` | Live Kubernetes manifests, CNPG clusters, secrets (private repo) | Application logic |
 
 The boundary rule: work state and its mutation revisions belong to Sprintctl;
-native execution belongs to the selected runtime; cross-runtime identity,
-relations, assurance, evidence requirements, acceptance, and reconciliation
-belong to ActionQ's target federation layer. Auditctl and Kctl retain their own
-audit and knowledge records. The cockpit composes owner APIs and does not gain
-raw database or native-runtime execution authority.
+native execution belongs to the selected runtime; coordination and settlement
+semantics, evidence requirements and acceptance contracts belong to Vuoro.
+Auditctl keeps audit records. Derived views such as `operator-projection` read owner
+APIs and gain no raw database or execution authority.

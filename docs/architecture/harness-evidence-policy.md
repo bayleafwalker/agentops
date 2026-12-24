@@ -12,7 +12,7 @@ or export checks are deployed.
 
 This policy governs everything the native-harness telemetry path is allowed to
 emit and how long any of it may live. It exists because
-[`docs/ecosystem.md`](../ecosystem.md) (~36, ~96–100) already names native
+[`docs/ecosystem.md`](../ecosystem.md) already names native
 harness telemetry and raw evidence as **non-authoritative** and requires "an
 explicit redaction and retention policy" before that path carries any weight;
 this document is that policy. Nothing here grants the telemetry path

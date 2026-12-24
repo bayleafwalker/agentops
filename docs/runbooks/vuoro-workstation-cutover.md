@@ -7,6 +7,11 @@ scope: sprintctl-item-1195
 
 # Vuoro served-work cutover
 
+> **State, 2026-12-23.** Served mode is the normal path. Use
+> this runbook for profile changes and rebuilds. `vuoro-dev` and its database were removed
+> in S2, so skip its steps. Exclusive claims were replaced by advisory reservations
+> (sprintctl v3), so the claim-proof and claim-arbitration gates are historical.
+
 This runbook is the execution contract for sprintctl item **#1195**. It moves
 normal workstation and `devbox-vm` work operations from direct PostgreSQL to
 the durable `vuoro-shared` production-class service. It is deliberately a gate, not

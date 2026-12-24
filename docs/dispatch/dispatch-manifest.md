@@ -1,10 +1,8 @@
 # Dispatch Manifest
 
-The dispatch manifest is the repo-local contract that lets `actionq` route work without reading
-repo prose. It is intentionally smaller than `AGENTS.md`: it names the repo's adoption level,
-selected shared skills, routing defaults, verification families, and hook publishers.
-It may also provide a default `dispatch_group_id` for cockpit grouping, although
-the per-dispatch payload value is the authoritative grouping key for lifecycle rows.
+The dispatch manifest is the repo-local record of dispatch defaults that a coordinator and the
+selected native harness read. It is not an authority (TS-11). It is intentionally smaller than `AGENTS.md`: it names the repo's adoption level,
+shared skills to distribute, routing defaults, verification families, and hook publishers.
 
 Schema:
 
@@ -87,22 +85,21 @@ no retirement date is set. It was brought into line with TS-2, TS-3 and the
 Dispatchers must resolve `harness` and `model` in this order:
 
 1. Action payload explicit fields.
-2. Project defaults from the dispatch manifest or generated dispatcher config.
+2. Project defaults from the dispatch manifest.
 3. Action-class defaults.
 4. Single global fallback, only when exactly one harness is configured.
 
 The manifest may use logical `model_alias` values. Provider-specific model IDs belong in
-dispatcher runtime config so repos can keep stable policy while providers change model names.
-The canonical alias-to-provider mapping is
-`model-routing.json`; see [Model Routing](model-routing.md)
+`model-routing.json` so repos can keep stable policy while providers change model names.
+See [Model Routing](model-routing.md)
 for availability, fallbacks, and reasoning-control rules.
 
 ## Adoption Levels
 
-- `guidance-only`: AGENTS/mode docs and local verification rules. No actionq dispatch.
+- `guidance-only`: AGENTS/mode docs and local verification rules only.
 - `observable`: audit hooks and artifact publication are enabled.
-- `dispatchable`: actionq project config, shared dispatch skills, ACLs, gates, and optional
-  sprintctl remote mode are enabled.
+- `dispatchable`: shared dispatch skills, ACLs and gates are enabled. The level grants no
+  queue or daemon dispatch; that path is retired.
 
 ## Skills And Overlays
 
@@ -111,6 +108,12 @@ Shared skill templates live under:
 ```text
 /projects/dev/agentops/skills/
 ```
+
+`skills.selected` is distribution and validation configuration: `sync_skills.py` copies those
+trees and the validators check names against it. It is not a record of the skills a session
+used. That record is `instructions.skills` in the session binding, read with
+`instructions.skill_coverage` (`agentops session-binding --read-skills`); an empty list there
+means "none" only when every load path is covered.
 
 Repos should select shared skills in the manifest and commit only overlay fragments for local
 differences: domain boundaries, test commands, specialist roster, architecture rules, cluster
