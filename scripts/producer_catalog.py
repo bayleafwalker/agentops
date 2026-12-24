@@ -34,9 +34,14 @@ file under the roots. The roots are the workspace, the materialized project fold
 
 States: ``produced`` (an instance in an audit store, shard, ``_artifacts/`` or
 ``evidence/``), ``examples-only`` (only committed or example files, which is not a
-pass), ``no-instance``, and ``cannot-determine`` (the schema does not parse or offers
-no discriminator; a probe that cannot run is not a negative result). Unreadable
-sources are listed as probe errors.
+pass), ``no-instance``, and ``cannot-determine``: a probe that cannot run is not a
+negative result. That is a schema that does not parse or offers no discriminator, one
+finding for the whole vocabulary family when ``validation.py`` is missing or does not
+parse, and, when any store, shard or JSON file could not be read, every contract
+without a producing instance. ``produced`` stands, because one instance is enough.
+Unreadable sources are listed as probe errors. A store with no ``audit_event`` table
+was read and holds no events, so it is listed apart. Shard lines and JSON files that
+do not parse are counted and change no state.
 
 ``produced`` does not mean the instance came from real work: a test row in a live store
 counts. So findings carry their loci and the spread of their events (sources, days,
@@ -60,7 +65,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 #: Bump when the tables or their meaning change; ``query`` refuses any other value.
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 
 #: The four reported states, in the order a reader should scan them: worst first,
 #: with the honest non-answer last so it is never mistaken for a verdict.
@@ -300,7 +305,7 @@ def discover_vocabulary_contracts(validation_source):
     try:
         text = validation_source.read_text(encoding="utf-8")
         tree = ast.parse(text)
-    except (OSError, SyntaxError) as exc:
+    except (OSError, SyntaxError, ValueError) as exc:
         return None, f"cannot read {validation_source}: {exc}"
 
     vocabularies = {}
@@ -402,7 +407,7 @@ def collect_json_files(roots):
             if _skipped(path) or path.name.endswith(".schema.json"):
                 continue
             resolved = path.resolve()
-            if resolved in seen:
+            if resolved in seen or path.is_dir():  # a directory can be named *.json
                 continue
             seen.add(resolved)
             yield path
@@ -437,16 +442,21 @@ def collect_shards(roots):
 def read_store_events(db_path):
     """Every row of ``audit_event`` as an event dict, with JSON columns parsed.
 
-    Returns ``(events, error)``. An unreadable store is an error, not an empty
-    store; the caller lists it as a probe error.
+    Returns ``(events, error)``. An unreadable store is an error, not an empty one.
+    ``events`` is None for a store that was read and has no ``audit_event`` table.
     """
     events = []
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        # as_uri quotes "?" and "#", which would otherwise drop mode=ro.
+        conn = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)
     except sqlite3.Error as exc:
         return events, f"{db_path}: {exc}"
     try:
         conn.row_factory = sqlite3.Row
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'audit_event' "
+                            "AND type IN ('table', 'view')").fetchone():
+            conn.close()
+            return None, None
         rows = conn.execute("SELECT * FROM audit_event").fetchall()
     except sqlite3.Error as exc:
         conn.close()
@@ -467,12 +477,16 @@ def read_store_events(db_path):
 
 
 def read_shard_events(path):
-    """Every line of an NDJSON shard that parses to an object. Returns ``(events, error)``."""
+    """Every line of an NDJSON shard that parses to an object.
+
+    Returns ``(events, error, unparsed)``, ``unparsed`` counting the other lines.
+    """
     events = []
+    unparsed = 0
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        return events, f"{path}: {exc}"
+        return events, f"{path}: {exc}", unparsed
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -480,10 +494,12 @@ def read_shard_events(path):
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            event = None
         if isinstance(event, dict):
             events.append(event)
-    return events, None
+        else:
+            unparsed += 1
+    return events, None, unparsed
 
 
 def candidate_documents(event):
@@ -628,11 +644,15 @@ def scan(workspace, *, extra_roots=(), auditctl_source=None):
         vocab_contracts, vocab_error = discover_vocabulary_contracts(Path(auditctl_source))
     if vocab_error:
         probe_errors.append(vocab_error)
-    contracts += vocab_contracts or []
+        vocab_contracts = [Contract(
+            "auditctl-vocabularies", "vocabulary",
+            Path(auditctl_source or "auditctl/validation.py"), undetermined=vocab_error)]
+    contracts += vocab_contracts
 
     numbered = list(enumerate(contracts, start=1))
     schemas = [(n, c) for n, c in numbered if c.family == "schema" and not c.undetermined]
-    vocabularies = [(n, c) for n, c in numbered if c.family == "vocabulary"]
+    vocabularies = [(n, c) for n, c in numbered
+                    if c.family == "vocabulary" and not c.undetermined]
     instances = Counter()   # (contract, locus, tier, via)
     events = Counter()      # (contract or 0, type, source, actor, day, subject)
 
@@ -659,25 +679,43 @@ def scan(workspace, *, extra_roots=(), auditctl_source=None):
 
     stores = list(collect_audit_stores([workspace.parent] + roots))
     shards = list(collect_shards(roots))
+    unreadable = []
+    stores_without_events = []
+    unparsed_lines = 0
     runtime_events = 0
-    for paths, read in ((stores, read_store_events), (shards, read_shard_events)):
-        for path in paths:
-            found, error = read(path)
-            if error:
-                probe_errors.append(error)
-                continue
-            runtime_events += len(found)
-            for event in found:
-                observe(str(path), event)
+
+    def observe_all(path, found):
+        nonlocal runtime_events
+        runtime_events += len(found)
+        for event in found:
+            observe(str(path), event)
+
+    for store in stores:
+        found, error = read_store_events(store)
+        if error:
+            unreadable.append(error)
+        elif found is None:
+            stores_without_events.append(str(store))
+        else:
+            observe_all(store, found)
+    for shard in shards:
+        found, error, unparsed = read_shard_events(shard)
+        unparsed_lines += unparsed
+        if error:
+            unreadable.append(error)
+        else:
+            observe_all(shard, found)
 
     json_files = 0
+    unparsed_files = 0
     for path in collect_json_files(roots):
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
+            unparsed_files += 1
             continue
         except OSError as exc:
-            probe_errors.append(f"{path}: {exc}")
+            unreadable.append(f"{path}: {exc}")
             continue
         json_files += 1
         locus, tier = str(path), locus_tier(path)
@@ -695,7 +733,11 @@ def scan(workspace, *, extra_roots=(), auditctl_source=None):
         "runtime_events": runtime_events,
         "json_files": json_files,
         "auditctl_validation_source": str(auditctl_source) if auditctl_source else None,
-        "probe_errors": probe_errors,
+        "probe_errors": probe_errors + unreadable,
+        "unreadable_sources": len(unreadable),
+        "stores_without_events": stores_without_events,
+        "unparsed_shard_lines": unparsed_lines,
+        "unparsed_json_files": unparsed_files,
     }
     return meta, numbered, instances, events
 
@@ -831,6 +873,12 @@ def _finding(conn, row):
 def _answer(conn):
     meta = {key: json.loads(value) for key, value in conn.execute("SELECT key, value FROM meta")}
     findings = [_finding(conn, row) for row in conn.execute("SELECT * FROM contract ORDER BY id")]
+    unreadable = meta["unreadable_sources"]
+    for finding in findings:
+        if unreadable and finding["state"] in ("no-instance", "examples-only"):
+            finding["state"] = "cannot-determine"
+            finding["reason"] = (f"{unreadable} source(s) could not be read and may hold an "
+                                 "instance; see the probe errors")
     findings.sort(key=lambda f: (STATES.index(f["state"]), f["family"], f["contract"]))
     observed = dict(conn.execute(
         "SELECT type, SUM(count) AS total FROM event WHERE contract = 0 "
@@ -847,7 +895,9 @@ def _answer(conn):
         "workspace": meta["workspace"],
         "roots": meta["roots"],
         "corpus": {key: meta[key]
-                   for key in ("audit_stores", "shards", "runtime_events", "json_files")},
+                   for key in ("audit_stores", "shards", "runtime_events", "json_files",
+                               "unreadable_sources", "stores_without_events",
+                               "unparsed_shard_lines", "unparsed_json_files")},
         "auditctl_validation_source": meta["auditctl_validation_source"],
         "probe_errors": meta["probe_errors"],
         "findings": findings,
@@ -902,6 +952,12 @@ def render(result):
     lines.append(
         "  (an event indexed in a store and appended to a shard is two records here; "
         "loci are counted, not distinct events)"
+    )
+    lines.append(
+        f"  {corpus['unreadable_sources']} unreadable source(s), "
+        f"{len(corpus['stores_without_events'])} audit store(s) without events, "
+        f"{corpus['unparsed_shard_lines']} unparsed shard line(s), "
+        f"{corpus['unparsed_json_files']} unparsed JSON file(s)"
     )
     lines.append(f"  auditctl vocabularies from: {result['auditctl_validation_source'] or 'NOT FOUND'}")
     summary = result["summary"]

@@ -229,13 +229,31 @@ def test_an_undiscriminating_schema_is_cannot_determine(workspace, tmp_path):
     assert "no derivable discriminator" in finding["reason"]
 
 
-def test_missing_auditctl_source_makes_the_whole_vocabulary_family_undeterminable(workspace):
-    _write(workspace / "schemas/ghost.schema.json", _schema(token="ghost/v1"))
+@pytest.mark.parametrize("body", [None, "def broken(:\n", b"\xff\xfe"],
+                         ids=["missing", "syntax-error", "not-utf8"])
+def test_an_underivable_vocabulary_family_is_one_cannot_determine_finding(
+        workspace, tmp_path, body):
+    validation = tmp_path / "validation.py"
+    if body is not None:
+        validation.write_bytes(body if isinstance(body, bytes) else body.encode())
 
-    result = _run(workspace, Path("/nonexistent/validation.py"))
+    result = _run(workspace, validation)
 
-    assert any("could not be derived" in e or "cannot read" in e
-               for e in result["probe_errors"])
+    finding = next(f for f in result["findings"] if f["contract"] == "auditctl-vocabularies")
+    assert finding["state"] == "cannot-determine"
+    assert "cannot read" in finding["reason"]
+    assert finding["reason"] in result["probe_errors"]
+    assert result["summary"]["cannot-determine"] == 1
+    assert _main(workspace, validation, "--fail-on", "cannot-determine") == 1
+
+
+def test_an_unfindable_auditctl_source_is_a_finding_too(workspace):
+    result = producers.build(workspace, _catalog(workspace))
+
+    assert result["auditctl_validation_source"] is None
+    finding, = producers.query(_catalog(workspace))["findings"]
+    assert (finding["contract"], finding["state"]) == ("auditctl-vocabularies", "cannot-determine")
+    assert "could not be derived" in finding["reason"]
 
 
 # --------------------------------------------------------------------------- #
@@ -698,15 +716,94 @@ def test_an_unusable_catalog_is_exit_2_not_an_answer(
     assert captured.out == ""
 
 
-def test_an_unreadable_store_is_a_probe_error(workspace, tmp_path):
+def _mixed_workspace(workspace, tmp_path):
+    """One produced, one examples-only and one no-instance schema, and a vocabulary."""
+    for name in ("made", "shown", "absent"):
+        _write(workspace / f"schemas/{name}.schema.json", _schema(token=f"{name}/v1"))
+    _write(workspace / "_artifacts/scope/real.json",
+           {"schema_version": "made/v1", "alpha": "a", "beta": "b"})
+    _write(workspace / "schemas/shown.example.json",
+           {"schema_version": "shown/v1", "alpha": "a", "beta": "b"})
+    return _validation_source(tmp_path, VOCAB_SOURCE)
+
+
+def _corrupt_store(workspace):
+    path = workspace / ".auditctl" / "auditctl.db"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"not a database" * 100)
+    return path
+
+
+def _binary_shard(workspace):
+    path = workspace / "_artifacts/scope/audit/events.ndjson"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff\xfe\n")
+    return path
+
+
+def _dangling_json(workspace):
+    path = workspace / "_artifacts/scope/gone.json"
+    path.symlink_to(workspace / "nowhere")
+    return path
+
+
+@pytest.mark.parametrize("damage", [_corrupt_store, _binary_shard, _dangling_json])
+def test_an_unreadable_source_withholds_every_negative_answer(workspace, tmp_path, damage):
+    validation = _mixed_workspace(workspace, tmp_path)
+    source = damage(workspace)
+
+    result = _run(workspace, validation)
+
+    assert _state(result, "made") == "produced"
+    for name in ("shown", "absent", "COLOURS"):
+        finding = next(f for f in result["findings"] if f["contract"] == name)
+        assert finding["state"] == "cannot-determine"
+        assert finding["reason"].startswith("1 source(s) could not be read")
+    assert result["summary"]["no-instance"] == result["summary"]["examples-only"] == 0
+    assert result["corpus"]["unreadable_sources"] == 1
+    assert any(str(source) in error for error in result["probe_errors"])
+
+
+def test_a_store_without_the_table_was_read_and_holds_no_events(workspace, tmp_path):
+    validation = _mixed_workspace(workspace, tmp_path)
     store = workspace / ".auditctl" / "auditctl.db"
     store.parent.mkdir(parents=True)
-    store.write_bytes(b"not a database" * 100)
+    conn = sqlite3.connect(store)
+    conn.execute("CREATE TABLE other (x)")
+    conn.close()
 
-    result = _run(workspace, _validation_source(tmp_path, EMPTY_VALIDATION))
+    result = _run(workspace, validation)
 
-    assert any(str(store) in error for error in result["probe_errors"])
-    assert result["corpus"]["audit_stores"] == [str(store)]
+    assert _state(result, "absent") == "no-instance"
+    assert _state(result, "shown") == "examples-only"
+    assert result["corpus"]["stores_without_events"] == [str(store)]
+    assert result["corpus"]["unreadable_sources"] == 0
+    assert not any(str(store) in error for error in result["probe_errors"])
+
+
+def test_unparsed_lines_and_files_are_counted_and_change_no_state(workspace, tmp_path, capsys):
+    validation = _mixed_workspace(workspace, tmp_path)
+    shard = workspace / "_artifacts/scope/audit/events.ndjson"
+    shard.parent.mkdir(parents=True)
+    shard.write_text('{"type": "x"}\n{torn\n[1]\n\n', encoding="utf-8")
+    (workspace / "_artifacts/scope/bad.json").write_text("{", encoding="utf-8")
+    (workspace / "_artifacts/scope/folder.json").mkdir()
+
+    assert _main(workspace, validation) == 0
+
+    assert ("0 unreadable source(s), 0 audit store(s) without events, "
+            "2 unparsed shard line(s), 1 unparsed JSON file(s)") in capsys.readouterr().out
+    assert _state(producers.query(_catalog(workspace)), "absent") == "no-instance"
+
+
+def test_a_store_path_with_uri_characters_is_still_only_read(workspace, tmp_path):
+    odd = workspace / "a#b?c"
+    _store(odd, [{"metadata": {"colour": "red"}}])
+
+    result = _run(workspace, _validation_source(tmp_path, VOCAB_SOURCE))
+
+    assert _state(result, "COLOURS") == "produced"
+    assert sorted(p.name for p in workspace.iterdir()) == ["a#b?c", "schemas"]
 
 
 def test_more_than_five_loci_are_condensed(workspace, tmp_path):
