@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -229,20 +231,25 @@ def test_an_undiscriminating_schema_is_cannot_determine(workspace, tmp_path):
     assert "no derivable discriminator" in finding["reason"]
 
 
-@pytest.mark.parametrize("body", [None, "def broken(:\n", b"\xff\xfe"],
-                         ids=["missing", "syntax-error", "not-utf8"])
+@pytest.mark.parametrize("body,reason,note", [
+    (None, "cannot read", "could not be checked"),
+    (b"def broken(:\n", "cannot read", "could not be checked"),
+    (b"\xff\xfe", "cannot read", "could not be checked"),
+    (b"X = 1\n", "no recognised vocabulary constant", "declares no event-type vocabulary"),
+], ids=["missing", "syntax-error", "not-utf8", "no-constant"])
 def test_an_underivable_vocabulary_family_is_one_cannot_determine_finding(
-        workspace, tmp_path, body):
+        workspace, tmp_path, body, reason, note):
     validation = tmp_path / "validation.py"
     if body is not None:
-        validation.write_bytes(body if isinstance(body, bytes) else body.encode())
+        validation.write_bytes(body)
 
     result = _run(workspace, validation)
 
     finding = next(f for f in result["findings"] if f["contract"] == "auditctl-vocabularies")
     assert finding["state"] == "cannot-determine"
-    assert "cannot read" in finding["reason"]
+    assert reason in finding["reason"]
     assert finding["reason"] in result["probe_errors"]
+    assert note in result["event_types"]["declaration_note"]
     assert result["summary"]["cannot-determine"] == 1
     assert _main(workspace, validation, "--fail-on", "cannot-determine") == 1
 
@@ -288,7 +295,8 @@ def test_the_four_states_are_distinguished_in_one_workspace(workspace, tmp_path)
     assert _state(result, "named") == "no-instance"
     assert _state(result, "unreadable") == "cannot-determine"
     assert result["summary"] == {
-        "no-instance": 1, "examples-only": 1, "produced": 1, "cannot-determine": 1
+        "no-instance": 1, "examples-only": 1, "produced": 1,
+        "cannot-determine": 2,  # the broken schema, and the empty vocabulary source
     }
 
 
@@ -543,16 +551,30 @@ LIVE = ROOT  # the agentops repository root
 LIVE_CAPSULE = LIVE / "session-mechanization" / "session-capsule.schema.json"
 
 
-@pytest.mark.skipif(not LIVE_CAPSULE.is_file(), reason="not running inside agentops")
+def _committed_copy(destination: Path) -> Path:
+    """The committed JSON and shards of this repository, with nothing around them."""
+    names = subprocess.run(["git", "-C", str(LIVE), "ls-files", "-z", "*.json", "*.ndjson"],
+                           capture_output=True, check=True, text=True).stdout.split("\0")
+    for name in filter(None, names):
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(LIVE / name, target, follow_symlinks=False)
+    return destination
+
+
+@pytest.mark.skipif(not LIVE_CAPSULE.is_file() or not (LIVE / ".git").exists(),
+                    reason="not running inside an agentops checkout")
 def test_on_the_live_workspace_session_capsule_is_not_produced_and_something_is(tmp_path):
-    """The two controls the brief demands, measured against the real tree.
+    """The two controls the brief demands, measured against the committed tree.
 
     ``session-capsule`` is known unproduced -- ``docs/contracts/session-resolved-context.md``
     says it "has never emitted an instance" -- and ``workflow.session`` is the most
     written event type on record. If this check reported both the same way it would
-    be worthless, so it is asserted that it does not.
+    be worthless, so it is asserted that it does not. It reads a copy, so stores that
+    happen to lie around the checkout cannot change the answer.
     """
-    producers.build(LIVE, tmp_path / "catalog.sqlite")
+    workspace = _committed_copy(tmp_path / "live" / "agentops")
+    producers.build(workspace, tmp_path / "catalog.sqlite")
     result = producers.query(tmp_path / "catalog.sqlite")
 
     assert _state(result, "session-capsule") in {"examples-only", "no-instance"}
@@ -727,6 +749,24 @@ def _mixed_workspace(workspace, tmp_path):
     return _validation_source(tmp_path, VOCAB_SOURCE)
 
 
+@pytest.fixture()
+def damage_sources(workspace):
+    """Damage a source and remove it afterwards, pass or fail.
+
+    pytest keeps temp directories. With TMPDIR below a scanned tree, a leftover would
+    make every later build there report cannot-determine.
+    """
+    made = []
+
+    def damage(how):
+        made.append(how(workspace))
+        return made[-1]
+
+    yield damage
+    for path in made:
+        path.unlink(missing_ok=True)
+
+
 def _corrupt_store(workspace):
     path = workspace / ".auditctl" / "auditctl.db"
     path.parent.mkdir(parents=True)
@@ -747,21 +787,43 @@ def _dangling_json(workspace):
     return path
 
 
-@pytest.mark.parametrize("damage", [_corrupt_store, _binary_shard, _dangling_json])
-def test_an_unreadable_source_withholds_every_negative_answer(workspace, tmp_path, damage):
+@pytest.mark.parametrize("how", [_corrupt_store, _binary_shard, _dangling_json])
+def test_an_unreadable_source_withholds_negative_answers(
+        workspace, tmp_path, damage_sources, how):
     validation = _mixed_workspace(workspace, tmp_path)
-    source = damage(workspace)
+    source = damage_sources(how)
+    in_events = how is not _dangling_json  # vocabularies are looked for in events only
 
     result = _run(workspace, validation)
 
     assert _state(result, "made") == "produced"
-    for name in ("shown", "absent", "COLOURS"):
+    for name in ("shown", "absent"):
         finding = next(f for f in result["findings"] if f["contract"] == name)
         assert finding["state"] == "cannot-determine"
         assert finding["reason"].startswith("1 source(s) could not be read")
-    assert result["summary"]["no-instance"] == result["summary"]["examples-only"] == 0
-    assert result["corpus"]["unreadable_sources"] == 1
+    assert _state(result, "COLOURS") == ("cannot-determine" if in_events else "no-instance")
+    corpus = result["corpus"]
+    assert (corpus["unreadable_event_sources"], corpus["unreadable_json_files"]) == (
+        (1, 0) if in_events else (0, 1))
     assert any(str(source) in error for error in result["probe_errors"])
+
+
+def test_unobserved_tokens_are_qualified_when_events_were_not_read(
+        workspace, tmp_path, damage_sources):
+    validation = _validation_source(tmp_path, VOCAB_SOURCE)
+    _store(workspace / "one", [{"metadata": {"colour": "red"}}])
+    whole = producers.render(_run(workspace, validation))
+    damage_sources(_corrupt_store)
+
+    result = _run(workspace, validation)
+
+    finding = next(f for f in result["findings"] if f["contract"] == "COLOURS")
+    assert (finding["state"], finding["unobserved"], finding["unread_sources"]) == (
+        "produced", ["blue"], 1)
+    assert "never observed: blue" in whole
+    report = producers.render(result)
+    assert "not seen in the sources that were read (1 unreadable): blue" in report
+    assert "never observed" not in report
 
 
 def test_a_store_without_the_table_was_read_and_holds_no_events(workspace, tmp_path):
@@ -777,7 +839,7 @@ def test_a_store_without_the_table_was_read_and_holds_no_events(workspace, tmp_p
     assert _state(result, "absent") == "no-instance"
     assert _state(result, "shown") == "examples-only"
     assert result["corpus"]["stores_without_events"] == [str(store)]
-    assert result["corpus"]["unreadable_sources"] == 0
+    assert result["corpus"]["unreadable_event_sources"] == 0
     assert not any(str(store) in error for error in result["probe_errors"])
 
 
@@ -785,15 +847,30 @@ def test_unparsed_lines_and_files_are_counted_and_change_no_state(workspace, tmp
     validation = _mixed_workspace(workspace, tmp_path)
     shard = workspace / "_artifacts/scope/audit/events.ndjson"
     shard.parent.mkdir(parents=True)
-    shard.write_text('{"type": "x"}\n{torn\n[1]\n\n', encoding="utf-8")
+    huge, deep = '{"a": ' + "9" * 5000 + "}", "[" * 200000 + "]" * 200000
+    # A U+2028 inside a string is part of its line.
+    shard.write_text('{"type": "x", "summary": "a\u2028b"}\n{torn\n[1]\n\n'
+                     f"{huge}\n{deep}\n", encoding="utf-8")
+    _store(workspace, [{}])
+    conn = sqlite3.connect(workspace / ".auditctl/auditctl.db")
+    conn.execute("UPDATE audit_event SET metadata = ?, refs = ?", (huge, deep))
+    conn.execute("UPDATE audit_event SET summary = '[free text'")
+    conn.commit()
+    conn.close()
     (workspace / "_artifacts/scope/bad.json").write_text("{", encoding="utf-8")
+    (workspace / "_artifacts/scope/utf16.json").write_text("{}", encoding="utf-16")
+    (workspace / "_artifacts/scope/huge.json").write_text(huge, encoding="utf-8")
+    (workspace / "_artifacts/scope/deep.json").write_text(deep, encoding="utf-8")
     (workspace / "_artifacts/scope/folder.json").mkdir()
 
     assert _main(workspace, validation) == 0
 
-    assert ("0 unreadable source(s), 0 audit store(s) without events, "
-            "2 unparsed shard line(s), 1 unparsed JSON file(s)") in capsys.readouterr().out
-    assert _state(producers.query(_catalog(workspace)), "absent") == "no-instance"
+    assert ("0 unreadable store(s)/shard(s), 0 unreadable JSON file(s), "
+            "0 audit store(s) without events; unparsed: 4 shard line(s), "
+            "2 store column(s), 4 JSON file(s)") in capsys.readouterr().out
+    result = producers.query(_catalog(workspace))
+    assert result["event_types"]["observed"]["x"] == 1
+    assert _state(result, "absent") == "no-instance"
 
 
 def test_a_store_path_with_uri_characters_is_still_only_read(workspace, tmp_path):
@@ -818,3 +895,122 @@ def test_more_than_five_loci_are_condensed(workspace, tmp_path):
     assert finding["tiers"] == {"artifact": 7}
     assert len(finding["instances"]) == 6
     assert finding["instances"][-1]["locus"] == "... and 2 more loci"
+
+
+# --------------------------------------------------------------------------- #
+# Matching and source rules
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("document,state", [
+    ({"alpha": "a", "beta": "b"}, "produced"),
+    ({"alpha": 1, "beta": "b"}, "no-instance"),
+    ({"alpha": "a", "beta": "b", "gamma": "g"}, "no-instance"),
+    ({"alpha": "a"}, "no-instance"),
+], ids=["matches", "wrong-type", "extra-key", "missing-key"])
+def test_structural_matching(workspace, tmp_path, document, state):
+    _write(workspace / "schemas/shape.schema.json", _schema())
+    _write(workspace / "_artifacts/scope/doc.json", document)
+
+    result = _run(workspace, _validation_source(tmp_path, VOCAB_SOURCE))
+
+    finding = next(f for f in result["findings"] if f["contract"] == "shape")
+    assert finding["state"] == state
+    assert [i["via"] for i in finding["instances"]] == (
+        ["structural"] if state == "produced" else [])
+
+
+def test_a_schema_id_match_and_a_nested_event_document(workspace, tmp_path):
+    _write(workspace / "schemas/named.schema.json",
+           {**_schema(token="named/v1"), "$id": "urn:named"})
+    _write(workspace / "_artifacts/scope/doc.json", {"$schema": "urn:named"})
+    _write(workspace / "schemas/deep.schema.json", _schema(token="deep/v1"))
+    _store(workspace, [{"metadata": {"inner": {"schema_version": "deep/v1"}}}])
+
+    result = _run(workspace, _validation_source(tmp_path, VOCAB_SOURCE))
+
+    named = next(f for f in result["findings"] if f["contract"] == "named")
+    assert [i["via"] for i in named["instances"]] == ["$id"]
+    assert _state(result, "deep") == "produced"
+
+
+def test_where_instances_and_contracts_are_looked_for(workspace, tmp_path):
+    """Sibling stores, _projects, --root and other contract directories, not SKIP_DIRS."""
+    for name in ("sibling", "project", "extra", "skipped"):
+        _write(workspace / f"schemas/{name}.schema.json", _schema(token=f"{name}/v1"))
+    _write(workspace / "other/found.schema.json", _schema(token="found/v1"))
+    (workspace / "model").mkdir()
+    (workspace / "model/extra.schema.json").symlink_to(workspace / "schemas/extra.schema.json")
+
+    def instance(path, name):
+        _write(path, {"schema_version": f"{name}/v1", "alpha": "a", "beta": "b"})
+
+    _store(tmp_path / "neighbour", [{"metadata": {"schema_version": "sibling/v1"}}])
+    project = tmp_path / "_projects/one"
+    _write(project / "project.context.json", {})
+    instance(project / "_artifacts/p.json", "project")
+    instance(tmp_path / "elsewhere/_artifacts/e.json", "extra")
+    instance(workspace / "node_modules/_artifacts/n.json", "skipped")
+    validation = _validation_source(tmp_path, VOCAB_SOURCE)
+    catalog = str(_catalog(workspace))
+
+    assert producers.main(["build", "--workspace", str(workspace), "--catalog", catalog,
+                           "--auditctl-source", str(validation),
+                           "--root", str(tmp_path / "elsewhere")]) == 0
+    result = producers.query(catalog)
+
+    states = [(f["contract"], f["state"]) for f in result["findings"]
+              if f["family"] == "schema"]
+    # Worst state first, then by name; the symlinked schema is one contract.
+    assert states == [
+        ("found", "no-instance"), ("skipped", "no-instance"),
+        ("extra", "produced"), ("project", "produced"), ("sibling", "produced"),
+    ]
+
+
+def test_a_committed_instance_is_not_a_producer(workspace, tmp_path, monkeypatch):
+    # Forced: a TMPDIR below _artifacts/ would otherwise decide the tier.
+    monkeypatch.setattr(producers, "locus_tier", lambda _path: "committed")
+    _write(workspace / "schemas/note.schema.json", _schema(token="note/v1"))
+    _write(workspace / "data/c.json", {"schema_version": "note/v1", "alpha": "a", "beta": "b"})
+
+    result = _run(workspace, _validation_source(tmp_path, VOCAB_SOURCE))
+
+    assert _state(result, "note") == "examples-only"
+
+
+def test_a_root_that_is_not_a_directory_is_a_usage_error(workspace, capsys):
+    catalog = _catalog(workspace)
+
+    assert producers.main(["build", "--workspace", str(workspace), "--catalog", str(catalog),
+                           "--root", str(workspace / "typo")]) == 2
+    assert "--root is not a directory" in capsys.readouterr().err
+    assert not catalog.exists()
+
+
+def test_a_path_that_is_not_utf8_does_not_break_the_report(
+        workspace, tmp_path, damage_sources, capsys):
+    def odd_name(root):
+        path = root / "_artifacts" / os.fsdecode(b"\xff.json")
+        path.parent.mkdir()
+        path.symlink_to(root / "nowhere")
+        return path
+
+    damage_sources(odd_name)
+
+    assert _main(workspace, _validation_source(tmp_path, VOCAB_SOURCE)) == 0
+    assert "\\udcff.json" in capsys.readouterr().out
+
+
+def test_an_unexpected_failure_is_not_a_fail_on_hit(workspace, tmp_path, monkeypatch, capsys):
+    validation = _validation_source(tmp_path, VOCAB_SOURCE)
+    _main(workspace, validation)
+
+    def explode(_result):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(producers, "render", explode)
+
+    assert producers.main(["query", "--catalog", str(_catalog(workspace)),
+                           "--fail-on", "no-instance"]) == 2
+    assert "boom" in capsys.readouterr().err
