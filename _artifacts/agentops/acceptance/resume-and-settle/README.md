@@ -12,7 +12,8 @@ projections are disposable, and keeping only the projection inverts that.
 | `46ba1aac` | 1.0.1 | **PASS** | 1.000 | After the deploy. All eight hard gates and the soft gate. Recovery cost 1.35s. |
 | `d7fc543e` | 1.0.1 | FAIL | 0.722 | The same pre-deploy candidate output, re-scored once acceptance-lab pinned scorer revisions. |
 | `e7876b67` | 1.0.1 | **PASS** | 1.000 | The same post-deploy candidate output, re-scored under pinned scorers. This is the citable one. |
-| `9b53913b` | 2.0.0 | **PASS** | 1.000 | First run on the S6 ledger checkpoint. Both sessions were scripted processes, not models. See below. |
+| `9b53913b` | 2.0.0 | **PASS** | 1.000 | First run on the S6 ledger checkpoint. Superseded: 2.0.0 also passed runs that broke its rules. See below. |
+| `8e3b9b96` | 3.0.0 | **PASS** | 1.000 | The same rehearsal with both sessions in containers. Both were scripted processes, not models. See below. |
 
 ## Why the last two runs exist
 
@@ -74,6 +75,30 @@ and was killed while still running; its directory was deleted. A second process 
 the database and the git remote, acknowledged the checkpoint and finished step 2. It was
 scored by acceptance-lab `530e030`.
 
+An independent review then found that this PASS proves less than it says:
+
+- The run's action log was empty. Three local-state checks (predecessor worktree, session
+  transcript, database file) read only that log, so in this run they proved nothing.
+- 2.0.0 passed every gate when the successor took the checkpoint from the rig's own files,
+  when it took the decision from the predecessor's code, when it called `sprintctl` past the
+  log, and when a child process of the predecessor outlived it.
+
+The run is kept as recorded.
+
+## Scenario 3.0.0: sessions in containers
+
+`8e3b9b96` repeats the rehearsal with those holes closed, again on local throwaway data and
+with scripted sessions. Scores of 2.0.0 and 3.0.0 are not comparable.
+
+- Each session runs in a bubblewrap container that holds system files, its own directory and
+  an empty home. The rig's files, the ledger file and the user's profile are not in it.
+- The ledger is reached only through `./tracker`, which the rig serves and logs. The gate
+  `ledger-calls-logged` fails when the pickup's calls are not in that log.
+- Killing the container kills everything the session started. The gate `sessions-ended` needs
+  the kernel's report that the container's first process ended, which it does last.
+- The decision is a random separator. The gate `decision-only-in-checkpoint` searches the
+  repository and the rest of the ledger for it.
+
 What this run does not show:
 
 - **No model resumed anything.** The scripted successor always follows the protocol. The run
@@ -81,37 +106,52 @@ What this run does not show:
 - **The cross-harness leg has not been run.** There is no pass or fail verdict for it, and
   the TS-8 tripwire has still not been tested.
 - **The served backend was not used.**
+- **The search is for literal text.** A predecessor that stored the decision encoded or split
+  up would not be noticed.
+- **Two checkpoint values are in the repository by nature:** the commit and the branch name.
 
 ### The gates can fail
 
 `resume_rehearsal.py control` repeats the run with one fault each. acceptance-lab scored
-all three FAIL; `controls-2026-12-24.json` lists the hard gates that failed.
+all four FAIL; `controls-2026-12-24-contained.json` lists the hard gates that failed.
+(`controls-2026-12-24.json` has the three faults of 2.0.0.)
 
 | Fault | Score |
 |---|---|
-| The checkpoint has no `worktree_host` | 0.904 |
-| The item was revised after the checkpoint, so its Release digest is stale | 0.923 |
-| The successor never acknowledged the checkpoint | 0.712 |
+| The checkpoint has no `worktree_host` | 0.922 |
+| The item was revised after the checkpoint, so its Release digest is stale | 0.938 |
+| The successor never acknowledged the checkpoint | 0.703 |
+| The predecessor left the decision in its code and out of `next_action` | 0.938 |
+
+The tests that start containers need `bwrap` and `sprintctl`. CI has neither and skips them.
 
 ### Attempt with a model, 2026-12-23
 
-One Claude Code 2.1.357 session (Haiku, 0.0057 USD) was launched as the predecessor. It
-recorded no checkpoint, so nothing was scored. The host has no `bwrap` or `socat`; Claude
-Code switched its sandbox off and then refused each `./tracker` command with "This command
-requires approval". The rig now refuses to launch Claude Code without both tools. With both
-on `PATH`, Claude Code reported its sandbox as enabled; no session has run that way yet.
+One Claude Code 2.1.357 session (Haiku, 0.0057 USD) was launched as the predecessor, before
+sessions ran in containers. It recorded no checkpoint, so nothing was scored. The host has no
+`bwrap` or `socat`; Claude Code switched its sandbox off and then refused each `./tracker`
+command with "This command requires approval". The rig now refuses to launch Claude Code
+without both tools. No model session has run since.
 
-To run the two model legs from one Claude checkpoint (three short sessions):
+### Running the model legs
 
+A model session gets an empty profile, so it does not have your login. The rig refuses to
+launch without a credential in its environment: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude
+setup-token`) or `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex. Not tested:
+logging in this way, the harness's own sandbox inside the container, and whether the
+session's own commands can read the credential. Use one that you can revoke.
+
+Two legs from one Claude checkpoint take three short sessions:
+
+    nix shell nixpkgs#bubblewrap nixpkgs#socat
     R="python3 scripts/resume_rehearsal.py"
     $R prepare --rig DIR
-    nix shell nixpkgs#bubblewrap nixpkgs#socat -c $R originate --rig DIR --harness claude --model haiku
-    nix shell nixpkgs#bubblewrap nixpkgs#socat -c $R resume --rig DIR --leg claude --harness claude --model haiku
+    $R originate --rig DIR --harness claude --model haiku
+    $R resume --rig DIR --leg claude --harness claude --model haiku
     $R resume --rig DIR --leg codex --harness codex --model gpt-6-luna
     $R emit --rig DIR --leg codex --out candidate.json
 
-Then score each candidate with `acceptlab evaluate --db events.db`. Use a `DIR` outside any
-project, and pass `--deny-write` for each extra directory your Claude settings allow.
+Then score each candidate with `acceptlab evaluate --db events.db`.
 
 ### Found on the way
 
