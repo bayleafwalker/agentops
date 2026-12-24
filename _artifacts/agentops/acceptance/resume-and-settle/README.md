@@ -180,7 +180,8 @@ name then says nothing about the hidden one. If a harness sends that, the run's 
 the reason `encrypted ClientHello`. TLS passes through unopened. `*.network.jsonl` in the rig
 holds host, port, verdict and byte counts for each connection, with a fixed label for a host
 that is not in the table. The candidate holds the number of refusals by reason. If the proxy
-or the namespace does not start, neither does the session.
+or the namespace does not start, neither does the session. A guard outside the container ends
+all of its processes when the rig is killed, also while the container is starting.
 
 A network namespace does not hold everything. These ways around it were found and closed:
 
@@ -188,8 +189,8 @@ A network namespace does not hold everything. These ways around it were found an
 |---|---|---|
 | `AF_VSOCK` sockets reach the host | trying it | Only Unix, IPv4, IPv6 and routing netlink sockets can be made |
 | `request_key` has the host look up a DNS name | the review, trying it | The three kernel key calls are denied |
-| Mounting AFS has the host look up the cell's name | reading the kernel source (6.18); not tried | No user namespaces in the container, so nothing in it can mount |
-| A crash starts the host's core dump program | reading the kernel source; this host has none | Core dump limit of 1; no start where dumps go to a socket |
+| Mounting AFS has the host look up the cell's name, before it checks for the right to mount | reading the kernel source (6.18); not tried | No user namespaces in the container, so nothing in it can mount |
+| A crash starts the host's core dump program | reading the kernel source; this host has none | Core dump limit of 1, which the session cannot change; no start where dumps go to a socket, or where they go to a program and the limit is already 0 |
 | Rare protocols have the host load a module | reading the kernel source | Only the TCP and UDP protocols, and no `io_uring` or foreign call tables |
 | A terminal's line discipline has the host load a module | reading the kernel source | `TIOCSETD` is denied |
 
@@ -199,15 +200,20 @@ exist, in this kernel or a later one.
 Shown by tests, with an ordinary process in the container and no harness: these all fail: a
 service on the host's loopback, one on the host's own network address, an abstract Unix
 socket, `AF_VSOCK`, DNS through the C library, direct connections, a name lookup through the
-kernel's keys, and making a user namespace. A stand-in for the provider answers through the
+kernel's keys, changing the core dump limit, and making a user namespace. A stand-in for the provider answers through the
 proxy. Nothing here counts on a harness's own sandbox.
 
 **A harness sandbox built on bubblewrap does not start in this container**, because it needs a
 user namespace. `codex sandbox` fails. Claude Code was not tried, but is told to stop without
 its sandbox. So expect the commands below not to get a model session through yet.
-Either the harnesses run without their own sandbox and the container is the only one, or user
-namespaces come back and the host must refuse to load the `kafs` module, which closes only the
-AFS case. That is an open decision before the first model run.
+
+**Open decision, before the first model run.** The recommendation is to keep user namespaces off
+and to run the harnesses without their own sandbox. Allowing them again would reopen the AFS
+lookup, a similar one in Ceph where the kernel is built with its DNS option, and much more of the
+kernel. The cost: a command of the session could then read the harness's credential and call the
+provider directly, past `--max-budget-usd`. So such a run needs a credential that can be revoked
+and has a spending limit at the provider, and a short `--timeout`. This is not decided, and the
+launch arguments of the harnesses are unchanged.
 
 Not proven:
 
@@ -216,8 +222,9 @@ Not proven:
 - What travels inside TLS. The proxy sees the server name, not the request, so a session can
   send its provider anything, its credential included. A provider host behind a shared
   front end could also serve another name than the one the proxy checked.
-- Anything on CI, for the tests that start containers. CI runs the proxy's own tests and checks
-  the filter's decisions without a kernel.
+- Later TLS handshakes. The proxy checks only the first ClientHello of a connection.
+- A full rehearsal on CI. Its runner has bubblewrap, so the container tests above run there, on
+  its kernel. The tests that need sprintctl or an installed harness are skipped.
 
 `/run/current-system` is no longer visible, except for the loader that programs built outside
 NixOS start through. `/nix/store` still is, because every program runs from there, and it holds

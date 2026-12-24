@@ -11,6 +11,7 @@ import errno
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -148,6 +149,11 @@ os.write(int(sys.argv[at + 1]), json.dumps({"child-pid": os.getpid()}).encode())
 os.execvp(sys.argv[at + 2], sys.argv[at + 2:])"""]
 
 
+@pytest.fixture
+def stand_in(monkeypatch) -> None:
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+
+
 def _alive(marker: str) -> list[int]:
     found = []
     for entry in Path("/proc").iterdir():
@@ -176,9 +182,7 @@ def marker():
 
 
 @pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt])
-def test_a_session_is_killed_when_the_rig_fails(tmp_path, monkeypatch, marker, error) -> None:
-    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
-
+def test_a_session_is_killed_when_the_rig_fails(tmp_path, stand_in, marker, error) -> None:
     def tick() -> bool:
         assert _alive(marker)
         raise error("unreadable ledger")
@@ -189,8 +193,7 @@ def test_a_session_is_killed_when_the_rig_fails(tmp_path, monkeypatch, marker, e
 
 
 @pytest.mark.parametrize(("ticks", "ended"), [(True, "interrupted"), (False, "timed-out")])
-def test_a_session_is_killed_when_its_time_is_up(tmp_path, monkeypatch, marker, ticks, ended) -> None:
-    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+def test_a_session_is_killed_when_its_time_is_up(tmp_path, stand_in, marker, ticks, ended) -> None:
     launch = rehearsal._launch({"argv": ["sleep", marker]}, tmp_path, tmp_path / "log", timeout=0.5,
                                tick=lambda: ticks)
     assert (launch["ended"], launch["tree_ended"]) == (ended, True)
@@ -925,8 +928,7 @@ def test_no_session_starts_without_the_proxy(tmp_path, monkeypatch) -> None:
         rehearsal._launch({"argv": ["true"], "provider": (HOST,)}, tmp_path, tmp_path / "log", timeout=5)
 
 
-def test_no_session_starts_without_its_own_network(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+def test_no_session_starts_without_its_own_network(tmp_path, stand_in) -> None:
     launch = rehearsal._launch({"argv": ["touch", str(tmp_path / "started")], "provider": (HOST,)},
                                tmp_path, tmp_path / "log", timeout=30)
     assert launch["exit_code"] == 1
@@ -974,10 +976,10 @@ def _verdict(program: bytes, architecture: int, call: int, *arguments: int) -> i
             return operand
 
 
-@pytest.mark.parametrize(("machine", "architecture", "make_socket", "control", "keys"), [
-    ("x86_64", 0xC000003E, 41, 16, (248, 249, 250)), ("aarch64", 0xC00000B7, 198, 29, (217, 218, 219))])
+@pytest.mark.parametrize(("machine", "architecture", "make_socket", "control", "limits", "keys"), [
+    ("x86_64", 0xC000003E, 41, 16, (160, 302), (248, 249, 250)), ("aarch64", 0xC00000B7, 198, 29, (164, 261), (217, 218, 219))])
 def test_the_filter_denies_what_a_network_namespace_does_not_hold(machine, architecture, make_socket, control,
-                                                                  keys) -> None:
+                                                                  limits, keys) -> None:
     """Decided without the kernel: making some of these sockets would load modules on the host."""
     program = rehearsal._filter_program(machine)
     allow, deny = 0x7FFF0000, 0x00050001
@@ -995,6 +997,12 @@ def test_the_filter_denies_what_a_network_namespace_does_not_hold(machine, archi
     assert _verdict(program, architecture, control, 0, 0x5423) == deny
     assert _verdict(program, architecture, control, 0, 0xFFFFFFFF00005423) == deny  # the kernel reads 32 bits
     assert _verdict(program, architecture, control, 0, 0x5401) == allow
+    setrlimit, prlimit64 = limits
+    for resource in (*range(16), 0xFFFFFFFF00000004):  # 4 is the size of a core dump
+        wanted = deny if resource in (4, 0xFFFFFFFF00000004) else allow
+        assert _verdict(program, architecture, setrlimit, resource, 0) == wanted
+        assert _verdict(program, architecture, prlimit64, 0, resource, 0) == wanted
+        assert _verdict(program, architecture, prlimit64, 4, resource, 0) == wanted  # first is a process
     assert _verdict(program, 0x40000003, 20) == deny  # the 32-bit table
 
 
@@ -1009,15 +1017,98 @@ def test_there_is_no_container_without_a_filter() -> None:
 def test_no_container_starts_where_a_crash_would_start_a_host_program(tmp_path, pattern, hard, starts) -> None:
     """The kernel starts no helper at a limit of 1. A limit of 0 does not stop it."""
     (tmp_path / "pattern").write_text(pattern)
-    (tmp_path / "filter").touch()
     enter = rehearsal.ENTER.replace("/proc/sys/kernel/core_pattern", str(tmp_path / "pattern"))
     assert enter != rehearsal.ENTER
     code = f"import resource; resource.setrlimit(resource.RLIMIT_CORE, ({hard}, {hard}))\n" + enter
-    done = subprocess.run([rehearsal.PYTHON, "-I", "-c", code, str(tmp_path / "filter"), "/bin/sh", "-c",
-                           "echo started"], capture_output=True, text=True)
-    # The shell takes the place of bubblewrap; it stops at the option, which shows that it ran.
-    assert ("seccomp" in done.stderr) == starts, done.stderr
+    done = subprocess.run([rehearsal.PYTHON, "-I", "-c", code, str(os.getpid()), os.devnull,
+                           _program(tmp_path, "print(sys.argv[1])")], capture_output=True, text=True)
+    assert done.stdout == ("--seccomp\n" if starts else ""), done.stderr
     assert ("core dump" in done.stderr) != starts
+
+
+def _program(tmp_path, code: str) -> str:
+    """Stands in for bubblewrap, and asks for nothing when its parent dies."""
+    path = tmp_path / "program"
+    path.write_text(f"#!{rehearsal.PYTHON} -I\nimport os, sys, time\n{code}\n")
+    path.chmod(0o700)
+    return str(path)
+
+
+@pytest.mark.parametrize("before", ["import ctypes", "rig = ", "os.set_inheritable", "    child = os.fork",
+                                    "        os.execv", "    select.select", None])
+def test_a_launch_dies_with_a_killed_rig_at_every_step(tmp_path, marker, before) -> None:
+    """The stand-in leaves a child behind, as bubblewrap does if it dies before it has set that up."""
+    ready, enter = tmp_path / "ready", rehearsal.ENTER
+    if before:
+        assert enter.count("\n" + before) == 1
+        indent = before[:len(before) - len(before.lstrip())]
+        wait = f"import time; open({str(ready)!r}, 'w').close(); time.sleep(1)\n"
+        enter = enter.replace("\n" + before, "\n" + indent + wait + before)
+    program = _program(tmp_path, f"os.fork()\nopen({str(ready)!r}, 'w').close()\ntime.sleep(60)")
+    code = ("import os, subprocess, sys\n"
+            f"subprocess.run([{rehearsal.PYTHON!r}, '-I', '-c', {enter!r}, str(os.getpid()), os.devnull, "
+            f"{program!r}, {marker!r}])")
+    rig = subprocess.Popen([sys.executable, "-c", code])
+    while not ready.exists():
+        assert rig.poll() is None
+        time.sleep(0.01)
+    rig.kill()
+    rig.wait()
+    assert _gone(marker)
+
+
+def test_a_launch_takes_no_other_process_for_the_rig(tmp_path) -> None:
+    """A dead rig's number can belong to another process by then."""
+    with subprocess.Popen(["sleep", "60"]) as other:
+        done = subprocess.run([rehearsal.PYTHON, "-I", "-c", rehearsal.ENTER, str(other.pid), os.devnull,
+                               _program(tmp_path, "print('started')")], capture_output=True, text=True)
+        other.kill()
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", "the rig is gone\n")
+
+
+@pytest.mark.parametrize(("end", "code"), [("sys.exit(3)", 3), ("os.kill(os.getpid(), 9)", 137), (None, 143)])
+def test_a_launch_leaves_nothing_behind(tmp_path, marker, end, code) -> None:
+    """Whether the program ends by itself or the rig ends it."""
+    ready = tmp_path / "ready"
+    program = _program(tmp_path, f"if os.fork():\n    open({str(ready)!r}, 'w').close()\n    "
+                                 f"{end or 'pass'}\ntime.sleep(60)")
+    guard = subprocess.Popen([rehearsal.PYTHON, "-I", "-c", rehearsal.ENTER, str(os.getpid()), os.devnull,
+                              program, marker])
+    while not ready.exists():
+        time.sleep(0.01)
+    if end is None:
+        guard.terminate()
+    assert guard.wait(10) == code
+    assert not _alive(marker)
+
+
+def test_a_launch_that_fails_before_the_container_reports_leaves_nothing(tmp_path, monkeypatch, marker) -> None:
+    program = _program(tmp_path, f"os.fork()\nopen({str(tmp_path / 'ready')!r}, 'w').close()\ntime.sleep(60)")
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: [
+        rehearsal.PYTHON, "-I", "-c", rehearsal.ENTER, str(os.getpid()), os.devnull, program])
+
+    def interrupted(report: int) -> int:
+        while not (tmp_path / "ready").exists():
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rehearsal, "_open_init", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        rehearsal._launch({"argv": [marker]}, tmp_path, tmp_path / "log", timeout=30)
+    assert not _alive(marker)
+
+
+@needs_box
+def test_no_container_outlives_a_killed_rig(tmp_path, marker) -> None:
+    """Killed when bubblewrap reports the container, before that asks for a signal of its own."""
+    code = (f"import os, signal, sys; sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+            "import resume_rehearsal as r; from pathlib import Path\n"
+            "r._open_init = lambda report: os.read(report, 1) and os.kill(os.getpid(), signal.SIGKILL)\n"
+            f"r._launch({{'argv': ['sleep', {marker!r}]}}, Path({str(tmp_path)!r}), "
+            f"Path({str(tmp_path / 'log')!r}), timeout=60)")
+    for _ in range(5):
+        subprocess.run([sys.executable, "-c", code])
+        assert _gone(marker)
 
 
 @needs_box
@@ -1036,7 +1127,7 @@ def test_open_files_of_the_rig_do_not_reach_the_filter(tmp_path) -> None:
 
 # An ordinary process in the container. No harness runs here, so none of its sandbox does.
 PROBE = '''
-import ctypes, json, mmap, os, resource, socket, sys
+import ctypes, json, mmap, os, socket, sys
 targets = json.loads(sys.argv[1])
 def attempt(family, address, kind=socket.SOCK_STREAM):
     with socket.socket(family, kind) as s:
@@ -1104,7 +1195,10 @@ found = {
     "line discipline": call(16 if x86 else 29, -1, 0x5423, 0),
     "namespaces": call(272 if x86 else 97, 0x10000000),
     "capabilities": [line.split()[1] for line in open("/proc/self/status") if line.startswith("CapEff")],
-    "core dump limit": resource.getrlimit(resource.RLIMIT_CORE),
+    # To a bad address, so that a kernel that lets them through changes nothing.
+    "setrlimit": call(160 if x86 else 164, 4, 1),
+    "prlimit64": call(302 if x86 else 261, 0, 4, 1, 0),
+    "core dump limit": [line.split()[4:6] for line in open("/proc/self/limits") if "core file" in line],
     "32-bit calls": x86 and call_32_bit(),
     "outside": attempt(socket.AF_INET, ["192.0.2.1", 443]),
     "outside v6": attempt(socket.AF_INET6, ["2001:db8::1", 443]),
@@ -1152,8 +1246,9 @@ SHUT = {"interfaces": ["lo"], "loopback": "Connection refused", "lan": "Network 
         "vsock": "Operation not permitted", "io_uring": "Operation not permitted",
         "x32 calls": "Operation not permitted", "add_key": "Operation not permitted",
         "request_key": "Operation not permitted", "keyctl": "Operation not permitted",
-        "line discipline": "Operation not permitted", "namespaces": "No space left on device", "capabilities": ["0000000000000000"],
-        "core dump limit": [1, 1],
+        "line discipline": "Operation not permitted", "namespaces": "No space left on device",
+        "capabilities": ["0000000000000000"], "core dump limit": [["1", "1"]],
+        "setrlimit": "Operation not permitted", "prlimit64": "Operation not permitted",
         "32-bit calls": False,
         "outside": "Network is unreachable", "outside v6": "Network is unreachable"}
 
@@ -1188,6 +1283,19 @@ def test_a_model_session_reaches_its_provider_and_nothing_else(tmp_path, provide
         "hosts": [HOST], "allowed": 1, "proxy_ended": True,
         "refused": {"Host header differs": 1, "host not allowed": 2, "port not allowed": 1}}
     assert len(provider.got) == 1
+
+
+@needs_box
+@pytest.mark.parametrize("provider", [(), (HOST,)])
+def test_a_session_ignores_no_signal_that_python_ignores(tmp_path, provider) -> None:
+    """Python ignores both of these when it starts, and what it runs would inherit that."""
+    (tmp_path / "session").mkdir()
+    launch = rehearsal._launch({"argv": ["cat", "/proc/self/status"], "provider": provider},
+                               tmp_path / "session", tmp_path / "log", timeout=30)
+    assert launch["exit_code"] == 0
+    for status in ((tmp_path / "log").read_text(), rehearsal._boxed(["cat", "/proc/self/status"], tmp_path)):
+        ignored = int(re.search(r"SigIgn:\s*(\w+)", status)[1], 16)
+        assert [name for name in ("SIGPIPE", "SIGXFSZ") if ignored >> (signal.Signals[name] - 1) & 1] == []
 
 
 @needs_box

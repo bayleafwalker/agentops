@@ -68,6 +68,7 @@ import json
 import math
 import os
 import re
+import resource
 import secrets
 import select
 import shutil
@@ -215,29 +216,36 @@ def _filter_program(machine: str) -> bytes:
       host load a module.
     - Kernel keys. A request for a dns_resolver key has the host look up a name.
     - Setting a terminal's line discipline, which can also make the host load a module.
+    - The limit for core dumps, which `ENTER` sets. A session that lowered it to 0 could have
+      the host's handler run.
     - io_uring, which makes sockets without the call checked here, and the call tables of other
       architectures.
     """
     try:
-        architecture, make_socket, control, add_key = {"x86_64": (0xC000003E, 41, 16, 248),
-                                                       "aarch64": (0xC00000B7, 198, 29, 217)}[machine]
+        architecture, make_socket, control, set_limit, limit_of, add_key = {
+            "x86_64": (0xC000003E, 41, 16, 160, 302, 248),
+            "aarch64": (0xC00000B7, 198, 29, 164, 261, 217)}[machine]
     except KeyError:
         raise RigError(f"no socket filter for {machine}") from None
     load, equal, at_least, end = 0x20, 0x15, 0x35, 0x06
-    call, abi, family, request, protocol = 0, 4, 16, 24, 32  # where the kernel puts them, in bytes
+    # Where the kernel puts the call and its arguments, in bytes.
+    call, abi, first, second, third = 0, 4, 16, 24, 32
     keys = [(equal, "deny", "", add_key + n) for n in range(3)]  # add_key, request_key, keyctl
     # Each line: operation, label to go to if true, if false, operand. "" is the next line.
     source: list[Any] = [
         (load, "", "", abi), (equal, "", "deny", architecture),
         (load, "", "", call), (at_least, "deny", "", 0x40000000), (equal, "deny", "", 425), *keys,
-        (equal, "socket", "", make_socket), (equal, "", "allow", control),
-        (load, "", "", request), (equal, "deny", "allow", 0x5423),  # TIOCSETD
+        (equal, "socket", "", make_socket), (equal, "setrlimit", "", set_limit),
+        (equal, "prlimit64", "", limit_of), (equal, "", "allow", control),
+        (load, "", "", second), (equal, "deny", "allow", 0x5423),  # TIOCSETD
+        "setrlimit", (load, "", "", first), (equal, "deny", "allow", int(resource.RLIMIT_CORE)),
+        "prlimit64", (load, "", "", second), (equal, "deny", "allow", int(resource.RLIMIT_CORE)),
         "socket",
-        (load, "", "", family), (equal, "allow", "", int(socket.AF_UNIX)),
+        (load, "", "", first), (equal, "allow", "", int(socket.AF_UNIX)),
         (equal, "netlink", "", int(socket.AF_NETLINK)), (equal, "inet", "", int(socket.AF_INET)),
         (equal, "inet", "deny", int(socket.AF_INET6)),
-        "netlink", (load, "", "", protocol), (equal, "allow", "deny", 0),
-        "inet", (load, "", "", protocol), (equal, "allow", "", 0),
+        "netlink", (load, "", "", third), (equal, "allow", "deny", 0),
+        "inet", (load, "", "", third), (equal, "allow", "", 0),
         (equal, "allow", "", int(socket.IPPROTO_TCP)), (equal, "allow", "deny", int(socket.IPPROTO_UDP)),
         "allow", (end, "", "", 0x7FFF0000),
         "deny", (end, "", "", 0x00050000 | errno.EPERM),
@@ -261,11 +269,22 @@ def _filter_file() -> int:
     return opened
 
 
-# Turns into bubblewrap. It opens the filter itself, so that the number is one no other open
-# file has. A core dump limit of 1 keeps the kernel from handing a crash to a program of the
-# host; a limit of 0 does not, and nothing does if dumps go to a socket.
+# Starts bubblewrap and stays outside as its guard. bubblewrap's --die-with-parent works only once
+# the container is set up; before that, a killed rig would leave processes behind. So the guard
+# adopts whatever bubblewrap leaves, and ends all of it when the rig dies, when bubblewrap ends or
+# when told to with SIGTERM.
+#
+# It opens the filter itself, so that the number is one no other open file has. A core dump limit
+# of 1 keeps the kernel from handing a crash to a program of the host; a limit of 0 does not, and
+# nothing does if dumps go to a socket.
 ENTER = """
-import os, resource, sys
+import os, resource, select, signal, sys
+import ctypes
+if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+    sys.exit("no way to adopt what bubblewrap leaves")
+rig = os.pidfd_open(int(sys.argv[1]))
+if os.getppid() != int(sys.argv[1]):
+    sys.exit("the rig is gone")
 handler = open("/proc/sys/kernel/core_pattern").read(1)
 if resource.getrlimit(resource.RLIMIT_CORE)[1] != 0:
     resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
@@ -273,9 +292,42 @@ elif handler == "|":
     handler = "@"
 if handler == "@":
     sys.exit("the host would handle a core dump of the session")
-program = os.open(sys.argv[1], os.O_RDONLY)
+program = os.open(sys.argv[2], os.O_RDONLY)
 os.set_inheritable(program, True)
-os.execv(sys.argv[2], [sys.argv[2], "--seccomp", str(program), *sys.argv[3:]])
+
+def children():
+    for entry in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if int(open(f"/proc/{entry}/stat").read().rpartition(")")[2].split()[1]) == os.getpid():
+                yield int(entry)
+        except OSError:
+            pass  # it has ended
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+child = code = None
+try:
+    child = os.fork()
+    if child == 0:
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores both, and that outlives an exec
+        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+        os.execv(sys.argv[3], [sys.argv[3], "--seccomp", str(program), *sys.argv[4:]])
+    ended = os.pidfd_open(child)
+    select.select([rig, ended], [], [])
+finally:
+    if child == 0:
+        os._exit(127)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    while True:
+        for process in children():
+            os.kill(process, signal.SIGKILL)
+        try:
+            process, status = os.wait()
+        except ChildProcessError:
+            break
+        if process == child:
+            code = os.waitstatus_to_exitcode(status)
+sys.exit(code if code >= 0 else 128 - code)
 """
 
 
@@ -293,7 +345,7 @@ def _box(directory: Path, *, read_only: tuple[str, ...] = ()) -> list[str]:
     Process 1 of the new process namespace belongs to bubblewrap. When it dies the kernel
     kills every other process in there, whatever group or session that process moved to.
     """
-    box = [PYTHON, "-I", "-c", ENTER, f"/proc/{os.getpid()}/fd/{_filter_file()}",
+    box = [PYTHON, "-I", "-c", ENTER, str(os.getpid()), f"/proc/{os.getpid()}/fd/{_filter_file()}",
            _tool_path("bwrap"), "--die-with-parent", "--unshare-user", "--disable-userns", "--unshare-pid",
            "--unshare-ipc", "--unshare-uts", "--unshare-net", "--hostname", "session"]
     interpreter = () if _on_system(PYTHON) else (sys.base_prefix,)
@@ -518,7 +570,7 @@ def _harness_version(harness: str) -> str:
 # leaves behind passes connections to loopback on to the rig's socket, because the harnesses
 # reach a proxy over TCP only. It decides nothing. Killing it only cuts the session off.
 FORWARDER = f"""
-import os, socket, sys, threading
+import os, signal, socket, sys, threading
 if [name for _, name in socket.if_nameindex()] != ["lo"]:
     sys.exit("the session is not in a network namespace of its own")
 listener = socket.create_server(("127.0.0.1", {PROXY_PORT}))
@@ -526,6 +578,8 @@ child = os.fork()
 if child:
     os.waitpid(child, 0)
     listener.close()
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores both, and that outlives an exec
+    signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
     os.execvp(sys.argv[1], sys.argv[1:])
 if os.fork():
     os._exit(0)
@@ -846,7 +900,7 @@ def _run(command: dict[str, Any], directory: Path, transcript: Path, *, timeout:
     """Run a session in a container until it exits, `tick` returns true or time is up.
 
     However this ends, an exception in `tick` included, the container is killed. If the rig
-    itself is killed, `--die-with-parent` does it.
+    itself is killed, `ENTER` does it.
     """
     started, ended = time.monotonic(), "exited"
     proc = init = None
@@ -872,7 +926,7 @@ def _run(command: dict[str, Any], directory: Path, transcript: Path, *, timeout:
             time.sleep(0.02)
     finally:
         if proc is not None:
-            proc.kill()
+            proc.terminate()  # `ENTER` ends the container first
             proc.wait()
         if init is not None:
             gone = _end(init)
