@@ -414,7 +414,8 @@
   "qualification_scenarios": [
     {
       "id": "duplicate-event",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "scripts/qualification/managed_workflow_owners.py::test_duplicate_event_and_report_are_one_observation",
       "scenario": "Replay one provider event or tool-call result after losing the consumer acknowledgement.",
       "required_owner_invariant": "The same event and owner idempotency key reconcile to one durable observation/effect. A distinct event is not deduplicated only because its payload matches.",
       "source_refs": ["w41-r5", "target-state-ts16"]
@@ -435,7 +436,8 @@
     },
     {
       "id": "late-result-after-replacement",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "scripts/qualification/managed_workflow_owners.py::test_late_result_after_replacement_is_evidence_only",
       "scenario": "A replaced or interrupted worker returns after a newer attempt owns the work.",
       "required_owner_invariant": "Bind the result to its originating attempt and artifact revision; retain it as evidence without settling or overwriting the current owner state.",
       "source_refs": ["w41-r5", "target-state-ts16"]
@@ -443,7 +445,8 @@
   ],
   "limitations": [
     "This source map records documented product boundaries, not current account settings, runtime deployment or paid qualification.",
-    "The scenario list is a fixture contract only. It is not evidence that an owner implementation passed those cases.",
+    "A scenario marked owner-fixture-passed ran synthetic provider events against the Work owner, sprintctl 3bccfac and v0.34.0, on 2026-12-24. It says nothing about a live provider session.",
+    "missing-child-evidence and failed-child stay not-run. In the fixture the owner refused both only because the reader reported the failed checks honestly; it settles both when its lease holder reports every check as passed, so the owner does not enforce the rule itself.",
     "No provider terminal event, session/thread ID or run trace is an owner acceptance or effect receipt."
   ]
 }

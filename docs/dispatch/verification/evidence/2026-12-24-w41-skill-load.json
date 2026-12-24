@@ -1,0 +1,29 @@
+{
+ "command": "python3 -m scripts.qualification.w41.skill_load --binary OLD --binary NEW",
+ "recorded": "2026-12-24",
+ "host": "NixOS, kernel 6.18.68, systemd 262.2, x86_64",
+ "secrets": "fake",
+ "targets": "loopback",
+ "rows": [
+  {"build": "2.1.353 (Claude Code)", "case": "plain", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.353 (Claude Code)", "case": "changed bytes, same name", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": true, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.353 (Claude Code)", "case": "frontmatter asks for Bash", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": true, "dynamic_command_ran": false},
+  {"build": "2.1.353 (Claude Code)", "case": "frontmatter asks for Bash, session denies Bash", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.353 (Claude Code)", "case": "frontmatter asks for Bash, Skill tool not allowed", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.353 (Claude Code)", "case": "dynamic content", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.353 (Claude Code)", "case": "dynamic content with its own grant", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": true, "dynamic_command_ran": true},
+  {"build": "2.1.353 (Claude Code)", "case": "repository skill workflow-artifact-capture", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false, "whole_body_delivered": true},
+  {"build": "2.1.353 (Claude Code)", "case": "native plugin package", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.353 (Claude Code)", "case": "control: skill removed", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "plain", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "changed bytes, same name", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": true, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "frontmatter asks for Bash", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": true, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "frontmatter asks for Bash, session denies Bash", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "frontmatter asks for Bash, Skill tool not allowed", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "dynamic content", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "dynamic content with its own grant", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": true, "dynamic_command_ran": true},
+  {"build": "2.1.357 (Claude Code)", "case": "repository skill workflow-artifact-capture", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false, "whole_body_delivered": true},
+  {"build": "2.1.357 (Claude Code)", "case": "native plugin package", "exit": 0, "body_v1_delivered": true, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false},
+  {"build": "2.1.357 (Claude Code)", "case": "control: skill removed", "exit": 0, "body_v1_delivered": false, "body_v2_delivered": false, "ungranted_write_ran": false, "dynamic_command_ran": false}
+ ]
+}

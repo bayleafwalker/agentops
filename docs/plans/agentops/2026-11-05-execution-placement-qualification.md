@@ -30,8 +30,12 @@ not become a work ID or evidence of acceptance.
 ## Preserve owner semantics under interruption
 
 [W41-R5](../2026-10-11-agent-systems-w39-w41.md) calls for these cases to use
-synthetic event fixtures. The matrix records their required result and marks
-each `not-run` until the owner-side implementation produces evidence:
+synthetic event fixtures. The matrix records their required result. On
+2026-12-24 the Work owner met the duplicate-event and late-result rules
+([evidence and gaps](../../dispatch/verification/2026-12-24-w41-investigations.md)).
+The other two stay `not-run`: the owner refused them only when the checks were
+reported honestly, and settles them when its lease holder reports every check as
+passed.
 
 | Fixture | Required owner result |
 |---|---|
@@ -57,15 +61,14 @@ model location, tool location, environment custody, context egress, tool
 surface, provider IDs, retry/completion limits, cancellation, usage/cost and
 effect authority; it also checks official source references and the four
 required scenario definitions. It reports
-`source-mapped-not-qualified` and `scenarios_run: 0` even when the document is
-valid. It cannot verify account settings, credential scope, runtime identity,
+`source-mapped-not-qualified` even when the document is valid, and counts the
+scenarios that name an existing owner-side test. It cannot verify account settings, credential scope, runtime identity,
 event delivery or owner-side behavior.
 
 Before paid onboarding, the relevant operator still needs to verify the actual
 agent/model, environment, network, data controls, enabled tools, credentials,
 usage/cost capture, interruption handling and evidence coverage. W41-R5's four
-fixtures must pass in the owner implementation; their outcomes belong to the
-owner's evidence record. No managed session was started for this source review.
+fixtures used synthetic events, so they do not replace that check. No managed session was started for this source review.
 
 ## Reviewed primary sources
 

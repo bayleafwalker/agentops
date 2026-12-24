@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -27,6 +28,7 @@ CLAIM_FIELDS = (
 REQUIRED_SCENARIOS = {
     "duplicate-event", "missing-child-evidence", "failed-child", "late-result-after-replacement",
 }
+OWNER_FIXTURE_PASSED = "owner-fixture-passed"
 REQUIRED_OWNER_FIELDS = {
     "work_item_ref", "attempt_id", "artifact_revision_or_digest",
     "current_owner_revision", "owner_acceptance_ref", "effect_receipt_ref_when_applicable",
@@ -137,13 +139,28 @@ def validate(document: Any, *, repository_root: Path | None = None) -> dict[str,
     raw_scenarios = document.get("qualification_scenarios")
     _need(isinstance(raw_scenarios, list), "qualification_scenarios must be an array")
     scenario_ids: set[str] = set()
+    scenarios_run = 0
     for index, scenario in enumerate(raw_scenarios):
         field = f"qualification_scenarios[{index}]"
         _need(isinstance(scenario, dict), f"{field} must be an object")
         scenario_id = _text(scenario.get("id"), f"{field}.id")
         _need(scenario_id not in scenario_ids, f"duplicate qualification scenario: {scenario_id}")
         scenario_ids.add(scenario_id)
-        _need(scenario.get("status") == "not-run", f"{field}.status must remain not-run until owner evidence exists")
+        status = scenario.get("status")
+        _need(status in ("not-run", OWNER_FIXTURE_PASSED),
+              f"{field}.status must remain not-run until owner evidence exists")
+        if status == OWNER_FIXTURE_PASSED:
+            # A fixture against the real owner code, never a claim about a live provider.
+            evidence = _text(scenario.get("evidence_ref"), f"{field}.evidence_ref")
+            _need(not Path(evidence).is_absolute() and ".." not in Path(evidence).parts,
+                  f"{field}.evidence_ref must remain inside the repository")
+            path, _, test = evidence.partition("::")
+            _need((repository_root / path).is_file(), f"{field}.evidence_ref does not exist: {path}")
+            _need(re.search(rf"^def {re.escape(test)}\(", (repository_root / path).read_text(), re.M) is not None
+                  and test.startswith("test_"), f"{field}.evidence_ref must name a test as path::test_name")
+            scenarios_run += 1
+        else:
+            _need("evidence_ref" not in scenario, f"{field}.evidence_ref needs status {OWNER_FIXTURE_PASSED}")
         _text(scenario.get("scenario"), f"{field}.scenario")
         _text(scenario.get("required_owner_invariant"), f"{field}.required_owner_invariant")
         refs = _string_list(scenario.get("source_refs"), f"{field}.source_refs")
@@ -161,7 +178,7 @@ def validate(document: Any, *, repository_root: Path | None = None) -> dict[str,
         "source_count": len(sources),
         "placement_count": len(placement_ids),
         "required_scenario_count": len(REQUIRED_SCENARIOS),
-        "scenarios_run": 0,
+        "scenarios_run": scenarios_run,
         "limitations": limitations,
     }
 

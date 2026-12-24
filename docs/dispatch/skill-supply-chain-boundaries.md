@@ -97,6 +97,10 @@ or whose `qualification_status` was raised.
 6. Live load evidence comes from native observation (#2481 Skill tool, #2488
    native slash). Until that evidence exists, `provider_load_coverage` stays
    `unknown`, and nobody claims the skill is loaded or unused.
+7. Run `compare` before launch. Claude Code loaded changed bytes without a
+   question and honoured `allowed-tools` in frontmatter
+   ([observed 2026-12-24](verification/2026-12-24-w41-investigations.md)). Put
+   tools the session must never use in its `deny` rules.
 
 ## 4. Retirement rules
 
@@ -134,7 +138,8 @@ or whose `qualification_status` was raised.
 `docs/plans/agentops/evidence/2026-11-06-ao-k04-workflow-artifact-capture-inventory.json`
 records one real run. It is a source-only observation: there is no live
 provider-load proof, no owner qualification and no actual grant. Tests:
-`scripts/tests/test_skill_boundary.py`. Still unproven: native-provider
-acceptance, observed load paths, discovery of transitive and executable
+`scripts/tests/test_skill_boundary.py`. The 2026-12-24 fixture observed Claude
+Code's Skill tool loading this skill from a project directory, and a fixture
+skill from a plugin package. Still unproven: other load paths, discovery of transitive and executable
 dependencies, publisher and trust-class records, and a native package
 replacing the adapter in practice.
