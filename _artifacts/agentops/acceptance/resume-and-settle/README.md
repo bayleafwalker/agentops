@@ -102,7 +102,7 @@ that the successor's own code could print. 3.1.0 closes both, and `5a989431` is 
   the kernel's report that the container's first process ended, which it does last.
 - The decision is a random separator. The gate `decision-only-in-checkpoint` needs it in the
   checkpoint's `next_action` and in neither of these: the repository the successor gets (every
-  object and every ref) and the ledger (every row of every table, except the checkpoint note
+  object, every ref and `HEAD`) and the ledger (every row of every table, except the checkpoint note
   itself). The repository is also searched for the checkpoint's Release digest, predecessor
   session and `next_action`.
 - The prompt and the environment are searched for the decision and the checkpoint's values
