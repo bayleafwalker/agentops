@@ -10,7 +10,6 @@
     "adoption_level",
     "routing",
     "skills",
-    "verification",
     "hooks"
   ],
   "properties": {
@@ -279,9 +278,6 @@
       "description": "Supervised hybrid dispatch eligibility. Retired 2026-09-17 (S2 item 6) with templates/dispatch/hybrid/hybrid-dispatch.v1.json; absence means the repository is coordinator-only.",
       "additionalProperties": false,
       "required": [
-        "enabled",
-        "worker_routes",
-        "commands",
         "protected_paths"
       ],
       "properties": {

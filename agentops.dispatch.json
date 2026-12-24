@@ -55,8 +55,8 @@
         "id": "agentops-agents",
         "path": "AGENTS.md",
         "kind": "AGENTS.md",
-        "digest": "ca492f14c1b6da7b6b32d6df2fb6e078219af14c87014f086ce5233deb58db9c",
-        "source_rev": "git:43239c5bcf2a3896860e1077f9b8d767aa8990b9",
+        "digest": "8f5abc2e887c8ae62858a446fd348963ef4e3bea357c625d0a557de4ce66f63a",
+        "source_rev": "git:4b42d2b13e448e0336fbdca53230acb8d4ae3d40",
         "refs": [],
         "rules": [],
         "hooks": [],
@@ -93,8 +93,8 @@
     "provider_adapters": [],
     "skill_lock": {
       "dispatch-plan": "e083e48171e0d8556e985df4d04f327c4168d92f9e5d1267c305225dba74413a",
-      "dispatch-wave": "a85480af99dd4a628a5c55683cd5b79ef483f07771efb0358c3210c233647a7e",
-      "dispatch-build": "05eb3622f87cf696d87bd33a93fd49b68e67b7787b9c85d5abd38ea541f7d871",
+      "dispatch-wave": "faeaf73b81ba661c83ecaae25066dbe70c4657c57acc0c164addd50b09145816",
+      "dispatch-build": "c809eb8e1dfe75c9ba04254de5c83c9769e0fd3e060e752647631f724ce0c131",
       "dispatch-review": "ff47787317d78df30cc31f0e8033eca8da112adf5fdf84fceed1e2dab3dbc8a0",
       "code-change-verification": "6c81a979e557f868fb8a3f86e4fe4b40b2a420dd761238d9e8ad8aaf768e077d",
       "item-done": "701db98e3d27dd9cad1b989e005dadb2d7ad879f8316b64ee31c1de1b7fe1718",
@@ -122,18 +122,6 @@
     ]
   },
   "hybrid": {
-    "enabled": false,
-    "worker_routes": [
-      "mechanical_bulk"
-    ],
-    "commands": {
-      "agentops.scripts.tests": "nix shell nixpkgs#nodejs -c uv run --no-project --with pytest --with pyyaml python -m pytest -q scripts/tests",
-      "agentops.hooks.tests": "bash hooks/tests/test-session-telemetry.sh && bash hooks/tests/test-sprintctl-maintain-check.sh",
-      "agentops.hooks.tests.t1": "bash hooks/tests/test-cost-hook-fields.sh",
-      "agentops.hooks.tests.artifacts-root": "bash hooks/tests/test-artifacts-root.sh",
-      "agentops.hooks.tests.t3": "bash hooks/tests/test-gate-log.sh",
-      "agentops.hooks.tests.t5": "bash hooks/tests/test-friction-skill.sh"
-    },
     "protected_paths": [
       "model-routing.json",
       "schemas/dispatch-manifest.schema.json",
@@ -148,27 +136,9 @@
     "hand_pass_actors": [
       "bayleafwalker"
     ],
-    "worktree_root": "/tmp/agentops-hybrid/worktrees",
-    "max_timeout_seconds": 1800,
-    "max_cost_usd": 3.0,
-    "soft_token_ceiling": 1200000,
-    "hard_token_ceiling": 2000000,
     "notes": [
-      "The dispatch contract itself is coordinator-only: a worker must never edit the policy, schema, or driver that bounds it.",
-      "Eligibility is determined by oracle ownership and failure mode, not implementation size.",
-      "Hybrid dispatch retired in S2 item 6 (2026-09-17). enabled is false; worker_routes stays only because the fleet schema requires it, and nothing routes through it. The mechanical_bulk self-candidate ruling lives in docs/decisions/2026-08-26-mechanical-bulk-self-candidate-ruling.md. This section still carries protected_paths and hand_pass_actors for the protected-paths gate."
-    ]
-  },
-  "verification": {
-    "command_families": [
-      "unit",
-      "docs",
-      "full-suite"
-    ],
-    "targeted_first": true,
-    "commands": [
-      "nix shell nixpkgs#nodejs -c uv run --no-project --with pytest --with pyyaml python -m pytest -q scripts/tests",
-      "bash hooks/tests/test-session-telemetry.sh"
+      "Read by the protected-paths gate (scripts/check_protected_paths.py) and scripts/dispatch_publish_check.py. Hybrid dispatch itself retired in S2 item 6 (2026-09-17); its routes, commands and limits had no reader and were removed (agentops#2488).",
+      "The mechanical_bulk self-candidate ruling lives in docs/decisions/2026-08-26-mechanical-bulk-self-candidate-ruling.md."
     ]
   },
   "hooks": {

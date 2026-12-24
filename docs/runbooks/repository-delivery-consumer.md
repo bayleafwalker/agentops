@@ -53,7 +53,8 @@ exact `retained-candidate` receipt. The consumer requires an actual owner releas
 The consumer downloads only the specified ready Workspace version, checks the
 outer digest/size and the receipt/bundle/patch identities, fetches the canonical
 base, imports the bundle into a new repository, and checks linear history,
-allowed areas and regular file modes. Candidate Git config, hooks, replacement
+allowed areas and regular file modes. A symlink is accepted only when canonical
+base already holds the identical one and it resolves inside the checkout. Candidate Git config, hooks, replacement
 objects, global filters and inherited Git environment do not select bytes.
 It preserves the original exported JSON bytes outside the disposable worker.
 
@@ -146,6 +147,35 @@ source packet and project policy stay fixed. The old spec is then refused by
 the local adapter, and the work owner separately refuses superseded runs across
 hosts. This does not claim cross-host fencing from a local file lock.
 
+### After an interrupted execution
+
+A run whose worker was lost ends `blocked` at Sovite with an `uncertain` attempt,
+and the delivery stops at `execution-failed-or-uncertain`. Nothing replays it. To
+continue:
+
+1. Retain what the attempt left, if wanted, with the historical recovery below. Do
+   this first: it needs the original spec and state.
+2. Register a successor run at the work owner with `predecessor_run_id`, and acquire
+   the lease once the old one has expired.
+3. Run the successor spec with `--predecessor <old-run-id> --reexecute-after
+   <execution-id>`, naming the exact execution that was lost.
+
+The consumer reads that execution at its owner and refuses unless it is `failed`,
+`cancelled` or `blocked` with every attempt either ended or `uncertain`, and was
+submitted by this delivery. An `uncertain` attempt may have had effects, so reconcile
+it first (step 1). The consumer then plans one new execution. The submission key comes
+from the Work run, so the same run can never get a second one.
+
+The work owner allows several successors of one run. Before it submits, the consumer
+therefore lists the caller's newest runs at the execution owner, and refuses with
+`another-execution-of-this-work` if another one for the same packet is still open or
+has completed. Two controllers that check at the same moment are separated only by the
+work lease, which one run holds at a time. The lost run stays in
+`execution_history` and is listed as `predecessor_executions` in the accepted
+evidence. Its usage is not refunded, and the new execution has the packet's full
+cost limit. Repeating the command changes nothing. Executions lost during a
+repair are refused (`reexecution-after-repair-unsupported`).
+
 Local SQLite and driver transcripts are host-persistent scheduling observations.
 Sovite/Workspace/work-owner records supply independently reconstructible owner
 facts. Git source and CI are cross-host-replicated. End-to-end mutable execution,
@@ -235,3 +265,48 @@ procedure followed by a real owner release selector, a revoked active guard,
 retired producer and current reader membership revocation. Its native callback
 is the owner's explicit interruption fixture; it does not commission a VM,
 provider, production network or release.
+
+## Disposable end-to-end qualification
+
+`scripts/qualification/delivery_end_to_end/run.py` takes one real change to this
+repository (`a3bc19b`, on its real parent) through `agentops repository-delivery`
+from submission to acceptance. It uses released Sprintctl, Vuoro service, Workspace
+and Sovite wheels, PostgreSQL, TLS, and a canonical Git remote that refuses pushes
+to `main`. In one run it covers:
+
+- a worker stopped after it changed files, and refused when it wakes up and reports;
+- the lost attempt held as uncertain, its work retained but not publishable;
+- a successor with another principal and grant, refused while the old lease is live;
+- the old controller refused by the local state and, from another host, by the work owner;
+- a clean check, a separate review, publication on the authorized branch only, and no
+  settlement before canonical `main` contains the candidate;
+- an auditor who rebuilds and rechecks the candidate from the owners alone, without
+  the controller's state.
+
+**This is not production acceptance.** A script replaces the native VM driver and the
+model, another replaces the reviewer, and the harness plays operator and repository
+owner. Host commissioning, a real model run and live enrollment are not covered.
+
+It changes the system CA bundle, so it runs only as root in a throwaway container
+with `DISPOSABLE_CONTAINER=1`. Use `python:3.12-bookworm` with a full clone of this
+repository, and a disposable PostgreSQL 16 on the same Docker network. In the clone:
+
+```bash
+python -m pip install uv
+for name in owners execution; do
+  uv venv "/opt/$name"
+  uv pip install --python "/opt/$name/bin/python" \
+    -r "scripts/qualification/delivery_end_to_end/requirements-$name.txt"
+done
+git config --global --add safe.directory '*'
+DISPOSABLE_CONTAINER=1 /opt/execution/bin/python \
+  scripts/qualification/delivery_end_to_end/run.py \
+  --dsn postgresql://postgres:postgres@postgres:5432 --history "$PWD" \
+  --owners-python /opt/owners/bin/python --execution-python /opt/execution/bin/python \
+  --receipt /tmp/receipt.json
+```
+
+It needs empty databases, so use a new PostgreSQL container for each run. The harness
+removes its root directory, with the run's keys and tokens, when it ends or is stopped;
+`--keep` keeps it for debugging. A killed (`SIGKILL`) run leaves it, so remove both
+containers and their network afterwards (`docker rm -f`, `docker network rm`).
