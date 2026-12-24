@@ -159,9 +159,9 @@ needs `--accept-time-limit-only`: its only limit is then `--timeout` (900 second
 
 #### What a model session can reach
 
-Every container has its own network namespace, scripted sessions included, so nothing in it
-can connect to the host, the local network or the internet. A model session gets one way out:
-a proxy that runs in the rig, outside the container. It connects to port 443 of these hosts:
+Every container has its own network namespace, scripted sessions included. A model session
+gets one way out: a proxy that runs in the rig, outside the container. It connects to port 443
+of these hosts:
 
 | Harness | Host | Source |
 |---|---|---|
@@ -175,27 +175,49 @@ by without them.
 
 The proxy refuses a connection when the host or port is not in the table, when the `Host`
 header or the TLS server name is another one, or when the name leads to any address that is
-not public. It passes TLS on unopened. `*.network.jsonl` in the rig holds host, port, verdict
-and byte counts for each connection, and the candidate holds the number of refusals by reason.
-If the proxy or the namespace does not start, neither does the session.
+not public. It also refuses an encrypted ClientHello (TLS extension `0xfe0d`), because the open
+name then says nothing about the hidden one. If a harness sends that, the run's record shows
+the reason `encrypted ClientHello`. TLS passes through unopened. `*.network.jsonl` in the rig
+holds host, port, verdict and byte counts for each connection, with a fixed label for a host
+that is not in the table. The candidate holds the number of refusals by reason. If the proxy
+or the namespace does not start, neither does the session.
 
-A network namespace does not hold every kind of socket: `AF_VSOCK` reached a listener on the
-host from inside one. The containers therefore also run under a filter that allows only Unix,
-IPv4, IPv6 and netlink sockets.
+A network namespace does not hold everything. These ways around it were found and closed:
 
-Proven, with an ordinary process in the container and no harness: host loopback, the host's
-own network address, abstract Unix sockets, `AF_VSOCK`, DNS and direct connections all fail,
-and only a stand-in for the provider answers. Nothing here counts on a harness's own sandbox.
+| Way out | Found by | Closed by |
+|---|---|---|
+| `AF_VSOCK` sockets reach the host | trying it | Only Unix, IPv4, IPv6 and routing netlink sockets can be made |
+| `request_key` has the host look up a DNS name | the review, trying it | The three kernel key calls are denied |
+| Mounting AFS has the host look up the cell's name | reading the kernel source (6.18); not tried | No user namespaces in the container, so nothing in it can mount |
+| A crash starts the host's core dump program | reading the kernel source; this host has none | Core dump limit of 1; no start where dumps go to a socket |
+| Rare protocols have the host load a module | reading the kernel source | Only the TCP and UDP protocols, and no `io_uring` or foreign call tables |
+| A terminal's line discipline has the host load a module | reading the kernel source | `TIOCSETD` is denied |
+
+**The system call filter is a deny list.** It stops the ways that are known. Another one may
+exist, in this kernel or a later one.
+
+Shown by tests, with an ordinary process in the container and no harness: these all fail: a
+service on the host's loopback, one on the host's own network address, an abstract Unix
+socket, `AF_VSOCK`, DNS through the C library, direct connections, a name lookup through the
+kernel's keys, and making a user namespace. A stand-in for the provider answers through the
+proxy. Nothing here counts on a harness's own sandbox.
+
+**A harness sandbox built on bubblewrap does not start in this container**, because it needs a
+user namespace. `codex sandbox` fails. Claude Code was not tried, but is told to stop without
+its sandbox. So expect the commands below not to get a model session through yet.
+Either the harnesses run without their own sandbox and the container is the only one, or user
+namespaces come back and the host must refuse to load the `kafs` module, which closes only the
+AFS case. That is an open decision before the first model run.
 
 Not proven:
 
 - **That the real harnesses use the proxy.** Both are given `HTTPS_PROXY`. If one ignores it,
   its session has no network and fails. Codex can also use WebSockets, which may differ.
-- That the harnesses' own sandboxes work inside this container and under the filter.
 - What travels inside TLS. The proxy sees the server name, not the request, so a session can
   send its provider anything, its credential included. A provider host behind a shared
   front end could also serve another name than the one the proxy checked.
-- Anything on CI, for the tests that start containers. CI runs only the proxy's own tests.
+- Anything on CI, for the tests that start containers. CI runs the proxy's own tests and checks
+  the filter's decisions without a kernel.
 
 `/run/current-system` is no longer visible, except for the loader that programs built outside
 NixOS start through. `/nix/store` still is, because every program runs from there, and it holds

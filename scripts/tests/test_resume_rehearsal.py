@@ -7,6 +7,7 @@ is missing, which includes CI. Run them with `nix shell nixpkgs#bubblewrap`.
 from __future__ import annotations
 
 import copy
+import errno
 import importlib.util
 import json
 import os
@@ -15,6 +16,7 @@ import signal
 import socket
 import sqlite3
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -660,6 +662,159 @@ def test_the_provider_gets_the_bytes_of_the_session_unchanged(tmp_path, proxy, p
     assert not any(SECRET in path.read_text() for path in tmp_path.iterdir() if path.is_file())
 
 
+def _with_extension(hello: bytes, kind: int, body: bytes) -> bytes:
+    """The same first message with one more extension at its end."""
+    extra = kind.to_bytes(2) + len(body).to_bytes(2) + body
+    message = bytearray(hello[9:])
+    at = 34
+    at += 1 + message[at]
+    at += 2 + int.from_bytes(message[at:at + 2])
+    at += 1 + message[at]
+    message[at:at + 2] = (int.from_bytes(message[at:at + 2]) + len(extra)).to_bytes(2)
+    message += extra
+    message = b"\x01" + len(message).to_bytes(3) + message
+    return hello[:3] + len(message).to_bytes(2) + message
+
+
+def test_an_encrypted_first_message_is_refused(tmp_path, proxy, provider) -> None:
+    """The name in the open part says nothing about the one inside."""
+    _, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", _with_extension(_hello(HOST), 0xFE0D, b"x" * 40))
+    assert back == b""
+    _, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", _with_extension(_hello(HOST), 0xFE0E, b"x" * 40))
+    assert back == b"pong"
+    summary = proxy.close()
+    assert (summary["allowed"], summary["refused"]) == (1, {"encrypted ClientHello": 1})
+    assert len(provider.dialled) == 1
+
+
+def _open(tmp_path) -> socket.socket:
+    directory = os.open(tmp_path, os.O_PATH)
+    client = socket.socket(socket.AF_UNIX)
+    client.settimeout(5)
+    client.connect(f"/proc/self/fd/{directory}/p.sock")
+    os.close(directory)
+    return client
+
+
+def test_a_name_that_is_not_on_the_list_is_not_logged(tmp_path, proxy) -> None:
+    _ask(tmp_path, f"CONNECT {SECRET}.example:443 HTTP/1.1")
+    proxy.close()
+    assert _log(tmp_path) == [{"host": "(not on the list)", "port": 443, "verdict": "host not allowed",
+                               "sent": 0, "received": 0}]
+
+
+@pytest.mark.parametrize("number", [errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ECONNABORTED])
+def test_the_proxy_recovers_from_a_failed_accept(tmp_path, monkeypatch, provider, number) -> None:
+    accept, failures = socket.socket.accept, [number] * 3
+
+    def failing(listener):
+        if listener.family == socket.AF_UNIX and failures:
+            raise OSError(failures.pop(), "no")
+        return accept(listener)
+
+    monkeypatch.setattr(socket.socket, "accept", failing)
+    proxy = rehearsal.ProviderProxy(tmp_path / "p.sock", (HOST,), tmp_path / "p.network.jsonl")
+    _, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", _hello(HOST))
+    assert (back, failures) == (b"pong", [])
+    assert proxy.close()["proxy_ended"]
+
+
+def test_the_proxy_recovers_when_no_thread_can_start(tmp_path, monkeypatch, proxy) -> None:
+    start, failures = threading.Thread.start, [1]
+
+    def failing(thread):
+        if failures and thread.name.startswith("connection"):
+            failures.pop()
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", failing)
+    with _open(tmp_path) as client:
+        assert client.recv(1) == b""
+    answer, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", _hello(HOST))
+    assert (answer[:12], back) == (b"HTTP/1.1 200", b"pong")
+    assert proxy.close()["refused"] == {"too many connections": 1}
+
+
+def test_there_is_a_limit_to_open_connections(tmp_path, monkeypatch, proxy) -> None:
+    monkeypatch.setattr(rehearsal, "MAX_CONNECTIONS", 3)
+    clients = [_open(tmp_path) for _ in range(4)]
+    assert clients[3].recv(1) == b""
+    clients.pop(0).close()
+    deadline = time.monotonic() + 5
+    while sum(thread.is_alive() for thread in proxy.threads) > 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    answer, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", _hello(HOST))
+    assert back == b"pong"
+    for client in clients:
+        client.close()
+    assert proxy.close()["refused"]["too many connections"] == 1
+
+
+def test_only_the_user_can_open_the_proxy_socket(tmp_path, proxy) -> None:
+    assert (tmp_path / "p.sock").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_silent_client_is_dropped(tmp_path, monkeypatch, proxy) -> None:
+    monkeypatch.setattr(rehearsal, "CLIENT_TIMEOUT", 0.2)
+    with _open(tmp_path) as client:
+        assert client.recv(1) == b""
+    assert proxy.close()["refused"] == {"timed out": 1}
+
+
+def test_an_endless_request_is_refused(tmp_path, proxy) -> None:
+    with _open(tmp_path) as client:
+        client.sendall(b"CONNECT " + b"a" * rehearsal.MAX_REQUEST)
+        assert client.recv(100).startswith(b"HTTP/1.1 403 ")
+    assert proxy.close()["refused"] == {"not a CONNECT request": 1}
+
+
+def test_an_endless_first_message_is_refused(tmp_path, proxy, provider) -> None:
+    record = b"\x16\x03\x01" + (16000).to_bytes(2)
+    with _open(tmp_path) as client:
+        client.sendall(f"CONNECT {HOST}:443 HTTP/1.1\r\n\r\n".encode())
+        assert client.recv(100).startswith(b"HTTP/1.1 200 ")
+        client.sendall(record + b"\x01\xff\xff\xff" + b"a" * 15996)
+        try:
+            for _ in range(rehearsal.MAX_HELLO // 16000 + 1):
+                client.sendall(record + b"a" * 16000)
+            assert client.recv(1) == b""
+        except ConnectionError:
+            pass  # closed with bytes on the way
+    assert proxy.close()["refused"] == {"not TLS": 1}
+    assert provider.dialled == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_connection_made_while_the_proxy_closes_carries_nothing(tmp_path, monkeypatch, proxy, provider,
+                                                                  fails) -> None:
+    dialling, go, dialled = threading.Event(), threading.Event(), []
+
+    def dial(address, port):
+        dialled.append(address)
+        dialling.set()
+        go.wait(5)
+        if fails:
+            raise OSError("no route")
+        return socket.create_connection(provider.listener.getsockname(), timeout=5)
+
+    provider.addresses = ["1.1.1.1", "8.8.8.8"]
+    monkeypatch.setattr(rehearsal, "_dial", dial)
+    with _open(tmp_path) as client:
+        client.sendall(f"CONNECT {HOST}:443 HTTP/1.1\r\n\r\n".encode() + _hello(HOST))
+        assert dialling.wait(5)
+        summary = []
+        closing = threading.Thread(target=lambda: summary.append(proxy.close()))
+        closing.start()
+        while not proxy.closed:
+            time.sleep(0.01)
+        go.set()
+        closing.join(30)
+    assert summary[0]["proxy_ended"] and summary[0]["allowed"] == 0
+    assert dialled == ["1.1.1.1"]
+    assert b"".join(provider.got) == b""
+
+
 def test_a_first_message_in_several_records_is_read_whole(tmp_path, proxy, provider) -> None:
     message = _hello(HOST)[5:]
     parts = [message[:2], message[2:60], message[60:]]
@@ -781,11 +936,11 @@ def test_no_session_starts_without_its_own_network(tmp_path, monkeypatch) -> Non
 
 def test_a_container_that_does_not_start_leaves_no_proxy(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: ["false"])
-    before = threading.active_count()
+    before = set(threading.enumerate())
     with pytest.raises(rehearsal.RigError, match="container did not start"):
         rehearsal._launch({"argv": ["true"], "provider": (HOST,)}, tmp_path, tmp_path / "log", timeout=5)
     assert not (tmp_path / "log.sock").exists()
-    assert threading.active_count() == before
+    assert set(threading.enumerate()) <= before
 
 
 def test_only_a_model_session_has_a_provider(monkeypatch) -> None:
@@ -796,13 +951,92 @@ def test_only_a_model_session_has_a_provider(monkeypatch) -> None:
         assert command["provider"] == rehearsal.PROVIDER_HOSTS[harness]
         assert {command["env"][name] for name in
                 ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")} == {"http://127.0.0.1:3128"}
+        # Claude Code's own switch for telemetry and updates, which the proxy would only refuse.
+        assert command["env"].get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == (
+            "1" if harness == "claude" else None)
     assert "provider" not in rehearsal._command("successor", "scripted", "none", NEW, "none", "p")
     assert rehearsal.PROVIDER_HOSTS == {"claude": ("api.anthropic.com",), "codex": ("api.openai.com",)}
 
 
+def _verdict(program: bytes, architecture: int, call: int, *arguments: int) -> int:
+    """Run a seccomp program as the kernel does, for the four operations it uses."""
+    data = struct.pack("=IIQ6Q", call, architecture, 0, *arguments, *[0] * (6 - len(arguments)))
+    lines, at, held = list(struct.iter_unpack("=HBBI", program)), 0, 0
+    while True:
+        operation, true, false, operand = lines[at]
+        at += 1
+        if operation == 0x20:
+            held = struct.unpack_from("=I", data, operand)[0]
+        elif operation in (0x15, 0x35):
+            at += true if (held == operand if operation == 0x15 else held >= operand) else false
+        else:
+            assert operation == 0x06
+            return operand
+
+
+@pytest.mark.parametrize(("machine", "architecture", "make_socket", "control", "keys"), [
+    ("x86_64", 0xC000003E, 41, 16, (248, 249, 250)), ("aarch64", 0xC00000B7, 198, 29, (217, 218, 219))])
+def test_the_filter_denies_what_a_network_namespace_does_not_hold(machine, architecture, make_socket, control,
+                                                                  keys) -> None:
+    """Decided without the kernel: making some of these sockets would load modules on the host."""
+    program = rehearsal._filter_program(machine)
+    allow, deny = 0x7FFF0000, 0x00050001
+    unix, inet, inet6, netlink = 1, 2, 10, 16
+    allowed = {(unix, 0), (unix, 1), (netlink, 0),
+               *((family, protocol) for family in (inet, inet6) for protocol in (0, 6, 17))}
+    for family in range(64):
+        for protocol in (0, 1, 2, 6, 12, 16, 17, 33, 132, 256, 262):
+            wanted = allow if (family, protocol) in allowed or family == unix else deny
+            assert _verdict(program, architecture, make_socket, family, 1, protocol) == wanted, (family, protocol)
+    for call in (*keys, 425, 0x40000000 + make_socket, 0x40000000):
+        assert _verdict(program, architecture, call) == deny
+    for call in (0, 1, 56, 57, 59, 220):
+        assert _verdict(program, architecture, call) == allow
+    assert _verdict(program, architecture, control, 0, 0x5423) == deny
+    assert _verdict(program, architecture, control, 0, 0xFFFFFFFF00005423) == deny  # the kernel reads 32 bits
+    assert _verdict(program, architecture, control, 0, 0x5401) == allow
+    assert _verdict(program, 0x40000003, 20) == deny  # the 32-bit table
+
+
+def test_there_is_no_container_without_a_filter() -> None:
+    with pytest.raises(rehearsal.RigError, match="no socket filter for riscv64"):
+        rehearsal._filter_program("riscv64")
+
+
+@pytest.mark.parametrize(("pattern", "hard", "starts"), [
+    ("core", -1, True), ("|/helper %p", -1, True), ("core", 0, True),
+    ("|/helper %p", 0, False), ("@/run/dumps", -1, False)])
+def test_no_container_starts_where_a_crash_would_start_a_host_program(tmp_path, pattern, hard, starts) -> None:
+    """The kernel starts no helper at a limit of 1. A limit of 0 does not stop it."""
+    (tmp_path / "pattern").write_text(pattern)
+    (tmp_path / "filter").touch()
+    enter = rehearsal.ENTER.replace("/proc/sys/kernel/core_pattern", str(tmp_path / "pattern"))
+    assert enter != rehearsal.ENTER
+    code = f"import resource; resource.setrlimit(resource.RLIMIT_CORE, ({hard}, {hard}))\n" + enter
+    done = subprocess.run([rehearsal.PYTHON, "-I", "-c", code, str(tmp_path / "filter"), "/bin/sh", "-c",
+                           "echo started"], capture_output=True, text=True)
+    # The shell takes the place of bubblewrap; it stops at the option, which shows that it ran.
+    assert ("seccomp" in done.stderr) == starts, done.stderr
+    assert ("core dump" in done.stderr) != starts
+
+
+@needs_box
+def test_open_files_of_the_rig_do_not_reach_the_filter(tmp_path) -> None:
+    """In a process of its own, where the numbers of open files start low."""
+    code = (f"import os, sys; sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+            "import resume_rehearsal as r; from pathlib import Path\n"
+            f"here = Path({str(tmp_path)!r})\n"
+            "for _ in range(12):\n"
+            "    launch = r._launch({'argv': ['true']}, here, here / 'log', timeout=20)\n"
+            "    print(launch['exit_code'], launch['tree_ended'])\n"
+            "    os.open(os.devnull, os.O_RDONLY)\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.stdout.splitlines() == ["0 True"] * 12, done.stderr
+
+
 # An ordinary process in the container. No harness runs here, so none of its sandbox does.
 PROBE = '''
-import ctypes, json, mmap, os, socket, sys
+import ctypes, json, mmap, os, resource, socket, sys
 targets = json.loads(sys.argv[1])
 def attempt(family, address, kind=socket.SOCK_STREAM):
     with socket.socket(family, kind) as s:
@@ -846,6 +1080,7 @@ def call_32_bit():
         os._exit(1 if ctypes.CFUNCTYPE(ctypes.c_int)(start)() > 0 else 0)
     return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 1
 x86 = os.uname().machine == "x86_64"
+keys = 248 if x86 else 217
 try:
     name = socket.getaddrinfo(targets["name"], 443) and "reached"
 except OSError:
@@ -859,9 +1094,17 @@ found = {
     "dns lan": attempt(socket.AF_INET, targets["dns lan"], socket.SOCK_DGRAM),
     "name": name,
     "vsock": make(socket.AF_VSOCK),
-    "smc": make(43),
     "io_uring": call(425, 1, None),
-    "x32 socket": call(0x40000000 + 41, socket.AF_VSOCK, socket.SOCK_STREAM, 0),
+    "x32 calls": call(0x40000000 + 39),
+    # The host's own name: only a kernel that starts the host's helper answers for it.
+    "add_key": call(keys, b"user", b"rehearsal", b"x", 1, -2),
+    "request_key": call(keys + 1, b"dns_resolver", b"localhost", b"", 0),
+    "keyctl": call(keys + 2, 0, -2, 0),
+    # On no open file, so that a kernel that lets it through does nothing.
+    "line discipline": call(16 if x86 else 29, -1, 0x5423, 0),
+    "namespaces": call(272 if x86 else 97, 0x10000000),
+    "capabilities": [line.split()[1] for line in open("/proc/self/status") if line.startswith("CapEff")],
+    "core dump limit": resource.getrlimit(resource.RLIMIT_CORE),
     "32-bit calls": x86 and call_32_bit(),
     "outside": attempt(socket.AF_INET, ["192.0.2.1", 443]),
     "outside v6": attempt(socket.AF_INET6, ["2001:db8::1", 443]),
@@ -906,8 +1149,11 @@ def host_services():
 SHUT = {"interfaces": ["lo"], "loopback": "Connection refused", "lan": "Network is unreachable",
         "abstract": "Connection refused", "dns loopback": "Connection refused",
         "dns lan": "Network is unreachable", "name": "no name service",
-        "vsock": "Operation not permitted", "smc": "Operation not permitted",
-        "io_uring": "Operation not permitted", "x32 socket": "Operation not permitted",
+        "vsock": "Operation not permitted", "io_uring": "Operation not permitted",
+        "x32 calls": "Operation not permitted", "add_key": "Operation not permitted",
+        "request_key": "Operation not permitted", "keyctl": "Operation not permitted",
+        "line discipline": "Operation not permitted", "namespaces": "No space left on device", "capabilities": ["0000000000000000"],
+        "core dump limit": [1, 1],
         "32-bit calls": False,
         "outside": "Network is unreachable", "outside v6": "Network is unreachable"}
 

@@ -24,10 +24,10 @@ namespaces. It sees system files, its own directory and an empty home, and nothi
 the host: no rig files, no ledger file, no user profile. Its `./tracker` passes each command
 to the rig, which runs sprintctl outside the session and logs the call.
 
-Every container has a network namespace of its own, so it cannot reach the host, the local
-network or the internet. A model session gets one way out: a proxy in the rig that connects
-to port 443 of its provider's hosts and refuses everything else. TLS passes through it
-unopened. The harness's own sandbox is not part of this.
+Every container has a network namespace of its own, and a system call filter for the known
+ways around one. The filter is a deny list. A model session gets one way out: a proxy in the
+rig that connects to port 443 of its provider's hosts and refuses everything else. TLS passes
+through it unopened. The harness's own sandbox is not part of this.
 
 The verdict comes from what the ledger and the repository hold afterwards. What a session
 says about itself is never read as evidence. One detail of the task, a random separator, is
@@ -180,6 +180,9 @@ CREDENTIALS = {"claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"),
 PROVIDER_HOSTS = {"claude": ("api.anthropic.com",), "codex": ("api.openai.com",)}
 PROXY_SOCKET = "/run/provider.sock"  # inside the container
 PROXY_PORT = 3128
+MAX_CONNECTIONS = 64
+CLIENT_TIMEOUT = 30.0  # seconds without a byte, until the connection to the provider is made
+MAX_REQUEST, MAX_HELLO = 8192, 65536  # bytes
 
 
 class RigError(RuntimeError):
@@ -204,48 +207,94 @@ def _on_system(path: str) -> bool:
     return any(path == root or path.startswith(root + "/") for root in SYSTEM_ROOTS)
 
 
-@functools.cache
-def _socket_filter() -> int:
-    """An open file with a seccomp program that allows only sockets a network namespace holds.
+def _filter_program(machine: str) -> bytes:
+    """A seccomp program that denies the known ways around a network namespace, and allows the rest.
 
-    AF_VSOCK, for one, reaches the host from any namespace. io_uring can make sockets without
-    the system call that is checked here, so it is off, and so are foreign system call tables.
+    - Sockets other than Unix, IPv4, IPv6 and routing netlink. AF_VSOCK, for one, reaches the
+      host from any namespace. The protocols are limited too: asking for a rare one makes the
+      host load a module.
+    - Kernel keys. A request for a dns_resolver key has the host look up a name.
+    - Setting a terminal's line discipline, which can also make the host load a module.
+    - io_uring, which makes sockets without the call checked here, and the call tables of other
+      architectures.
     """
     try:
-        architecture, make_socket = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}[os.uname().machine]
+        architecture, make_socket, control, add_key = {"x86_64": (0xC000003E, 41, 16, 248),
+                                                       "aarch64": (0xC00000B7, 198, 29, 217)}[machine]
     except KeyError:
-        raise RigError(f"no socket filter for {os.uname().machine}") from None
+        raise RigError(f"no socket filter for {machine}") from None
     load, equal, at_least, end = 0x20, 0x15, 0x35, 0x06
-    allow, deny = 0x7FFF0000, 0x00050000 | errno.EPERM
-    families = (socket.AF_UNIX, socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK)
-    # Each line: operation, lines to skip if true, if false, operand. The last two are the ends.
-    lines = [(load, 0, 0, 4), (equal, 0, "deny", architecture),
-             (load, 0, 0, 0), (at_least, "deny", 0, 0x40000000), (equal, "deny", 0, 425),
-             (equal, 0, "allow", make_socket),
-             (load, 0, 0, 16), *((equal, "allow", 0, int(family)) for family in families),
-             (end, 0, 0, deny), (end, 0, 0, allow)]
-    ends = {"deny": len(lines) - 2, "allow": len(lines) - 1}
-    program = b"".join(struct.pack("=HBBI", operation, *(ends[skip] - at - 1 if skip in ends else skip
-                                                         for skip in (true, false)), operand)
-                       for at, (operation, true, false, operand) in enumerate(lines))
+    call, abi, family, request, protocol = 0, 4, 16, 24, 32  # where the kernel puts them, in bytes
+    keys = [(equal, "deny", "", add_key + n) for n in range(3)]  # add_key, request_key, keyctl
+    # Each line: operation, label to go to if true, if false, operand. "" is the next line.
+    source: list[Any] = [
+        (load, "", "", abi), (equal, "", "deny", architecture),
+        (load, "", "", call), (at_least, "deny", "", 0x40000000), (equal, "deny", "", 425), *keys,
+        (equal, "socket", "", make_socket), (equal, "", "allow", control),
+        (load, "", "", request), (equal, "deny", "allow", 0x5423),  # TIOCSETD
+        "socket",
+        (load, "", "", family), (equal, "allow", "", int(socket.AF_UNIX)),
+        (equal, "netlink", "", int(socket.AF_NETLINK)), (equal, "inet", "", int(socket.AF_INET)),
+        (equal, "inet", "deny", int(socket.AF_INET6)),
+        "netlink", (load, "", "", protocol), (equal, "allow", "deny", 0),
+        "inet", (load, "", "", protocol), (equal, "allow", "", 0),
+        (equal, "allow", "", int(socket.IPPROTO_TCP)), (equal, "allow", "deny", int(socket.IPPROTO_UDP)),
+        "allow", (end, "", "", 0x7FFF0000),
+        "deny", (end, "", "", 0x00050000 | errno.EPERM),
+    ]
+    labels: dict[str, int] = {}
+    lines: list[Any] = []
+    for line in source:
+        if isinstance(line, str):
+            labels[line] = len(lines)
+        else:
+            lines.append(line)
+    return b"".join(
+        struct.pack("=HBBI", operation, *(labels[to] - at if to else 0 for to in (true, false)), operand)
+        for at, (operation, true, false, operand) in enumerate(lines, start=1))
+
+
+@functools.cache
+def _filter_file() -> int:
     opened = os.memfd_create("socket-filter")
-    os.write(opened, program)
+    os.write(opened, _filter_program(os.uname().machine))
     return opened
+
+
+# Turns into bubblewrap. It opens the filter itself, so that the number is one no other open
+# file has. A core dump limit of 1 keeps the kernel from handing a crash to a program of the
+# host; a limit of 0 does not, and nothing does if dumps go to a socket.
+ENTER = """
+import os, resource, sys
+handler = open("/proc/sys/kernel/core_pattern").read(1)
+if resource.getrlimit(resource.RLIMIT_CORE)[1] != 0:
+    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+elif handler == "|":
+    handler = "@"
+if handler == "@":
+    sys.exit("the host would handle a core dump of the session")
+program = os.open(sys.argv[1], os.O_RDONLY)
+os.set_inheritable(program, True)
+os.execv(sys.argv[2], [sys.argv[2], "--seccomp", str(program), *sys.argv[3:]])
+"""
 
 
 def _box(directory: Path, *, read_only: tuple[str, ...] = ()) -> list[str]:
     """The bubblewrap prefix for a command that sees `directory` as /session and no more.
 
     The new network namespace holds a loopback interface of its own and nothing else. Abstract
-    Unix sockets belong to a network namespace too, so those of the host are out of reach. Other
-    kinds of socket do not, so `_socket_filter` stops them.
+    Unix sockets belong to a network namespace too, so those of the host are out of reach.
+    `_filter_program` denies what the namespace does not hold.
+
+    Nothing in the container can make a user namespace. It could mount file systems there, and
+    an AFS mount has the host look up the cell's name. Seccomp cannot tell mounts apart. So a
+    harness's own sandbox does not start in here if it is built on bubblewrap.
 
     Process 1 of the new process namespace belongs to bubblewrap. When it dies the kernel
     kills every other process in there, whatever group or session that process moved to.
     """
-    # bubblewrap reads the filter from an open file. The shell opens it anew for each container.
-    box = ["/bin/sh", "-c", 'exec "$@" 9<"$0"', f"/proc/{os.getpid()}/fd/{_socket_filter()}",
-           _tool_path("bwrap"), "--seccomp", "9", "--die-with-parent", "--unshare-user", "--unshare-pid",
+    box = [PYTHON, "-I", "-c", ENTER, f"/proc/{os.getpid()}/fd/{_filter_file()}",
+           _tool_path("bwrap"), "--die-with-parent", "--unshare-user", "--disable-userns", "--unshare-pid",
            "--unshare-ipc", "--unshare-uts", "--unshare-net", "--hostname", "session"]
     interpreter = () if _on_system(PYTHON) else (sys.base_prefix,)
     for path in (*SYSTEM_ROOTS, LOADER, *SYSTEM_FILES, *interpreter):
@@ -536,7 +585,7 @@ def _public(address: str) -> bool:
 
 
 def _server_name(hello: bytes) -> str | None:
-    """The one host name in the body of a TLS ClientHello."""
+    """The one host name in the body of a TLS ClientHello that hides no second one."""
     names = []
     try:
         at = 2 + 32                                             # version, random
@@ -547,6 +596,8 @@ def _server_name(hello: bytes) -> str | None:
         at += 2
         while at < end:
             kind, size = int.from_bytes(hello[at:at + 2]), int.from_bytes(hello[at + 2:at + 4])
+            if kind == 0xFE0D:
+                raise Refused("encrypted ClientHello")
             if kind == 0:
                 names.append(hello[at + 4:at + 4 + size])
             at += 4 + size
@@ -566,11 +617,12 @@ class ProviderProxy:
 
     It runs in threads of the rig, so it cannot outlive it. It reads the CONNECT request and
     the first TLS message, which is not encrypted, and passes on the rest unread. The log
-    holds host, port, verdict and byte counts of each connection.
+    holds host, port, verdict and byte counts of each connection. A session chooses the names
+    it asks for, so a host that is not on the list gets a fixed label there.
     """
 
     def __init__(self, path: Path, hosts: tuple[str, ...], log: Path) -> None:
-        self.path, self.hosts, self.log = path, hosts, log
+        self.path, self.hosts = path, hosts
         self.lock, self.closed = threading.Lock(), False
         self.sockets: set[socket.socket] = set()
         self.threads: list[threading.Thread] = []
@@ -580,12 +632,12 @@ class ProviderProxy:
             # A socket's path may be 107 bytes long; a rig's is often longer.
             directory = os.open(path.parent, os.O_PATH | os.O_DIRECTORY)
             try:
+                os.fchmod(self.listener.fileno(), 0o600)  # before there is a path to open
                 self.listener.bind(f"/proc/self/fd/{directory}/{path.name}")
             finally:
                 os.close(directory)
-            path.chmod(0o600)
             self.listener.listen()
-            log.touch()
+            self.entries = log.open("a", buffering=1)
         except OSError as error:
             self.listener.close()
             raise RigError(f"the proxy to the provider did not start: {error.strerror}") from error
@@ -597,33 +649,52 @@ class ProviderProxy:
             try:
                 client = self.listener.accept()[0]
             except OSError:
-                return  # closed
-            thread = threading.Thread(target=self._serve, args=(client,), daemon=True)
+                if self.closed:
+                    return
+                time.sleep(0.1)  # out of open files or memory: others may give some back
+                continue
+            thread = threading.Thread(target=self._serve, args=(client,), name="connection", daemon=True)
             with self.lock:
-                self.threads = [t for t in self.threads if t.is_alive()]
-                if self.closed or len(self.threads) >= 64:
+                if self.closed:
                     client.close()
+                    return
+                self.threads = [t for t in self.threads if t.is_alive()]
+                try:
+                    if len(self.threads) >= MAX_CONNECTIONS:
+                        raise RuntimeError("too many threads")
+                    thread.start()
+                except RuntimeError:
+                    client.close()
+                    self._record({"host": None, "port": None, "verdict": "too many connections",
+                                  "sent": 0, "received": 0})
                     continue
                 self.threads.append(thread)
                 self.sockets.add(client)
-                thread.start()
+
+    def _record(self, entry: dict[str, Any]) -> None:
+        """Count and log a connection that has ended. The caller holds the lock."""
+        self.verdicts[entry["verdict"]] = self.verdicts.get(entry["verdict"], 0) + 1
+        if not self.entries.closed:
+            self.entries.write(json.dumps(entry) + "\n")
 
     def _serve(self, client: socket.socket) -> None:
         record: dict[str, Any] = {"host": None, "port": None, "verdict": "broken",
                                   "sent": 0, "received": 0}
         upstream = None
         try:
-            client.settimeout(30)
+            client.settimeout(CLIENT_TIMEOUT)
             upstream = self._connect(client, record)
-            record["verdict"] = "allowed"
             back = threading.Thread(target=self._copy, args=(upstream, client, record, "received"),
                                     daemon=True)
             back.start()
+            record["verdict"] = "allowed"
             self._copy(client, upstream, record, "sent")
             back.join()
         except Refused as refusal:
             record["verdict"] = str(refusal)
-        except OSError:
+        except TimeoutError:
+            record["verdict"] = "timed out"
+        except (OSError, RuntimeError):  # the latter if no thread can start
             pass
         finally:
             with self.lock:
@@ -631,9 +702,7 @@ class ProviderProxy:
                     if end is not None:
                         self.sockets.discard(end)
                         end.close()
-                self.verdicts[record["verdict"]] = self.verdicts.get(record["verdict"], 0) + 1
-                with self.log.open("a") as log:
-                    log.write(json.dumps(record) + "\n")
+                self._record(record)
 
     def _connect(self, client: socket.socket, record: dict[str, Any]) -> socket.socket:
         """Check everything the client says, then connect to an address that was checked."""
@@ -675,8 +744,8 @@ class ProviderProxy:
         """Read and check the CONNECT request. Returns what the client sent after it."""
         head = b""
         while b"\r\n\r\n" not in head:
-            chunk = client.recv(4096)
-            if not chunk or len(head) > 8192:
+            chunk = client.recv(4096) if len(head) <= MAX_REQUEST else b""
+            if not chunk:
                 raise Refused("not a CONNECT request")
             head += chunk
         head, _, rest = head.partition(b"\r\n\r\n")
@@ -685,7 +754,7 @@ class ProviderProxy:
         if match is None:
             raise Refused("not a CONNECT request")
         host, port = match[1].lower(), int(match[2])
-        record["host"], record["port"] = host, port
+        record["host"], record["port"] = host if host in self.hosts else "(not on the list)", port
         if host not in self.hosts:
             raise Refused("host not allowed")
         if port != 443:
@@ -710,7 +779,7 @@ class ProviderProxy:
                     raise Refused("not TLS")
                 if len(message) >= 4 and len(message) >= 4 + int.from_bytes(message[1:4]):
                     return data, message[4:4 + int.from_bytes(message[1:4])]
-            if data[at:at + 1] not in (b"", b"\x16") or len(data) > 65536:
+            if data[at:at + 1] not in (b"", b"\x16") or len(data) > MAX_HELLO:
                 raise Refused("not TLS")
             chunk = client.recv(65536)
             if not chunk:
@@ -747,6 +816,7 @@ class ProviderProxy:
         self.listener.close()
         self.path.unlink(missing_ok=True)
         with self.lock:
+            self.entries.close()
             refused = {k: n for k, n in sorted(self.verdicts.items()) if k != "allowed"}
             return {"hosts": list(self.hosts), "allowed": self.verdicts.get("allowed", 0),
                     "refused": refused, "proxy_ended": not any(t.is_alive() for t in threads)}
