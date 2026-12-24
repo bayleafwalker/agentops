@@ -319,7 +319,7 @@ def mentions(document: dict, name: str, public_name: bool, shared: bool = False)
     """
     whole = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])", re.I)
     inside = re.compile(rf"(?<![\w-]){re.escape(name)}(?=[:/])", re.I)
-    for part in ("statement", "migration_rule", "gaps", "repositories", "boundaries"):
+    for part in ("item", "captured_at", "statement", "migration_rule", "gaps", "repositories", "boundaries"):
         for path, text in strings(document.get(part), part):
             field = path.removeprefix("boundaries.").removeprefix("repositories.")
             if field == "prior_records":
@@ -403,6 +403,10 @@ def public_only(data: dict) -> list[str]:
         for path, text in strings(value, part):
             if LIVE_WORDS.search(text):
                 bad.append(f"{path}: describes what runs or is installed somewhere: {text[:60]}")
+    for part in ("repositories", "boundaries"):
+        for path, text in strings(data.get(part), part):
+            if path.endswith(".owner") and not re.fullmatch(r"[\w.-]+", text):
+                bad.append(f"{path}: an owner must be a bare name")
     for name in NAMED_PRIVATE:
         bad += mentions(data, name, public_name=True)
     return bad

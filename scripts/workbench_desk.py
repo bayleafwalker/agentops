@@ -121,17 +121,18 @@ class Desk:
     def threads(self) -> dict[str, Window]:
         return {w.key: w for w in self.windows()}
 
-    def mark(self, threads: Iterable) -> None:
+    def mark(self, threads: Iterable) -> bool:
         """Note on each listed thread the window it is open in."""
         try:
             open_now = self.threads()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
-            return
+            return False
         for t in threads:
             w = open_now.get(t.key)
             if w:
                 t.window, t.reason = w.address, w.reason
                 t.says = w.state if w.state in ("working", "need", "done", "parked") else None
+        return True
 
     def children(self) -> dict[int, list[int]]:
         out: dict[int, list[int]] = {}
