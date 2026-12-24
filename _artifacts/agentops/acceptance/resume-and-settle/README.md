@@ -157,11 +157,45 @@ It also refuses to launch without a spend cap. `--max-budget-usd` goes to Claude
 applies to each session, not to the whole rehearsal. Codex has no such option, so a Codex leg
 needs `--accept-time-limit-only`: its only limit is then `--timeout` (900 seconds by default).
 
-Open decision before the first model run: a model session shares the host's network namespace,
-because it has to reach its provider. It can therefore reach whatever the host can, local
-services included. The harness's own sandbox is meant to keep the session's commands off the
-network; that is untested here. The alternative is a separate namespace with a proxy that lets
-only the provider through.
+#### What a model session can reach
+
+Every container has its own network namespace, scripted sessions included, so nothing in it
+can connect to the host, the local network or the internet. A model session gets one way out:
+a proxy that runs in the rig, outside the container. It connects to port 443 of these hosts:
+
+| Harness | Host | Source |
+|---|---|---|
+| Claude Code | `api.anthropic.com` | "Network access requirements" in the [network documentation](https://code.claude.com/docs/en/network-config) |
+| Codex | `api.openai.com` | The default address for API-key login in `codex-rs/model-provider-info/src/lib.rs` of [openai/codex](https://github.com/openai/codex) (branch `main`, not the installed version) |
+
+Left out: `platform.claude.com`, which the same page names for login and token refresh,
+because the rig passes a finished credential; `chatgpt.com`, which Codex uses with a ChatGPT
+login; and the hosts for updates, plugins and telemetry. No run has shown that a session gets
+by without them.
+
+The proxy refuses a connection when the host or port is not in the table, when the `Host`
+header or the TLS server name is another one, or when the name leads to any address that is
+not public. It passes TLS on unopened. `*.network.jsonl` in the rig holds host, port, verdict
+and byte counts for each connection, and the candidate holds the number of refusals by reason.
+If the proxy or the namespace does not start, neither does the session.
+
+A network namespace does not hold every kind of socket: `AF_VSOCK` reached a listener on the
+host from inside one. The containers therefore also run under a filter that allows only Unix,
+IPv4, IPv6 and netlink sockets.
+
+Proven, with an ordinary process in the container and no harness: host loopback, the host's
+own network address, abstract Unix sockets, `AF_VSOCK`, DNS and direct connections all fail,
+and only a stand-in for the provider answers. Nothing here counts on a harness's own sandbox.
+
+Not proven:
+
+- **That the real harnesses use the proxy.** Both are given `HTTPS_PROXY`. If one ignores it,
+  its session has no network and fails. Codex can also use WebSockets, which may differ.
+- That the harnesses' own sandboxes work inside this container and under the filter.
+- What travels inside TLS. The proxy sees the server name, not the request, so a session can
+  send its provider anything, its credential included. A provider host behind a shared
+  front end could also serve another name than the one the proxy checked.
+- Anything on CI, for the tests that start containers. CI runs only the proxy's own tests.
 
 `/run/current-system` is no longer visible, except for the loader that programs built outside
 NixOS start through. `/nix/store` still is, because every program runs from there, and it holds

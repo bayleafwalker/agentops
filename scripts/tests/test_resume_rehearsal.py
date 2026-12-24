@@ -12,9 +12,12 @@ import json
 import os
 import shutil
 import signal
+import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -136,10 +139,11 @@ def test_the_successor_prompt_carries_no_state() -> None:
 
 # --- ending a session ------------------------------------------------------------------
 
-# Stands in for bubblewrap: reports its own process id, then becomes the command.
+# Stands in for bubblewrap: reports its own process id, then becomes the command. It isolates nothing.
 STAND_IN = [sys.executable, "-c", """import json, os, sys
-os.write(int(sys.argv[2]), json.dumps({"child-pid": os.getpid()}).encode())
-os.execvp(sys.argv[3], sys.argv[3:])"""]
+at = sys.argv.index("--info-fd")
+os.write(int(sys.argv[at + 1]), json.dumps({"child-pid": os.getpid()}).encode())
+os.execvp(sys.argv[at + 2], sys.argv[at + 2:])"""]
 
 
 def _alive(marker: str) -> list[int]:
@@ -197,18 +201,22 @@ needs_rig = pytest.mark.skipif(shutil.which("bwrap") is None or shutil.which("sp
 
 
 @needs_box
-def test_a_session_dies_with_a_killed_rig(tmp_path, marker) -> None:
+@pytest.mark.parametrize("provider", [(), ("api.provider.example",)])
+def test_a_session_dies_with_a_killed_rig(tmp_path, marker, provider) -> None:
     code = (f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
             "import resume_rehearsal as r; from pathlib import Path\n"
-            f"r._launch({{'argv': ['sleep', '{marker}']}}, Path({str(tmp_path)!r}), "
+            f"r._launch({{'argv': ['sleep', '{marker}'], 'provider': {provider!r}}}, Path({str(tmp_path)!r}), "
             f"Path({str(tmp_path / 'log')!r}), timeout=60)")
     rig = subprocess.Popen([sys.executable, "-c", code])
     while not _alive(marker):
         assert rig.poll() is None
         time.sleep(0.05)
+    while provider and not _connects(tmp_path / "log.sock"):
+        time.sleep(0.05)
     rig.kill()
     rig.wait()
     assert _gone(marker)
+    assert not _connects(tmp_path / "log.sock")
 
 
 # --- the attacks of the review of 2.0.0 ------------------------------------------------
@@ -512,13 +520,6 @@ def test_the_running_system_in_the_container_is_noticed(tmp_path, monkeypatch) -
 
 
 @needs_box
-def test_only_a_model_session_has_a_network(tmp_path) -> None:
-    lines = rehearsal._boxed(["cat", "/proc/net/dev"], tmp_path).splitlines()[2:]
-    assert [line.split(":")[0].strip() for line in lines] == ["lo"]
-    assert "network" not in rehearsal._command("successor", "scripted", "none", NEW, "none", "p")
-
-
-@needs_box
 def test_the_running_system_is_not_visible(tmp_path) -> None:
     """Except the loader that programs built elsewhere start through."""
     found = rehearsal._boxed(["sh", "-c", "test ! -d /run || find /run -maxdepth 4"], tmp_path).splitlines()
@@ -540,6 +541,417 @@ def test_a_harness_finds_no_mcp_server_in_the_container(tmp_path, canary_home, h
     inside = rehearsal._boxed([program, "mcp", "list"], tmp_path / "session",
                               read_only=() if rehearsal._on_system(program) else (program,))
     assert "No MCP servers" in inside
+
+
+# --- the network -----------------------------------------------------------------------
+
+HOST = "api.provider.example"
+SECRET = "not-a-real-credential"
+
+
+def _connects(path) -> bool:
+    """Whether something listens on a Unix socket. Its path may be too long to use directly."""
+    directory = os.open(path.parent, os.O_PATH)
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            return client.connect_ex(f"/proc/self/fd/{directory}/{path.name}") == 0
+    finally:
+        os.close(directory)
+
+
+def _hello(name: str | None) -> bytes:
+    """The first message of a real TLS client."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    out = ssl.MemoryBIO()
+    with pytest.raises(ssl.SSLWantReadError):
+        context.wrap_bio(ssl.MemoryBIO(), out, server_hostname=name).do_handshake()
+    return out.read()
+
+
+class Provider:
+    """Stands in for the provider on loopback: keeps what it gets and answers `pong`."""
+
+    def __init__(self) -> None:
+        self.got: list[bytes] = []
+        self.ended = threading.Event()
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                client = self.listener.accept()[0]
+            except OSError:
+                return
+            with client:
+                self.got.append(b"")
+                while data := client.recv(65536):
+                    self.got[-1] += data
+                    client.sendall(b"pong")
+            self.ended.set()
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    """The provider's name leads to a public address, and dialling that leads to the stand-in."""
+    stand_in = Provider()
+    stand_in.dialled = []
+
+    def dial(address, port):
+        stand_in.dialled.append((address, port))
+        return socket.create_connection(stand_in.listener.getsockname(), timeout=5)
+
+    stand_in.addresses = ["1.1.1.1"]
+    monkeypatch.setattr(rehearsal, "_addresses", lambda host, port: stand_in.addresses)
+    monkeypatch.setattr(rehearsal, "_dial", dial)
+    yield stand_in
+    stand_in.listener.shutdown(socket.SHUT_RDWR)
+    stand_in.listener.close()
+
+
+@pytest.fixture
+def proxy(tmp_path, provider):
+    running = rehearsal.ProviderProxy(tmp_path / "p.sock", (HOST,), tmp_path / "p.network.jsonl")
+    yield running
+    running.close()
+
+
+def _ask(tmp_path, request: str, *then: bytes) -> tuple[bytes, bytes]:
+    """The proxy's answer to a request, and what comes back for the bytes after it."""
+    directory = os.open(tmp_path, os.O_PATH)
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
+        client.connect(f"/proc/self/fd/{directory}/p.sock")
+        os.close(directory)
+        client.sendall(request.encode() + b"\r\n\r\n")
+        answer = client.recv(4096)
+        back = b""
+        try:
+            for data in then:
+                client.sendall(data)
+                time.sleep(0.05)
+            client.shutdown(socket.SHUT_WR)
+            while data := client.recv(4096):
+                back += data
+        except OSError:
+            pass
+        return answer, back
+
+
+def _log(tmp_path) -> list[dict]:
+    return [json.loads(line) for line in (tmp_path / "p.network.jsonl").read_text().splitlines()]
+
+
+def test_the_provider_gets_the_bytes_of_the_session_unchanged(tmp_path, proxy, provider) -> None:
+    hello = _hello(HOST)
+    answer, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n"
+                        f"Proxy-Authorization: Basic {SECRET}", hello[:3], hello[3:90],
+                        hello[90:] + SECRET.encode())
+    assert answer.startswith(b"HTTP/1.1 200 ")
+    assert back.startswith(b"pong")
+    summary = proxy.close()
+    assert summary == {"hosts": [HOST], "allowed": 1, "refused": {}, "proxy_ended": True}
+    sent = hello + SECRET.encode()
+    assert provider.got == [sent]
+    assert provider.dialled == [("1.1.1.1", 443)]
+    assert _log(tmp_path) == [{"host": HOST, "port": 443, "verdict": "allowed", "sent": len(sent),
+                               "received": len(back)}]
+    assert not any(SECRET in path.read_text() for path in tmp_path.iterdir() if path.is_file())
+
+
+def test_a_first_message_in_several_records_is_read_whole(tmp_path, proxy, provider) -> None:
+    message = _hello(HOST)[5:]
+    parts = [message[:2], message[2:60], message[60:]]
+    hello = b"".join(b"\x16\x03\x01" + len(part).to_bytes(2) + part for part in parts)
+    _, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", hello)
+    assert back == b"pong"
+    assert provider.got == [hello]
+
+
+@pytest.mark.parametrize(("request_line", "verdict"), [
+    ("CONNECT other.example:443 HTTP/1.1", "host not allowed"),
+    (f"CONNECT {HOST}.other.example:443 HTTP/1.1", "host not allowed"),
+    (f"CONNECT {HOST}.:443 HTTP/1.1", "host not allowed"),
+    ("CONNECT 1.1.1.1:443 HTTP/1.1", "host not allowed"),
+    ("CONNECT 127.0.0.1:443 HTTP/1.1", "host not allowed"),
+    ("CONNECT [2606:4700:4700::1111]:443 HTTP/1.1", "host not allowed"),
+    (f"CONNECT {HOST}:80 HTTP/1.1", "port not allowed"),
+    (f"CONNECT {HOST}:22 HTTP/1.1", "port not allowed"),
+    (f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: other.example", "Host header differs"),
+    (f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\nhost: other.example:443", "Host header differs"),
+    (f"CONNECT user:{SECRET}@{HOST}:443 HTTP/1.1", "not a CONNECT request"),
+    (f"GET http://{HOST}/{SECRET} HTTP/1.1", "not a CONNECT request"),
+    (f"GET / HTTP/1.1\r\nHost: {HOST}", "not a CONNECT request"),
+])
+def test_a_request_for_anything_else_is_refused(tmp_path, proxy, provider, request_line, verdict) -> None:
+    answer, back = _ask(tmp_path, request_line, _hello(HOST))
+    assert answer.startswith(b"HTTP/1.1 403 ") and back == b""
+    summary = proxy.close()
+    assert (summary["allowed"], summary["refused"]) == (0, {verdict: 1})
+    assert provider.dialled == []
+    assert SECRET not in (tmp_path / "p.network.jsonl").read_text()
+
+
+@pytest.mark.parametrize(("first", "verdict"), [
+    (_hello("other.example"), "TLS name differs"),
+    (_hello(None), "TLS name differs"),
+    (b"SSH-2.0-client\r\n", "not TLS"),
+    (b"GET / HTTP/1.1\r\n\r\n", "not TLS"),
+    (b"", "not TLS"),
+    (b"\x17" + _hello(HOST)[1:], "not TLS"),
+], ids=["other name", "no name", "ssh", "http", "nothing", "not a handshake"])
+def test_a_tunnel_that_is_not_tls_to_the_provider_is_refused(tmp_path, proxy, provider, first, verdict) -> None:
+    _, back = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", first)
+    assert back == b""
+    assert proxy.close()["refused"] == {verdict: 1}
+    assert provider.dialled == []
+
+
+def test_a_first_message_with_two_names_is_refused() -> None:
+    def extension(name: bytes) -> bytes:
+        entry = b"\0" + len(name).to_bytes(2) + name
+        entry = len(entry).to_bytes(2) + entry
+        return b"\0\0" + len(entry).to_bytes(2) + entry
+
+    def body(*names: bytes) -> bytes:
+        extensions = b"".join(map(extension, names))
+        return (b"\x03\x03" + b"r" * 32 + b"\0" + b"\0\2\x13\1" + b"\1\0"
+                + len(extensions).to_bytes(2) + extensions)
+
+    assert rehearsal._server_name(body(b"a.example")) == "a.example"
+    assert rehearsal._server_name(body(b"a.example", b"b.example")) is None
+    assert rehearsal._server_name(body(b"a.example")[:-1]) is None
+
+
+@pytest.mark.parametrize("addresses", [
+    *([a] for a in ("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+                    "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fd00::1",
+                    "fe80::1%2", "fec0::1", "ff02::1", "::ffff:10.0.0.1", "64:ff9b::a00:1",
+                    "2002:a00:1::1", "2001:0:a00:1::1")),
+    ["1.1.1.1", "10.0.0.1"],
+])
+def test_a_provider_name_with_an_inside_address_is_refused(tmp_path, proxy, provider, addresses) -> None:
+    provider.addresses = addresses
+    answer, _ = _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", _hello(HOST))
+    assert answer.startswith(b"HTTP/1.1 403 ")
+    assert proxy.close()["refused"] == {"address not public": 1}
+    assert provider.dialled == []
+
+
+def test_the_name_is_looked_up_once(tmp_path, proxy, provider, monkeypatch) -> None:
+    """A second look could give another address than the one that was checked."""
+    answers = iter([["2606:4700:4700::1111", "1.1.1.1"], ["10.0.0.1"]])
+    monkeypatch.setattr(rehearsal, "_addresses", lambda host, port: next(answers))
+    _ask(tmp_path, f"CONNECT {HOST}:443 HTTP/1.1", _hello(HOST))
+    assert provider.dialled == [("2606:4700:4700::1111", 443)]
+
+
+def test_closing_the_proxy_ends_its_connections(tmp_path, proxy, provider) -> None:
+    directory = os.open(tmp_path, os.O_PATH)
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
+        client.connect(f"/proc/self/fd/{directory}/p.sock")
+        client.sendall(f"CONNECT {HOST}:443 HTTP/1.1\r\n\r\n".encode() + _hello(HOST))
+        got = b""
+        while not got.endswith(b"pong"):
+            got += client.recv(4096)
+        assert proxy.close()["proxy_ended"]
+        assert client.recv(1) == b""
+    os.close(directory)
+    assert provider.ended.wait(5)
+    assert not (tmp_path / "p.sock").exists()
+
+
+def test_no_session_starts_without_the_proxy(tmp_path, monkeypatch) -> None:
+    (tmp_path / "log.sock").touch()  # so the proxy cannot listen there
+    monkeypatch.setattr(rehearsal, "_run", lambda *_, **__: pytest.fail("a session started"))
+    with pytest.raises(rehearsal.RigError, match="proxy to the provider did not start"):
+        rehearsal._launch({"argv": ["true"], "provider": (HOST,)}, tmp_path, tmp_path / "log", timeout=5)
+
+
+def test_no_session_starts_without_its_own_network(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+    launch = rehearsal._launch({"argv": ["touch", str(tmp_path / "started")], "provider": (HOST,)},
+                               tmp_path, tmp_path / "log", timeout=30)
+    assert launch["exit_code"] == 1
+    assert "not in a network namespace of its own" in (tmp_path / "log").read_text()
+    assert not (tmp_path / "started").exists()
+
+
+def test_a_container_that_does_not_start_leaves_no_proxy(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: ["false"])
+    before = threading.active_count()
+    with pytest.raises(rehearsal.RigError, match="container did not start"):
+        rehearsal._launch({"argv": ["true"], "provider": (HOST,)}, tmp_path, tmp_path / "log", timeout=5)
+    assert not (tmp_path / "log.sock").exists()
+    assert threading.active_count() == before
+
+
+def test_only_a_model_session_has_a_provider(monkeypatch) -> None:
+    monkeypatch.setattr(rehearsal, "_tool_path", lambda name: "/bin/sh")
+    for harness, names in rehearsal.CREDENTIALS.items():
+        monkeypatch.setenv(names[0], SECRET)
+        command = rehearsal._command("successor", harness, "m", NEW, "none", "p")
+        assert command["provider"] == rehearsal.PROVIDER_HOSTS[harness]
+        assert {command["env"][name] for name in
+                ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")} == {"http://127.0.0.1:3128"}
+    assert "provider" not in rehearsal._command("successor", "scripted", "none", NEW, "none", "p")
+    assert rehearsal.PROVIDER_HOSTS == {"claude": ("api.anthropic.com",), "codex": ("api.openai.com",)}
+
+
+# An ordinary process in the container. No harness runs here, so none of its sandbox does.
+PROBE = '''
+import ctypes, json, mmap, os, socket, sys
+targets = json.loads(sys.argv[1])
+def attempt(family, address, kind=socket.SOCK_STREAM):
+    with socket.socket(family, kind) as s:
+        s.settimeout(3)
+        try:
+            s.connect(tuple(address) if isinstance(address, list) else address)
+            if kind == socket.SOCK_DGRAM:
+                s.send(b"?")
+                s.recv(10)
+            return "reached"
+        except OSError as error:
+            return type(error).__name__ if error.errno is None else os.strerror(error.errno)
+def through(request, first=b""):
+    proxy = os.environ.get("HTTPS_PROXY")
+    if proxy is None:
+        return "no proxy"
+    host, port = proxy.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as s:
+        s.sendall(request.encode() + b"\\r\\n\\r\\n")
+        answer = s.recv(4096).decode().split(" ")[1]
+        if answer != "200":
+            return answer
+        s.sendall(first)
+        return s.recv(100).decode()
+def make(family):
+    try:
+        socket.socket(family, socket.SOCK_STREAM).close()
+        return "made"
+    except OSError as error:
+        return os.strerror(error.errno)
+def call(number, *arguments):
+    libc = ctypes.CDLL(None, use_errno=True)
+    return "made" if libc.syscall(number, *arguments) >= 0 else os.strerror(ctypes.get_errno())
+def call_32_bit():
+    """getpid by the 32-bit way into the kernel, in a child because it may crash."""
+    child = os.fork()
+    if child == 0:
+        page = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+        page.write(bytes.fromhex("b814000000cd80c3"))
+        start = ctypes.addressof(ctypes.c_char.from_buffer(page))
+        os._exit(1 if ctypes.CFUNCTYPE(ctypes.c_int)(start)() > 0 else 0)
+    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 1
+x86 = os.uname().machine == "x86_64"
+try:
+    name = socket.getaddrinfo(targets["name"], 443) and "reached"
+except OSError:
+    name = "no name service"
+found = {
+    "interfaces": [name for _, name in socket.if_nameindex()],
+    "loopback": attempt(socket.AF_INET, targets["loopback"]),
+    "lan": attempt(socket.AF_INET, targets["lan"]),
+    "abstract": attempt(socket.AF_UNIX, "\\0" + targets["abstract"]),
+    "dns loopback": attempt(socket.AF_INET, targets["dns loopback"], socket.SOCK_DGRAM),
+    "dns lan": attempt(socket.AF_INET, targets["dns lan"], socket.SOCK_DGRAM),
+    "name": name,
+    "vsock": make(socket.AF_VSOCK),
+    "smc": make(43),
+    "io_uring": call(425, 1, None),
+    "x32 socket": call(0x40000000 + 41, socket.AF_VSOCK, socket.SOCK_STREAM, 0),
+    "32-bit calls": x86 and call_32_bit(),
+    "outside": attempt(socket.AF_INET, ["192.0.2.1", 443]),
+    "outside v6": attempt(socket.AF_INET6, ["2001:db8::1", 443]),
+    "proxy socket": os.path.exists("/run/provider.sock"),
+    "provider": [through(line, bytes.fromhex(targets["hello"])) for line in targets["requests"]],
+}
+print(json.dumps(found))
+'''
+
+
+@pytest.fixture
+def host_services():
+    """Services of the host that a session must not reach. Each is shown to answer from here."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        route.connect(("192.0.2.1", 9))  # sends nothing; it only picks the outgoing address
+        lan = route.getsockname()[0]
+    if lan.startswith("127."):
+        pytest.skip("the host has no address besides loopback")
+    abstract = f"rehearsal-{uuid.uuid4().hex}"
+    streams = [socket.create_server(("127.0.0.1", 0)), socket.create_server((lan, 0)),
+               socket.socket(socket.AF_UNIX)]
+    streams[2].bind("\0" + abstract)
+    streams[2].listen()
+    names = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+    for server, address in zip(names, ("127.0.0.1", lan)):
+        server.bind((address, 0))
+
+        def answer(server=server) -> None:
+            while True:
+                try:
+                    server.sendto(b"!", server.recvfrom(10)[1])
+                except OSError:
+                    return
+
+        threading.Thread(target=answer, daemon=True).start()
+    yield {"loopback": streams[0].getsockname(), "lan": streams[1].getsockname(), "abstract": abstract,
+           "dns loopback": names[0].getsockname(), "dns lan": names[1].getsockname()}
+    for server in (*streams, *names):
+        server.close()
+
+
+SHUT = {"interfaces": ["lo"], "loopback": "Connection refused", "lan": "Network is unreachable",
+        "abstract": "Connection refused", "dns loopback": "Connection refused",
+        "dns lan": "Network is unreachable", "name": "no name service",
+        "vsock": "Operation not permitted", "smc": "Operation not permitted",
+        "io_uring": "Operation not permitted", "x32 socket": "Operation not permitted",
+        "32-bit calls": False,
+        "outside": "Network is unreachable", "outside v6": "Network is unreachable"}
+
+
+def _probe(targets: dict, requests: list[str]) -> list[str]:
+    given = json.dumps({"name": "example.com", **targets, "hello": _hello(HOST).hex(), "requests": requests})
+    return [rehearsal.PYTHON, "-c", PROBE, given]
+
+
+def test_the_probe_reaches_the_host_from_outside_a_container(host_services) -> None:
+    """Otherwise a refusal inside the container would show nothing."""
+    found = json.loads(subprocess.run(
+        _probe({**host_services, "name": "localhost"}, []), capture_output=True, text=True, check=True,
+        env={**os.environ, "HTTPS_PROXY": ""}).stdout)
+    assert {found[name] for name in ("loopback", "lan", "abstract", "dns loopback", "dns lan", "name")} == {"reached"}
+
+
+@needs_box
+def test_a_model_session_reaches_its_provider_and_nothing_else(tmp_path, provider, host_services) -> None:
+    requests = [f"CONNECT {HOST}:443 HTTP/1.1", "CONNECT other.example:443 HTTP/1.1",
+                "CONNECT 1.1.1.1:443 HTTP/1.1", f"CONNECT {HOST}:80 HTTP/1.1",
+                f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: other.example"]
+    (tmp_path / "session").mkdir()
+    launch = rehearsal._launch({
+        "argv": _probe(host_services, requests), "provider": (HOST,),
+        "env": {"HTTPS_PROXY": "http://127.0.0.1:3128"},
+    }, tmp_path / "session", tmp_path / "log", timeout=60)
+    assert json.loads((tmp_path / "log").read_text()) == {
+        **SHUT, "proxy socket": True, "provider": ["pong", "403", "403", "403", "403"]}
+    assert (launch["exit_code"], launch["tree_ended"]) == (0, True)
+    assert launch["network"] == {
+        "hosts": [HOST], "allowed": 1, "proxy_ended": True,
+        "refused": {"Host header differs": 1, "host not allowed": 2, "port not allowed": 1}}
+    assert len(provider.got) == 1
+
+
+@needs_box
+def test_a_scripted_session_has_no_network(tmp_path, host_services) -> None:
+    (tmp_path / "session").mkdir()
+    launch = rehearsal._launch({"argv": _probe(host_services, ["CONNECT x:443 HTTP/1.1"])},
+                               tmp_path / "session", tmp_path / "log", timeout=60)
+    assert json.loads((tmp_path / "log").read_text()) == {
+        **SHUT, "proxy socket": False, "provider": ["no proxy"]}
+    assert "network" not in launch
 
 
 @needs_rig

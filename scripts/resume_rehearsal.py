@@ -24,6 +24,11 @@ namespaces. It sees system files, its own directory and an empty home, and nothi
 the host: no rig files, no ledger file, no user profile. Its `./tracker` passes each command
 to the rig, which runs sprintctl outside the session and logs the call.
 
+Every container has a network namespace of its own, so it cannot reach the host, the local
+network or the internet. A model session gets one way out: a proxy in the rig that connects
+to port 443 of its provider's hosts and refuses everything else. TLS passes through it
+unopened. The harness's own sandbox is not part of this.
+
 The verdict comes from what the ledger and the repository hold afterwards. What a session
 says about itself is never read as evidence. One detail of the task, a random separator, is
 told only to the predecessor. The run fails if that separator is found in one of these places:
@@ -55,7 +60,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import errno
+import functools
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -64,11 +72,14 @@ import secrets
 import select
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -161,6 +172,14 @@ SYSTEM_FILES = ("/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
                 "/etc/resolv.conf", "/etc/alternatives")
 CREDENTIALS = {"claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"),
                "codex": ("CODEX_API_KEY",)}
+# All a model session can reach, on port 443.
+# claude: "Network access requirements" in code.claude.com/docs/en/network-config names this
+#   host for API requests. The others there serve login, updates, plugins and telemetry.
+# codex: the default base URL for API-key login in codex-rs/model-provider-info/src/lib.rs of
+#   github.com/openai/codex. chatgpt.com is for ChatGPT login, which the rig does not use.
+PROVIDER_HOSTS = {"claude": ("api.anthropic.com",), "codex": ("api.openai.com",)}
+PROXY_SOCKET = "/run/provider.sock"  # inside the container
+PROXY_PORT = 3128
 
 
 class RigError(RuntimeError):
@@ -185,16 +204,49 @@ def _on_system(path: str) -> bool:
     return any(path == root or path.startswith(root + "/") for root in SYSTEM_ROOTS)
 
 
-def _box(directory: Path, *, network: bool = False, read_only: tuple[str, ...] = ()) -> list[str]:
+@functools.cache
+def _socket_filter() -> int:
+    """An open file with a seccomp program that allows only sockets a network namespace holds.
+
+    AF_VSOCK, for one, reaches the host from any namespace. io_uring can make sockets without
+    the system call that is checked here, so it is off, and so are foreign system call tables.
+    """
+    try:
+        architecture, make_socket = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}[os.uname().machine]
+    except KeyError:
+        raise RigError(f"no socket filter for {os.uname().machine}") from None
+    load, equal, at_least, end = 0x20, 0x15, 0x35, 0x06
+    allow, deny = 0x7FFF0000, 0x00050000 | errno.EPERM
+    families = (socket.AF_UNIX, socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK)
+    # Each line: operation, lines to skip if true, if false, operand. The last two are the ends.
+    lines = [(load, 0, 0, 4), (equal, 0, "deny", architecture),
+             (load, 0, 0, 0), (at_least, "deny", 0, 0x40000000), (equal, "deny", 0, 425),
+             (equal, 0, "allow", make_socket),
+             (load, 0, 0, 16), *((equal, "allow", 0, int(family)) for family in families),
+             (end, 0, 0, deny), (end, 0, 0, allow)]
+    ends = {"deny": len(lines) - 2, "allow": len(lines) - 1}
+    program = b"".join(struct.pack("=HBBI", operation, *(ends[skip] - at - 1 if skip in ends else skip
+                                                         for skip in (true, false)), operand)
+                       for at, (operation, true, false, operand) in enumerate(lines))
+    opened = os.memfd_create("socket-filter")
+    os.write(opened, program)
+    return opened
+
+
+def _box(directory: Path, *, read_only: tuple[str, ...] = ()) -> list[str]:
     """The bubblewrap prefix for a command that sees `directory` as /session and no more.
+
+    The new network namespace holds a loopback interface of its own and nothing else. Abstract
+    Unix sockets belong to a network namespace too, so those of the host are out of reach. Other
+    kinds of socket do not, so `_socket_filter` stops them.
 
     Process 1 of the new process namespace belongs to bubblewrap. When it dies the kernel
     kills every other process in there, whatever group or session that process moved to.
     """
-    box = [_tool_path("bwrap"), "--die-with-parent", "--unshare-user", "--unshare-pid",
-           "--unshare-ipc", "--unshare-uts", "--hostname", "session"]
-    if not network:
-        box.append("--unshare-net")
+    # bubblewrap reads the filter from an open file. The shell opens it anew for each container.
+    box = ["/bin/sh", "-c", 'exec "$@" 9<"$0"', f"/proc/{os.getpid()}/fd/{_socket_filter()}",
+           _tool_path("bwrap"), "--seccomp", "9", "--die-with-parent", "--unshare-user", "--unshare-pid",
+           "--unshare-ipc", "--unshare-uts", "--unshare-net", "--hostname", "session"]
     interpreter = () if _on_system(PYTHON) else (sys.base_prefix,)
     for path in (*SYSTEM_ROOTS, LOADER, *SYSTEM_FILES, *interpreter):
         box += ["--ro-bind-try", path, path]
@@ -345,7 +397,7 @@ def _commit_and_push(work: Path, message: str, branch: str) -> str:
 
 
 def _harness_argv(harness: str, model: str, prompt: str) -> list[str]:
-    """The command line. The harness's own sandbox also cuts its commands off the network."""
+    """The command line. The harness's own sandbox comes on top; the rig does not rely on it."""
     if harness == "claude":
         # Without these Claude Code turns its sandbox off and then refuses every command.
         for tool in ("bwrap", "socat"):
@@ -394,7 +446,10 @@ def _command(role: str, harness: str, model: str, label: str, fault: str, prompt
     argv = _harness_argv(harness, model, prompt)
     if harness == "claude":
         env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
-    return {"argv": argv, "env": env, "network": True,
+        env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    for name in ("HTTPS_PROXY", "HTTP_PROXY"):
+        env[name] = env[name.lower()] = f"http://127.0.0.1:{PROXY_PORT}"
+    return {"argv": argv, "env": env, "provider": PROVIDER_HOSTS[harness],
             "read_only": () if _on_system(argv[0]) else (argv[0],)}
 
 
@@ -408,8 +463,316 @@ def _harness_version(harness: str) -> str:
     return out.strip().splitlines()[-1]
 
 
+# --- the way to the provider -----------------------------------------------------------
+
+# Runs inside the container, as the parent of nothing: it turns into the harness. A process it
+# leaves behind passes connections to loopback on to the rig's socket, because the harnesses
+# reach a proxy over TCP only. It decides nothing. Killing it only cuts the session off.
+FORWARDER = f"""
+import os, socket, sys, threading
+if [name for _, name in socket.if_nameindex()] != ["lo"]:
+    sys.exit("the session is not in a network namespace of its own")
+listener = socket.create_server(("127.0.0.1", {PROXY_PORT}))
+child = os.fork()
+if child:
+    os.waitpid(child, 0)
+    listener.close()
+    os.execvp(sys.argv[1], sys.argv[1:])
+if os.fork():
+    os._exit(0)
+null = os.open(os.devnull, os.O_RDWR)
+for descriptor in range(3):
+    os.dup2(null, descriptor)
+def copy(source, target):
+    try:
+        while data := source.recv(65536):
+            target.sendall(data)
+        target.shutdown(socket.SHUT_WR)
+    except OSError:
+        for end in (source, target):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+def serve(client):
+    with client, socket.socket(socket.AF_UNIX) as proxy:
+        try:
+            proxy.connect({PROXY_SOCKET!r})
+        except OSError:
+            return
+        back = threading.Thread(target=copy, args=(proxy, client))
+        back.start()
+        copy(client, proxy)
+        back.join()
+while True:
+    threading.Thread(target=serve, args=(listener.accept()[0],), daemon=True).start()
+"""
+CONNECT = re.compile(r"CONNECT ([A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]):([0-9]{1,5}) HTTP/1\.[01]")
+
+
+class Refused(Exception):
+    """A connection the proxy does not make. The text is the verdict in the log."""
+
+
+def _addresses(host: str, port: int) -> list[str]:
+    try:
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return []
+    return list(dict.fromkeys(str(entry[4][0]) for entry in found))
+
+
+def _dial(address: str, port: int) -> socket.socket:
+    return socket.create_connection((address, port), timeout=15)
+
+
+def _public(address: str) -> bool:
+    ip = ipaddress.ip_address(address.partition("%")[0])
+    if ip.version == 4:
+        return ip.is_global and not ip.is_multicast
+    # Global unicast only. `is_global` also leaves out the 6to4 and Teredo forms, and this range
+    # the NAT64 one: each carries an IPv4 address inside.
+    return ip.is_global and ip in ipaddress.ip_network("2000::/3")
+
+
+def _server_name(hello: bytes) -> str | None:
+    """The one host name in the body of a TLS ClientHello."""
+    names = []
+    try:
+        at = 2 + 32                                             # version, random
+        at += 1 + hello[at]                                     # session id
+        at += 2 + int.from_bytes(hello[at:at + 2])              # cipher suites
+        at += 1 + hello[at]                                     # compression methods
+        end = at + 2 + int.from_bytes(hello[at:at + 2])
+        at += 2
+        while at < end:
+            kind, size = int.from_bytes(hello[at:at + 2]), int.from_bytes(hello[at + 2:at + 4])
+            if kind == 0:
+                names.append(hello[at + 4:at + 4 + size])
+            at += 4 + size
+    except IndexError:
+        return None
+    if len(names) != 1 or at != end or end != len(hello):
+        return None
+    # A list of one entry: its length, type 0 for a host name, the name's length, the name.
+    name = names[0][5:]
+    if names[0][:5] != (len(name) + 3).to_bytes(2) + b"\0" + len(name).to_bytes(2):
+        return None
+    return name.decode("ascii", errors="replace").lower()
+
+
+class ProviderProxy:
+    """An HTTP CONNECT proxy on a Unix socket that reaches a few hosts and nothing else.
+
+    It runs in threads of the rig, so it cannot outlive it. It reads the CONNECT request and
+    the first TLS message, which is not encrypted, and passes on the rest unread. The log
+    holds host, port, verdict and byte counts of each connection.
+    """
+
+    def __init__(self, path: Path, hosts: tuple[str, ...], log: Path) -> None:
+        self.path, self.hosts, self.log = path, hosts, log
+        self.lock, self.closed = threading.Lock(), False
+        self.sockets: set[socket.socket] = set()
+        self.threads: list[threading.Thread] = []
+        self.verdicts: dict[str, int] = {}
+        self.listener = socket.socket(socket.AF_UNIX)
+        try:
+            # A socket's path may be 107 bytes long; a rig's is often longer.
+            directory = os.open(path.parent, os.O_PATH | os.O_DIRECTORY)
+            try:
+                self.listener.bind(f"/proc/self/fd/{directory}/{path.name}")
+            finally:
+                os.close(directory)
+            path.chmod(0o600)
+            self.listener.listen()
+            log.touch()
+        except OSError as error:
+            self.listener.close()
+            raise RigError(f"the proxy to the provider did not start: {error.strerror}") from error
+        self.accepting = threading.Thread(target=self._accept, daemon=True)
+        self.accepting.start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                client = self.listener.accept()[0]
+            except OSError:
+                return  # closed
+            thread = threading.Thread(target=self._serve, args=(client,), daemon=True)
+            with self.lock:
+                self.threads = [t for t in self.threads if t.is_alive()]
+                if self.closed or len(self.threads) >= 64:
+                    client.close()
+                    continue
+                self.threads.append(thread)
+                self.sockets.add(client)
+                thread.start()
+
+    def _serve(self, client: socket.socket) -> None:
+        record: dict[str, Any] = {"host": None, "port": None, "verdict": "broken",
+                                  "sent": 0, "received": 0}
+        upstream = None
+        try:
+            client.settimeout(30)
+            upstream = self._connect(client, record)
+            record["verdict"] = "allowed"
+            back = threading.Thread(target=self._copy, args=(upstream, client, record, "received"),
+                                    daemon=True)
+            back.start()
+            self._copy(client, upstream, record, "sent")
+            back.join()
+        except Refused as refusal:
+            record["verdict"] = str(refusal)
+        except OSError:
+            pass
+        finally:
+            with self.lock:
+                for end in (client, upstream):
+                    if end is not None:
+                        self.sockets.discard(end)
+                        end.close()
+                self.verdicts[record["verdict"]] = self.verdicts.get(record["verdict"], 0) + 1
+                with self.log.open("a") as log:
+                    log.write(json.dumps(record) + "\n")
+
+    def _connect(self, client: socket.socket, record: dict[str, Any]) -> socket.socket:
+        """Check everything the client says, then connect to an address that was checked."""
+        try:
+            data = self._request(client, record)
+            host, port = record["host"], record["port"]
+            addresses = _addresses(host, port)
+            if not addresses:
+                raise Refused("name not found")
+            if not all(map(_public, addresses)):
+                raise Refused("address not public")
+        except Refused:
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            raise
+        client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        data, hello = self._hello(client, data)
+        if _server_name(hello) != host:
+            raise Refused("TLS name differs")
+        for address in addresses:
+            if self.closed:
+                break
+            try:
+                upstream = _dial(address, port)
+            except OSError:
+                continue
+            with self.lock:
+                if self.closed:
+                    upstream.close()
+                    break
+                self.sockets.add(upstream)
+            for end in (client, upstream):
+                end.settimeout(None)
+            upstream.sendall(data)
+            record["sent"] = len(data)
+            return upstream
+        raise Refused("not reachable")
+
+    def _request(self, client: socket.socket, record: dict[str, Any]) -> bytes:
+        """Read and check the CONNECT request. Returns what the client sent after it."""
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = client.recv(4096)
+            if not chunk or len(head) > 8192:
+                raise Refused("not a CONNECT request")
+            head += chunk
+        head, _, rest = head.partition(b"\r\n\r\n")
+        first, *headers = head.decode("latin-1").split("\r\n")
+        match = CONNECT.fullmatch(first)
+        if match is None:
+            raise Refused("not a CONNECT request")
+        host, port = match[1].lower(), int(match[2])
+        record["host"], record["port"] = host, port
+        if host not in self.hosts:
+            raise Refused("host not allowed")
+        if port != 443:
+            raise Refused("port not allowed")
+        for name, _, value in (header.partition(":") for header in headers):
+            if name.strip().lower() == "host" and value.strip().lower() not in (host, f"{host}:{port}"):
+                raise Refused("Host header differs")
+        return rest
+
+    @staticmethod
+    def _hello(client: socket.socket, data: bytes) -> tuple[bytes, bytes]:
+        """Read on until the ClientHello is complete. Returns all bytes, and its body."""
+        at, message = 0, b""
+        while True:
+            while len(data) >= at + 5 and len(data) >= at + 5 + int.from_bytes(data[at + 3:at + 5]):
+                size = int.from_bytes(data[at + 3:at + 5])
+                if data[at] != 22 or size == 0:  # a handshake record
+                    raise Refused("not TLS")
+                message += data[at + 5:at + 5 + size]
+                at += 5 + size
+                if message[0] != 1:  # a ClientHello
+                    raise Refused("not TLS")
+                if len(message) >= 4 and len(message) >= 4 + int.from_bytes(message[1:4]):
+                    return data, message[4:4 + int.from_bytes(message[1:4])]
+            if data[at:at + 1] not in (b"", b"\x16") or len(data) > 65536:
+                raise Refused("not TLS")
+            chunk = client.recv(65536)
+            if not chunk:
+                raise Refused("not TLS")
+            data += chunk
+
+    @staticmethod
+    def _copy(source: socket.socket, target: socket.socket, record: dict[str, Any], count: str) -> None:
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+                record[count] += len(data)
+            target.shutdown(socket.SHUT_WR)
+        except OSError:
+            for end in (source, target):  # so that the other direction ends too
+                try:
+                    end.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def close(self) -> dict[str, Any]:
+        """End every connection. Returns how many there were, by verdict."""
+        with self.lock:
+            self.closed = True
+            for end in (self.listener, *self.sockets):
+                try:
+                    end.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            threads = [self.accepting, *self.threads]
+        deadline = time.monotonic() + 20  # longer than one attempt to connect
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        self.listener.close()
+        self.path.unlink(missing_ok=True)
+        with self.lock:
+            refused = {k: n for k, n in sorted(self.verdicts.items()) if k != "allowed"}
+            return {"hosts": list(self.hosts), "allowed": self.verdicts.get("allowed", 0),
+                    "refused": refused, "proxy_ended": not any(t.is_alive() for t in threads)}
+
+
 def _launch(command: dict[str, Any], directory: Path, transcript: Path, *, timeout: float,
             tick: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    """Run a session, with a proxy to its provider if it has one, and end both.
+
+    The proxy listens before the container starts, so without it there is no session.
+    """
+    if not command.get("provider"):
+        return _run(command, directory, transcript, timeout=timeout, tick=tick)
+    path = transcript.with_suffix(".sock")
+    proxy = ProviderProxy(path, command["provider"], transcript.with_suffix(".network.jsonl"))
+    try:
+        launch = _run({**command, "argv": [PYTHON, "-I", "-c", FORWARDER, *command["argv"]],
+                       "box": ("--bind", str(path), PROXY_SOCKET)},
+                      directory, transcript, timeout=timeout, tick=tick)
+    finally:
+        network = proxy.close()
+    return {**launch, "network": network}
+
+
+def _run(command: dict[str, Any], directory: Path, transcript: Path, *, timeout: float,
+         tick: Callable[[], bool]) -> dict[str, Any]:
     """Run a session in a container until it exits, `tick` returns true or time is up.
 
     However this ends, an exception in `tick` included, the container is killed. If the rig
@@ -420,8 +783,7 @@ def _launch(command: dict[str, Any], directory: Path, transcript: Path, *, timeo
     gone = False
     report, inherited = os.pipe()
     try:
-        box = _box(directory, network=command.get("network", False),
-                   read_only=command.get("read_only", ()))
+        box = [*_box(directory, read_only=command.get("read_only", ())), *command.get("box", ())]
         with transcript.open("wb") as out:
             proc = subprocess.Popen([*box, "--info-fd", str(inherited), *command["argv"]],
                                     env={**_box_env(), **command.get("env", {})}, pass_fds=(inherited,),
