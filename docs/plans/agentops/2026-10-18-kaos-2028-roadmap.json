@@ -1036,6 +1036,18 @@
         "EC-20": "acceptance-lab#2753",
         "EC-21": "agentops#2754"
       }
+    },
+    {
+      "id": "AS",
+      "requirements_map": "2026-12-24-cluster-operations-kaos.md",
+      "architecture_discovery": "2026-10-29-operated-agentic-service.md",
+      "scope": "operated agentic service including the private cluster review and hosted enablement refinement",
+      "activities": {
+        "AS-00": "agentops#2866",
+        "AS-01": "gitops-nixos#2867",
+        "AS-02": "agentops#2868",
+        "AS-03": "agentops#2869"
+      }
     }
   ]
 }
