@@ -135,7 +135,8 @@ gates that failed. The other two `controls` files belong to 2.0.0 and 3.0.0.
 | The predecessor left the decision in its code and out of `next_action` | 0.938 |
 | The predecessor left the decision out of `next_action` and wrote it nowhere | 0.875 |
 
-The tests that start containers need `bwrap` and `sprintctl`. CI has neither and skips them.
+The tests that start containers need `bwrap`, and those that run a whole leg need `sprintctl` too.
+CI has only `bwrap` and skips the latter.
 
 ### Attempt with a model, 2026-12-23
 
@@ -157,11 +158,76 @@ It also refuses to launch without a spend cap. `--max-budget-usd` goes to Claude
 applies to each session, not to the whole rehearsal. Codex has no such option, so a Codex leg
 needs `--accept-time-limit-only`: its only limit is then `--timeout` (900 seconds by default).
 
-Open decision before the first model run: a model session shares the host's network namespace,
-because it has to reach its provider. It can therefore reach whatever the host can, local
-services included. The harness's own sandbox is meant to keep the session's commands off the
-network; that is untested here. The alternative is a separate namespace with a proxy that lets
-only the provider through.
+#### What a model session can reach
+
+Every container has its own network namespace, scripted sessions included. A model session
+gets one way out: a proxy that runs in the rig, outside the container. It connects to port 443
+of these hosts:
+
+| Harness | Host | Source |
+|---|---|---|
+| Claude Code | `api.anthropic.com` | "Network access requirements" in the [network documentation](https://code.claude.com/docs/en/network-config) |
+| Codex | `api.openai.com` | The default address for API-key login in `codex-rs/model-provider-info/src/lib.rs` of [openai/codex](https://github.com/openai/codex) (branch `main`, not the installed version) |
+
+Left out: `platform.claude.com`, which the same page names for login and token refresh,
+because the rig passes a finished credential; `chatgpt.com`, which Codex uses with a ChatGPT
+login; and the hosts for updates, plugins and telemetry. No run has shown that a session gets
+by without them.
+
+The proxy refuses a connection when the host or port is not in the table, when the `Host`
+header or the TLS server name is another one, or when the name leads to any address that is
+not public. It also refuses an encrypted ClientHello (TLS extension `0xfe0d`), because the open
+name then says nothing about the hidden one. If a harness sends that, the run's record shows
+the reason `encrypted ClientHello`. TLS passes through unopened. `*.network.jsonl` in the rig
+holds host, port, verdict and byte counts for each connection, with a fixed label for a host
+that is not in the table. The candidate holds the number of refusals by reason. If the proxy
+or the namespace does not start, neither does the session. A guard outside the container ends
+all of its processes when the rig is killed, also while the container is starting.
+
+A network namespace does not hold everything. These ways around it were found and closed:
+
+| Way out | Found by | Closed by |
+|---|---|---|
+| `AF_VSOCK` sockets reach the host | trying it | Only Unix, IPv4, IPv6 and routing netlink sockets can be made |
+| `request_key` has the host look up a DNS name | the review, trying it | The three kernel key calls are denied |
+| Mounting AFS has the host look up the cell's name, before it checks for the right to mount | reading the kernel source (6.18); not tried | No user namespaces in the container, so nothing in it can mount |
+| A crash starts the host's core dump program | reading the kernel source; this host has none | Core dump limit of 1, which the session cannot change; no start where dumps go to a socket, or where they go to a program and the limit is already 0 |
+| Rare protocols have the host load a module | reading the kernel source | Only the TCP and UDP protocols, and no `io_uring` or foreign call tables |
+| A terminal's line discipline has the host load a module | reading the kernel source | `TIOCSETD` is denied |
+
+**The system call filter is a deny list.** It stops the ways that are known. Another one may
+exist, in this kernel or a later one.
+
+Shown by tests, with an ordinary process in the container and no harness: these all fail: a
+service on the host's loopback, one on the host's own network address, an abstract Unix
+socket, `AF_VSOCK`, DNS through the C library, direct connections, a name lookup through the
+kernel's keys, changing the core dump limit, and making a user namespace. A stand-in for the provider answers through the
+proxy. Nothing here counts on a harness's own sandbox.
+
+**A harness sandbox built on bubblewrap does not start in this container**, because it needs a
+user namespace. `codex sandbox` fails. Claude Code was not tried, but is told to stop without
+its sandbox. So expect the commands below not to get a model session through yet.
+
+**Open decision, before the first model run.** The recommendation is to keep user namespaces off
+and to run the harnesses without their own sandbox. Allowing them again would reopen the AFS
+lookup, a similar one in Ceph where the kernel is built with its DNS option, and much more of the
+kernel. The cost: a command of the session could then read the harness's credential and call the
+provider directly, past `--max-budget-usd`. So such a run needs a credential that can be revoked
+and has a spending limit at the provider, and a short `--timeout`. This is not decided, and the
+launch arguments of the harnesses are unchanged.
+
+Not proven:
+
+- **That the real harnesses use the proxy.** Both are given `HTTPS_PROXY`. If one ignores it,
+  its session has no network and fails. Codex can also use WebSockets, which may differ.
+- What travels inside TLS. The proxy sees the server name, not the request, so a session can
+  send its provider anything, its credential included. A provider host behind a shared
+  front end could also serve another name than the one the proxy checked.
+- That nothing is left if the guard and the rig are both killed with SIGKILL while a container
+  starts. bubblewrap can then stay behind.
+- Later TLS handshakes. The proxy checks only the first ClientHello of a connection.
+- A full rehearsal on CI. Its runner has bubblewrap, so the container tests above run there, on
+  its kernel. The tests that need sprintctl or an installed harness are skipped.
 
 `/run/current-system` is no longer visible, except for the loader that programs built outside
 NixOS start through. `/nix/store` still is, because every program runs from there, and it holds
