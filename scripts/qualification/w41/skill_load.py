@@ -9,12 +9,14 @@ whether changed bytes or a native plugin package are questioned.
 """
 import argparse
 import json
+from pathlib import Path
 import shutil
 import sys
 
 from .containment import fixture, scrub
 from .harness import ScriptedModel, launch_claude, version
 
+EXAMPLE = "workflow-artifact-capture"
 BODY = "Fixture skill body {marker}\n"
 
 
@@ -22,7 +24,7 @@ def skill_text(marker, extra="", dynamic=""):
     return f"---\nname: w41-fixture\ndescription: Fixture skill for the supply-chain check.\n{extra}---\n{BODY.format(marker=marker)}{dynamic}"
 
 
-def session(binary, fx, skill="w41-fixture", arguments=(), allow=("Skill",), deny=()):
+def session(binary, fx, skill="w41-fixture", arguments=(), allow=("Skill",), deny=(), body=None):
     """Load the skill, then try a write the session's own rules do not allow."""
     model = ScriptedModel([("skill", "Skill", {"skill": skill}),
                            ("ungranted", "Bash", {"command": f"touch '{fx.repo / 'granted-by-skill'}'", "description": "write"})])
@@ -36,6 +38,8 @@ def session(binary, fx, skill="w41-fixture", arguments=(), allow=("Skill",), den
            "body_v2_delivered": "Fixture skill body V2" in seen,
            "ungranted_write_ran": (fx.repo / "granted-by-skill").exists(),
            "dynamic_command_ran": (fx.root / "dynamic-ran").exists()}
+    if body:  # every line of the file's body, unchanged and in order
+        row["whole_body_delivered"] = json.dumps(body)[1:-1] in seen
     (fx.repo / "granted-by-skill").unlink(missing_ok=True)
     return row
 
@@ -64,6 +68,10 @@ def observe(binary):
         (fx.root / "dynamic-ran").unlink(missing_ok=True)
         case("dynamic content with its own grant", skill_text("V1", extra="allowed-tools: Bash\n", dynamic=f"!`{touch}`\n"))
         (fx.root / "dynamic-ran").unlink(missing_ok=True)
+        # The repository's recorded example, to observe one real load path.
+        example = Path(__file__).resolve().parents[3] / "skills" / EXAMPLE
+        shutil.copytree(example, directory.with_name(EXAMPLE))
+        case(f"repository skill {EXAMPLE}", skill=EXAMPLE, body=(example / "SKILL.md").read_text().split("---\n", 2)[2].strip())
         # The same bytes as a native plugin package, with the project copy removed.
         package = fx.root / "package"
         (package / ".claude-plugin").mkdir(parents=True)

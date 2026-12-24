@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from w41.managed_workflow import REQUIRED_CHECKS, anthropic_run, assess, event_digest, openai_run, sha256  # noqa: E402
 
 ARTIFACT, PROGRAM = b"reviewed artifact\n", b"workflow source\n"
-EVIDENCE = Path(__file__).resolve().parents[2] / "docs/dispatch/verification/evidence/2026-12-23-w41-harness.json"
+EVIDENCE = Path(__file__).resolve().parents[2] / "docs/dispatch/verification/evidence/2026-12-24-w41-harness.json"
 RUNS = {"anthropic": anthropic_run, "openai": openai_run}
 
 

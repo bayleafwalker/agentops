@@ -414,28 +414,32 @@
   "qualification_scenarios": [
     {
       "id": "duplicate-event",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "docs/dispatch/verification/2026-12-24-w41-investigations.md",
       "scenario": "Replay one provider event or tool-call result after losing the consumer acknowledgement.",
       "required_owner_invariant": "The same event and owner idempotency key reconcile to one durable observation/effect. A distinct event is not deduplicated only because its payload matches.",
       "source_refs": ["w41-r5", "target-state-ts16"]
     },
     {
       "id": "missing-child-evidence",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "docs/dispatch/verification/2026-12-24-w41-investigations.md",
       "scenario": "A parent workflow finishes while a child thread/result is absent or unreadable.",
       "required_owner_invariant": "Keep the missing child in the expected coverage denominator; outcome and acceptance remain unknown until owner evidence closes the gap.",
       "source_refs": ["w41-r5", "target-state-ts16"]
     },
     {
       "id": "failed-child",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "docs/dispatch/verification/2026-12-24-w41-investigations.md",
       "scenario": "A child tool/model call fails while the parent emits a terminal summary.",
       "required_owner_invariant": "Preserve the child failure and its evidence; a parent summary or provider terminal state cannot override the owner's acceptance criteria.",
       "source_refs": ["w41-r5", "target-state-ts16"]
     },
     {
       "id": "late-result-after-replacement",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "docs/dispatch/verification/2026-12-24-w41-investigations.md",
       "scenario": "A replaced or interrupted worker returns after a newer attempt owns the work.",
       "required_owner_invariant": "Bind the result to its originating attempt and artifact revision; retain it as evidence without settling or overwriting the current owner state.",
       "source_refs": ["w41-r5", "target-state-ts16"]
@@ -443,7 +447,7 @@
   ],
   "limitations": [
     "This source map records documented product boundaries, not current account settings, runtime deployment or paid qualification.",
-    "The scenario list is a fixture contract only. It is not evidence that an owner implementation passed those cases.",
+    "A scenario marked owner-fixture-passed ran synthetic provider events against the Work owner at a pinned source revision. It says nothing about a live provider session.",
     "No provider terminal event, session/thread ID or run trace is an owner acceptance or effect receipt."
   ]
 }

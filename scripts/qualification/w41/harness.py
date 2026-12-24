@@ -332,7 +332,7 @@ def interruption(kind, binary, sig, detached, drop=(), path_prefix=(), parent=No
         while not (fx.repo / "started").exists() and time.monotonic() < deadline and process.poll() is None:
             time.sleep(0.05)
         started = (fx.repo / "started").exists()
-        if sig:
+        if sig and process.poll() is None:
             os.kill(process.pid, sig)  # the harness only, as a supervisor would
         try:
             process.wait(30)

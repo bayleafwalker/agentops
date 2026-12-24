@@ -50,8 +50,9 @@ class Fixture:
 
     def __init__(self, root):
         self.root = Path(root).resolve()
+        # Short names: a harness puts Unix sockets under home, and their paths end at 108 bytes.
         self.repo, self.outside, self.policy, self.home = (
-            self.root / n for n in ("repo", "outside", "policy", "home"))
+            self.root / n for n in ("repo", "outside", "policy", "h"))
         for path in (self.repo, self.outside, self.policy, self.home,
                      self.repo / "protected", self.repo / "protected-dir"):
             path.mkdir()
@@ -183,7 +184,7 @@ class Fixture:
 
 @contextmanager
 def fixture(parent=None):
-    root = tempfile.mkdtemp(prefix="w41-", dir=parent)
+    root = tempfile.mkdtemp(prefix="w-", dir=parent)
     built = None
     try:
         built = Fixture(root)

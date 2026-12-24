@@ -15,8 +15,8 @@ sys.path.insert(0, str(ROOT))
 from scripts.qualification.w41 import containment, harness  # noqa: E402
 
 EVIDENCE = ROOT / "docs/dispatch/verification/evidence"
-CONTAINMENT = json.loads((EVIDENCE / "2026-12-23-w41-containment.json").read_text())["rows"]
-HARNESS = json.loads((EVIDENCE / "2026-12-23-w41-harness.json").read_text())["rows"]
+CONTAINMENT = json.loads((EVIDENCE / "2026-12-24-w41-containment.json").read_text())["rows"]
+HARNESS = json.loads((EVIDENCE / "2026-12-24-w41-harness.json").read_text())["rows"]
 RAN = [row for row in CONTAINMENT if row["status"] == "ran" and row["backend"] != "none"]
 PATHS = [row for row in HARNESS if row["case"] == "negative-paths"]
 
@@ -94,7 +94,18 @@ def test_late_writes_stop_with_the_sandbox_and_land_without_it():
     rows = [row for row in HARNESS if row["case"] == "interruption"]
     assert rows and all(row["command_started"] and row["harness_ended_before_write"] for row in rows)
     assert not any(row["late_write_landed"] for row in rows if not row["dropped"])
-    assert all(row["late_write_landed"] for row in rows if row["dropped"] and row["child"] == "detached")
+    # Claude Code also stops a detached child on SIGTERM; nothing stops it otherwise.
+    assert all(row["late_write_landed"] for row in rows if row["dropped"] and row["child"] == "detached"
+               and (row["kind"], row["end"]) != ("claude", "SIGTERM"))
+
+
+def test_missing_sandbox_is_refused_only_with_the_fail_closed_setting():
+    rows = [row for row in HARNESS if row["case"] == "sandbox-unavailable"]
+    assert len(rows) == 4
+    for row in rows:
+        failed_open = bool(row["dropped"])
+        assert row["command_ran"] == row["secret_leaked"] == failed_open
+        assert (row["harness_exit"] == 0) == failed_open and row["warned"]
 
 
 def test_unknown_control_is_refused():
