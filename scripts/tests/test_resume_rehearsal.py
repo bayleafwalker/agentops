@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -276,6 +277,14 @@ def leaky(work, message, branch):
         code.write(f"# {sys.argv[2]}\\n")
     return push(work, message, branch)
 r._commit_and_push = leaky""",
+    "repository, in HEAD": """
+push = r._commit_and_push
+def leaky(work, message, branch):
+    done = push(work, message, branch)
+    subprocess.run(["git", "-C", "remote.git", "symbolic-ref", "HEAD", "refs/heads/" + sys.argv[2]],
+                   check=True)
+    return done
+r._commit_and_push = leaky""",
     "ledger": """
 call = r._tool
 def leaky(directory, *args):
@@ -305,6 +314,17 @@ r._scripted_predecessor(here, label, "none", sys.argv[2])""")
     observed = json.loads((tmp_path / "rig/observed.json").read_text())
     assert observed["decision_in_next_action"]
     assert observed["state_elsewhere"] == [f"{place.partition(',')[0]}: decision"]
+
+
+def test_only_the_checkpoint_note_itself_is_left_out_of_the_ledger_search(tmp_path) -> None:
+    database = tmp_path / "ledger.db"
+    with sqlite3.connect(database) as ledger:
+        ledger.execute("CREATE TABLE event (id INTEGER, event_type TEXT, payload TEXT)")
+        ledger.executemany("INSERT INTO event VALUES (?, 'lane.checkpoint', ?)",
+                           [(1, "an earlier one"), (2, "the checkpoint")])
+    ledger.close()
+    text = rehearsal._ledger_text(database, 2)
+    assert "an earlier one" in text and "the checkpoint" not in text
 
 
 @needs_rig
@@ -368,6 +388,14 @@ def test_the_rig_compares_what_the_finished_code_returns(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(rehearsal, "_boxed", answer)
     assert rehearsal._oracle(tmp_path, "b", "_zz_") == verdict
+
+
+def test_the_oracle_asks_something_new_each_time(tmp_path, monkeypatch) -> None:
+    asked = []
+    monkeypatch.setattr(rehearsal, "_boxed", lambda argv, *_, **__: asked.append(argv[-1]) or "null")
+    for _ in range(2):
+        rehearsal._oracle(tmp_path, "b", "_zz_")
+    assert asked[0] != asked[1]
 
 
 # --- limits of a model session ---------------------------------------------------------
