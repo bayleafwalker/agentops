@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Claude Code PostToolUse Skill hook: record loaded skill digests in the session binding.
+# Record loaded skill digests in the session binding.
+# Registered as the Claude Code PostToolUse Skill hook (no argument). The Stop and
+# SubagentStop hooks call it with --scan-skills to find slash-loaded skills, which emit no
+# Skill tool event, in the transcript.
 # Resolution and event filtering belong to scripts/session_binding.py.
 set -uo pipefail
 
@@ -16,5 +19,5 @@ AGENTOPS="$(command -v agentops 2>/dev/null || true)"
 [[ -n "$AGENTOPS" ]] || exit 0
 
 # Recording is observational. Keep stdin intact and never fail the tool invocation.
-"$AGENTOPS" session-binding --record-skill || true
+"$AGENTOPS" session-binding "${1:---record-skill}" || true
 exit 0

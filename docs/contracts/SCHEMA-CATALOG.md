@@ -12,17 +12,17 @@ Git roots are read from tracked content only: agentops from its working tree (`g
 
 | Repository | Status | Source | Files scanned | Ids defined |
 |---|---|---|---|---|
-| agentops | scanned | working tree, tracked files | 1842 | 106 |
+| agentops | scanned | working tree, tracked files | 1856 | 106 |
 | sprintctl | scanned | origin/main @ 2ee1ca2931f1 | 1051 | 74 |
-| vuoro | scanned | origin/main @ cfcfba362659 | 5 | 2 |
-| cred-broker | scanned | origin/main @ fe6887f68fca | 152 | 24 |
-| sovite | scanned | origin/main @ b8faef46c54e | 680 | 42 |
+| vuoro | scanned | origin/main @ 1570c057a2af | 5 | 2 |
+| cred-broker | scanned | origin/main @ 9bd9f547ed23 | 36 | 0 |
+| sovite | scanned | origin/main @ 3b22173764a5 | 681 | 42 |
 
 Ids defined counts each id once per owning repository.
 
 ## Schema ids
 
-245 ids; 3 with multiple definers.
+222 ids; 2 with multiple definers.
 
 | Id | Owner | Definition | Other definers (not owning) | Also referenced by | Flag |
 |---|---|---|---|---|---|
@@ -80,26 +80,6 @@ Ids defined counts each id once per owning repository.
 | `client-compatibility-validation/v1` | agentops | agentops: `scripts/validate_client_compatibility.py` (emitter) | - | - |  |
 | `client-profile/v1` | agentops | agentops: `environment-record/vuoro-client-profile.schema.json` (schema-file) | - | - |  |
 | `commitment/v1` | agentops | agentops: `model/commitment.schema.json` (constant, schema-file) | - | - |  |
-| `cred-broker-intent-acceptance-challenge/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_acceptance.py` (emitter) | - | - |  |
-| `cred-broker-intent-acceptance-receipt/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_protocol.py` (constant, emitter) | - | - |  |
-| `cred-broker-protected-effect-list-accepted-response/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_readout_protocol.py` (emitter) | - | - |  |
-| `cred-broker-protected-effect-list-cursor/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_readout_protocol.py` (emitter) | - | - |  |
-| `cred-broker-protected-effect-read-copy-response/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_readout.py` (emitter) | - | - |  |
-| `cred-broker-protected-intent-accept-request/v1` | cred-broker | cred-broker: `src/cred_broker/cli.py` (emitter) | - | - |  |
-| `cred-broker-protected-intent-configuration/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_runtime.py` (constant) | - | - |  |
-| `cred-broker-protected-intent-configuration/v2` | cred-broker | cred-broker: `src/cred_broker/protected_intent_runtime.py` (constant) | - | - |  |
-| `cred-broker-protected-intent-prepare-request/v1` | cred-broker | cred-broker: `src/cred_broker/cli.py` (emitter) | - | - |  |
-| `cred-broker-protected-intent-read-request/v1` | cred-broker | cred-broker: `src/cred_broker/cli.py` (emitter) | - | - |  |
-| `cred-broker-protected-intent-readout-runtime/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_runtime.py` (constant) | - | - |  |
-| `cred-broker-protected-intent-readout-runtime/v2` | cred-broker | cred-broker: `src/cred_broker/protected_intent_runtime.py` (constant) | - | - |  |
-| `cred-broker-protected-intent-receiptlookup-request/v1` | cred-broker | cred-broker: `src/cred_broker/cli.py` (emitter) | - | - |  |
-| `cred-broker-protected-intent-runtime/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_runtime.py` (constant) | - | - |  |
-| `cred-broker-step-up-approval/v1` | cred-broker | cred-broker: `src/cred_broker/approvals.py` (constant) | - | - |  |
-| `credctl-acceptance/v1` | cred-broker | cred-broker: `src/cred_broker/intent_acceptance.py` (constant) | - | - |  |
-| `credctl-intent-acceptance/v1` | cred-broker | cred-broker: `src/cred_broker/intent_acceptance.py` (constant) | - | - |  |
-| `credctl-intent-inspection/v1` | cred-broker | cred-broker: `src/cred_broker/cli.py` (emitter) | - | - |  |
-| `credctl-intent/v1` | cred-broker | cred-broker: `src/cred_broker/intent_acceptance.py` (constant, emitter) | - | - |  |
-| `credctl-protected-intent-recovery/v1` | cred-broker | cred-broker: `src/cred_broker/cli.py` (constant) | - | - |  |
 | `environment-record/v1` | agentops | agentops: `environment-record/environment-record.schema.json` (emitter, schema-file) | - | - |  |
 | `estate-status/v1` | agentops | agentops: `environment-record/estate-status-v1.schema.json` (constant, schema-file) | - | - |  |
 | `evidence-evaluation/v1` | sprintctl | sprintctl: `sprintctl/evidence_evaluation.py` (emitter) | - | agentops |  |
@@ -110,7 +90,7 @@ Ids defined counts each id once per owning repository.
 | `investigation-evaluation/v1` | agentops | agentops: `schemas/investigation-evaluation.v1.schema.json` (schema-file) | - | - |  |
 | `investigation-event/v1` | agentops | agentops: `schemas/investigation-event.v1.schema.json` (schema-file) | - | - |  |
 | `investigation-probe/v1` | agentops | agentops: `schemas/investigation-probe.v1.schema.json` (schema-file) | - | - |  |
-| `invocation/v1` | agentops, cred-broker | agentops: `scripts/s4-proof/s4-image-evaluator-proof.py` (emitter)<br>cred-broker: `src/cred_broker/protected_intent_source.py` (emitter) | - | sprintctl | multiple definers |
+| `invocation/v1` | agentops | agentops: `scripts/s4-proof/s4-image-evaluator-proof.py` (emitter) | - | sprintctl |  |
 | `m2c-runner/v1` | agentops | agentops: `scripts/qualify_inbox_m2c.py` (constant) | - | - |  |
 | `maintenance-envelope/v1` | sprintctl | sprintctl: `sprintctl/maintenance_capability.py` (constant) | - | agentops |  |
 | `maintenance-health/v1` | agentops | agentops: `scripts/qualification/estate_maintenance_oracle.py` (emitter) | - | - |  |
@@ -149,8 +129,6 @@ Ids defined counts each id once per owning repository.
 | `project-release/v1` | agentops | agentops: `schemas/project-release/project-release.v1.schema.json` (constant, schema-file) | - | - |  |
 | `project-replication-receipt/v1` | agentops | agentops: `schemas/project-release/project-replication-receipt.v1.schema.json` (constant, schema-file) | - | - |  |
 | `projection-rebuild-capture/v1` | sprintctl | sprintctl: `verification/traces/extract-projection-rebuild.py` (emitter) | - | - |  |
-| `protected-effect-envelope/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_readout.py` (emitter) | - | - |  |
-| `protected-effect-evidence-binding/v1` | cred-broker | cred-broker: `src/cred_broker/protected_intent_source_verification.py` (emitter) | - | agentops |  |
 | `provider-failover/v1` | agentops | agentops: `scripts/shared_execution/provider.py` (constant) | - | - |  |
 | `realignment-session/v1` | agentops | agentops: `model/realignment-session.schema.json` (constant, emitter, schema-file) | - | - |  |
 | `recipient-resolution-notification/v1` | sprintctl | sprintctl: `sprintctl/recipient_delivery_pg.py` (constant) | - | - |  |
@@ -226,9 +204,9 @@ Ids defined counts each id once per owning repository.
 | `sprintctl-effect-attempt-event/v1` | sprintctl | sprintctl: `sprintctl/effect_attempt_pg.py` (constant) | - | - |  |
 | `sprintctl-effect-attempt-target/v1` | sprintctl | sprintctl: `sprintctl/effect_attempt.py` (constant) | - | - |  |
 | `sprintctl-effect-basis/v1` | sprintctl | sprintctl: `sprintctl/effect_basis.py` (constant) | - | agentops |  |
-| `sprintctl-effect-intent/v1` | sprintctl | sprintctl: `sprintctl/effect_intent.py` (constant) | agentops: `apps/operator-projection/src/operator_projection/reconstruction.py` (emitter)<br>cred-broker: `src/cred_broker/intent_acceptance.py` (constant) | - |  |
-| `sprintctl-effect-proposal-export/v2` | sprintctl | sprintctl: `sprintctl/effect_intent_export.py` (constant) | - | agentops, cred-broker |  |
-| `sprintctl-effect-proposal-export/v3` | sprintctl | sprintctl: `sprintctl/effect_verification_export.py` (constant) | - | agentops, cred-broker |  |
+| `sprintctl-effect-intent/v1` | sprintctl | sprintctl: `sprintctl/effect_intent.py` (constant) | agentops: `apps/operator-projection/src/operator_projection/reconstruction.py` (emitter) | - |  |
+| `sprintctl-effect-proposal-export/v2` | sprintctl | sprintctl: `sprintctl/effect_intent_export.py` (constant) | - | agentops |  |
+| `sprintctl-effect-proposal-export/v3` | sprintctl | sprintctl: `sprintctl/effect_verification_export.py` (constant) | - | agentops |  |
 | `sprintctl-fixture-archival-result/v1` | sprintctl | sprintctl: `sprintctl/archival_result.py` (constant) | - | - |  |
 | `sprintctl-item-evidence/v1` | sprintctl | sprintctl: `sprintctl/observations.py` (constant) | - | - |  |
 | `sprintctl-maintenance-storage/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | agentops |  |
@@ -238,7 +216,7 @@ Ids defined counts each id once per owning repository.
 | `sprintctl-pg-cleanup/v1` | sprintctl | sprintctl: `sprintctl/pg_testing.py` (emitter) | - | - |  |
 | `sprintctl-pg-cleanup/v2` | sprintctl | sprintctl: `scripts/pg-cleanup-report-check.py` (constant) | - | - |  |
 | `sprintctl-portable-continuation-collection/v1` | sprintctl | sprintctl: `sprintctl/continuation_collection.py` (constant) | - | - |  |
-| `sprintctl-protected-artifact-verification/v1` | sprintctl | sprintctl: `sprintctl/effect_verification.py` (constant) | - | agentops, cred-broker |  |
+| `sprintctl-protected-artifact-verification/v1` | sprintctl | sprintctl: `sprintctl/effect_verification.py` (constant) | - | agentops |  |
 | `sprintctl-remote-migration-result/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | - |  |
 | `sprintctl-repository-ingest-cursor/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (emitter) | - | agentops |  |
 | `sprintctl-result-read-inspection/v1` | sprintctl | sprintctl: `sprintctl/result_packet.py` (emitter) | - | - |  |
@@ -254,16 +232,15 @@ Ids defined counts each id once per owning repository.
 | `sprintctl-work-currentness/v1` | sprintctl | sprintctl: `sprintctl/work_currentness.py` (constant) | - | agentops |  |
 | `sprintctl-work-lease-basis/v1` | sprintctl | sprintctl: `sprintctl/lease_basis_schema.py` (emitter) | - | - |  |
 | `sprintctl-work/v1` | sprintctl | sprintctl: `sprintctl/pg_migrations.py` (constant) | - | agentops |  |
-| `sprintctl.effect.diff/v1` | cred-broker | cred-broker: `src/cred_broker/intent_acceptance.py` (constant) | - | - |  |
 | `sprintctl.status/v1` | sprintctl | sprintctl: `sprintctl/orientation.py` (constant) | - | - |  |
 | `test-context/v1` | agentops | agentops: `schemas/test-context.schema.json` (schema-file) | - | sovite, sprintctl |  |
-| `utf8-unified-diff/v1` | sprintctl | sprintctl: `sprintctl/effect_verification.py` (constant) | - | agentops, cred-broker |  |
+| `utf8-unified-diff/v1` | sprintctl | sprintctl: `sprintctl/effect_verification.py` (constant) | - | agentops |  |
 | `verification-result/v1` | agentops | agentops: `schemas/verification-result.schema.json` (schema-file) | - | sovite, sprintctl |  |
 | `vuoro-client-profile/v1` | agentops, sprintctl | agentops: `environment-record/vuoro-client-profile.schema.json` (emitter, schema-file)<br>sprintctl: `sprintctl/backend.py` (constant) | - | sovite | multiple definers |
 | `vuoro-cloud-held-workspaces/v1` | agentops | agentops: `environment-record/vuoro-cloud-held-workspaces.schema.json` (constant, schema-file) | - | - |  |
 | `vuoro-cloud-operator-self-use/v1` | agentops | agentops: `environment-record/vuoro-cloud-operator-self-use.schema.json` (schema-file) | - | - |  |
 | `vuoro-contract-bundle/v1` | sovite | sovite: `sovite/execution_contract/vuoro_contract_61440b32de59136facdd786826aa33c916da1dbb981dc6f3fc2115ce2f952d02_client/clients/typescript/validated-sdk.ts` (emitter) | - | - |  |
-| `vuoro-identities/v1` | agentops | agentops: `scripts/s4-proof/s4-offline-causal-proof.py` (emitter) | - | cred-broker |  |
+| `vuoro-identities/v1` | agentops | agentops: `scripts/s4-proof/s4-offline-causal-proof.py` (emitter) | - | - |  |
 | `vuoro-project-bindings/v1` | agentops | agentops: `scripts/s4-proof/s4-image-evaluator-proof.py` (emitter) | - | - |  |
 | `vuoro-work-archive/v1` | sprintctl | sprintctl: `sprintctl/work_archive.py` (constant) | - | - |  |
 | `vuoro-work-resource-observers/v1` | agentops | agentops: `scripts/s4-proof/s4-image-evaluator-proof.py` (emitter) | - | - |  |
@@ -281,7 +258,7 @@ Repositories that define schema ids or types (class/model/interface/enum names) 
 | lease | agentops, cred-broker, sovite, sprintctl | owner undetermined (agentops, cred-broker, sovite) |
 | fence | sovite | sovite: `contracts/execution-v1/main.tsp` (type `Fence`) |
 | attempt | agentops, sovite, sprintctl | owner undetermined (sovite) |
-| receipt | agentops, cred-broker, sovite, sprintctl, vuoro | owner undetermined (agentops, cred-broker, sovite, sprintctl, vuoro) |
+| receipt | agentops, cred-broker, sovite, sprintctl, vuoro | owner undetermined (agentops, sovite, sprintctl, vuoro) |
 | qualification | agentops, sovite | sovite: `sovite/qualification.py` (`sovite.qualification/v1`) |
 
 ### lease
@@ -304,7 +281,7 @@ Repositories that define schema ids or types (class/model/interface/enum names) 
 ### receipt
 
 - agentops: 1 ids (`project-replication-receipt/v1`); 0 types
-- cred-broker: 1 ids (`cred-broker-intent-acceptance-receipt/v1`); 4 types (`AcceptanceReceipt`, `ApprovalReceipt`, `ApprovalReceiptSink`, `ReceiptStore`)
+- cred-broker: 0 ids; 1 types (`ReceiptStore`)
 - sovite: 1 ids (`sovite.collection-recipe-receipt/v1`); 2 types (`InvalidReceipt`, `ReceiptIdentity`)
 - sprintctl: 2 ids (`agent-message-receipt/v1`, `sprintctl-run-invocation-receipt/v1`); 0 types
 - vuoro: 0 ids; 3 types (`ContinuationReceipt`, `ReceiptRoutingSession`, `RecordContinuationReceipt`)

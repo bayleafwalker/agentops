@@ -1,6 +1,7 @@
 # Native skill observation coverage and the dispatch-manifest retirement point
 
-Status: proposed design (2026-10-10). Served items:
+Status: active. Slash-load recording landed on 2026-12-24 (PR 599); manifest retirement is open.
+Design of 2026-10-10. Served items:
 
 - agentops#2488 (TS-11/S6: retire dispatch manifests, their schema and
   `sync_skills.py`)
@@ -244,11 +245,11 @@ The existing required fields are unchanged:
 | Field | Values |
 |---|---|
 | `observed_via` | `skill-tool` \| `native-slash` |
-| `loaded_sha256` | sha256 of the loaded body. For `native-slash`, the `isMeta` expansion content. For `skill-tool`, null (the file digest is the observation). |
+| `loaded_sha256` | sha256 of the loaded body. For `native-slash`, the `isMeta` expansion content, or null when the command had arguments. For `skill-tool`, null (the file digest is the observation). |
 | `transcript_ref` | `<transcript basename>:<line>` of the expansion record. Native-slash only. A pointer, not content. |
 
-Idempotency key: `(observed_via, name, loaded_sha256 or sha256,
-transcript_ref)`.
+Idempotency key: `(observed_via, name, digest, transcript_ref)`, where the digest is
+`loaded_sha256` for `native-slash` and `sha256` for `skill-tool`.
 
 ### 4.3 Transcript scan cursor
 
@@ -272,7 +273,7 @@ missing or mismatched marker also means `unknown`. The scan reads from
    belt and braces, because built-ins have no expansion record anyway.
 
 Plugin skills (`plugin:skill`) are recorded with `resolution: unresolved`
-and a non-null `loaded_sha256`.
+and, without arguments, a non-null `loaded_sha256`.
 
 ### 4.4 Errors and failure behaviour
 
@@ -307,7 +308,8 @@ leaves the path `unknown`.
      followed by a successful completed Stop/SubagentStop scan: the binding
      has one `native-slash` entry, the completion marker covers the expansion
      through the tested boundary,
-     and `loaded_sha256` equals the sha256 of the expansion record's content
+     and, invoked without arguments, `loaded_sha256` equals the sha256 of the
+     expansion record's content
    - (b) a no-skill session at a captured boundary after a successful
      complete transcript scan: `skills: []`, native-slash observed with zero
      entries through that boundary, and every other in-use coverage entry
@@ -373,3 +375,83 @@ leaves the path `unknown`.
    The follow-up must record these target-state dispositions before retiring
    the associated policy. A named home is required only for retained
    functionality.
+
+## 7. Implementation record (2026-12-23)
+
+### 7.1 Differences from the contract above
+
+Measured on 520 local Claude Code main-session transcripts, counts and structure only. They
+hold 11 slash-path loads in 11 sessions; the scan finds all 11.
+
+- **The expansion must be the command record's child** (`parentUuid`), not only the next
+  user record. Commands that load nothing, such as `/clear`, were followed by an unrelated
+  `isMeta` record 5 times, which §4.3's record test alone cannot tell from a load. All 11
+  expansions had the link.
+- **The command record may itself be `isMeta`, with no slash in its name.** The harness writes
+  that form when it invokes a skill for the user: 7 of the 11 loads. §2.3 describes only the
+  other 4, and the first version of this scan missed the 7 while calling itself complete.
+- **When in doubt the scan is incomplete**, so `unknown`: an expansion with no command, a second
+  one for the same command, one of a harness-local command, a command outside the harness-local
+  list that shows no expansion (a refused name, or a skill run in a fork), an unfamiliar
+  command record, or a transcript named for another session. Plain loads around the doubtful
+  record are still recorded. 4 of the 520 transcripts read `unknown` for this reason.
+- **A Skill call is checked against the recorded list.** The PostToolUse recorder can fail like
+  any hook, so `--read-skills` compares the names of the Skill calls in the transcript, and in
+  its subagents' transcripts, with the recorded entries. A missing name makes `skill-tool`
+  `unknown`. A call whose result is an error loaded nothing. Names are compared, not counts: a
+  second load of an already recorded skill that the hook missed is not noticed.
+- **`loaded_sha256` is stored only for a load without arguments.** The harness substitutes
+  arguments into the body and nothing marks where they are, so a digest of the expansion would
+  let someone who has the binding and the skill body confirm a guess at a short argument.
+  Bindings can outlive their transcripts. It is null unless the command record
+  holds only known elements with nothing but the skill's name, and null when the expansion has
+  an `ARGUMENTS:` line; `sha256` still names the file and `transcript_ref` tells two loads
+  apart. Limit: if a harness substituted arguments into the body and left them out of the
+  command record, nothing in the transcript would show it. In local
+  transcripts 1 of 11 loads had arguments, and it showed both signs.
+- **`skill-tool` is `observed` only when a declared settings layer registers the hook**, and
+  `preloaded` carries its guard only when the lint passed at SessionStart. Plugin-supplied and
+  `--agents` definitions are outside the lint's directories.
+- **The scan runs from the hook scripts already registered** for Stop (`log-session-cost.sh`)
+  and SubagentStop (`subagent-exit.sh`). No registration changes. Both start it
+  detached, the Stop hook after its cost record, so it can delay neither that record, the turn
+  nor an agent's report. It waits at most 10 s for the binding lock and then gives up, which
+  reads as `unknown`. The slowest scan took 3.1 s.
+- **The harness appends records after the Stop hook**, so the live end of a transcript is
+  usually past the marker. Rescan before asking about a finished session, or pass the marker's
+  offset as `--boundary`.
+- A slash command file and an MCP prompt produce the same record pair as a skill and are
+  recorded the same way, `unresolved` when no `SKILL.md` matches.
+
+### 7.2 Remaining readers, by manifest section
+
+Counted across the repositories under `/projects/dev`. "Reader" means code or a prompt that
+uses the value; shape checks are listed separately.
+
+| Section | Readers | Shape checks | Disposition |
+|---|---|---|---|
+| `skills.selected` | `sync_skills.py` | both validators; `risk_surfaces[].skills` must be a subset | keep: distribution configuration |
+| `skills.overlays` | saved workflow prompts | both validators | keep |
+| `verification` | saved workflow prompts name its commands | `validate_verification_artifacts.py`, schema | removable once the prompts read `AGENTS.md` |
+| `risk_surfaces` | `jev_shadow.py`, saved workflow prompts, `AGENTS.md`; vuoro `scripts/verification_profile.py` | `validate_verification_artifacts.py`, which homelab-gitops-template CI runs from agentops `main` and vuoro CI runs pinned | live; move, never drop |
+| `hybrid.protected_paths` | `check_protected_paths.py`, `dispatch_publish_check.py`; vuoro `scripts/verification_profile.py` | schema | live safety check; move, never drop |
+| `hybrid.hand_pass_actors` | `check_protected_paths.py` | schema | moves with `protected_paths` |
+| `hybrid.enabled`, `worker_routes`, `commands` | none here; actionq tests read their own manifest | schema `required` | removable from this repository |
+| `hybrid` worktree, timeout, cost and token limits | none | schema | removable from this repository |
+
+`sync_skills.py`, `validate_dispatch_manifest.py` and the schema therefore all still have live
+readers and stay.
+
+### 7.3 New homes
+
+- **`protected_paths` and `hand_pass_actors`**: `.github/protected-paths.json` in each
+  repository, owned by that repository's `protected-paths` workflow and still read from the
+  base commit. `dispatch_publish_check.py` and vuoro's `verification_profile.py` must read the
+  new file before any manifest drops the old section, and the new file must list itself.
+- **`risk_surfaces`**: `verification/risk-surfaces.json` in each repository, owned by the
+  stateful verification contract, whose validator already owns `verification/`. The check of
+  `risk_surfaces[].skills` then uses that validator's own skill set instead of
+  `skills.selected`.
+
+Until those moves land in every repository that has the sections, the manifest remains their
+home.

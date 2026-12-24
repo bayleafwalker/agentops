@@ -123,7 +123,7 @@
         },
         "skills": {
           "type": "array",
-          "description": "Loaded skill entries, appended after SessionStart by record_skill (#2509) as skills are observed. Empty at SessionStart, since skill loading has not happened yet; not evidence that no skill was used.",
+          "description": "Loaded skill entries, appended after SessionStart by record_skill (#2509) as skills are observed. Empty at SessionStart, since skill loading has not happened yet; read it together with skill_coverage, because an empty list alone is not evidence that no skill was used.",
           "items": {
             "type": "object", "additionalProperties": false,
             "required": ["name", "path", "sha256", "resolution", "loaded_at"],
@@ -133,7 +133,10 @@
               "path": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/nonBlank"}]},
               "sha256": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]},
               "resolution": {"enum": ["cwd", "root", "user", "unresolved"]},
-              "loaded_at": {"type": "string", "format": "date-time"}
+              "loaded_at": {"type": "string", "format": "date-time"},
+              "observed_via": {"enum": ["skill-tool", "native-slash"], "description": "Absent on entries written before #2488, which are all skill-tool."},
+              "loaded_sha256": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}], "description": "SHA-256 of the expansion text the model received (text blocks joined by newline). Null when the command had arguments, because the expansion contains them, and for skill-tool, where the file digest is the observation."},
+              "transcript_ref": {"$ref": "#/$defs/nonBlank", "description": "<transcript basename>:<line> of the expansion record. A pointer, never content. native-slash only."}
             },
             "allOf": [
               {
@@ -145,6 +148,32 @@
                 "then": {"properties": {"path": {"type": "null"}}}
               }
             ]
+          }
+        },
+        "skill_coverage": {
+          "type": "array",
+          "description": "Which skill load paths this session's harness offers and which are observed. Missing means unknown. An empty skills list means no skill was loaded only when every in-use path is observed through the relevant transcript boundary, or unobserved with a guard; session_binding.read_skills applies that rule.",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["path", "status", "mechanism", "qualified_by", "guard"],
+            "properties": {
+              "path": {"enum": ["skill-tool", "native-slash", "preloaded", "codex"]},
+              "status": {"enum": ["observed", "unobserved", "unknown", "failed"], "description": "native-slash is observed only for the transcript prefix skill_scan proves."},
+              "mechanism": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/nonBlank"}]},
+              "qualified_by": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/nonBlank"}]},
+              "guard": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/nonBlank"}], "description": "The check that keeps an unobserved path unused; null when it did not pass at SessionStart."}
+            }
+          }
+        },
+        "skill_scan": {
+          "type": "object", "additionalProperties": false,
+          "required": ["transcript_path_sha256", "offset_bytes", "completed_at", "completion_marker"],
+          "description": "The last completed transcript scan. It proves native-slash coverage through offset_bytes and nothing later.",
+          "properties": {
+            "transcript_path_sha256": {"$ref": "#/$defs/sha256"},
+            "offset_bytes": {"type": "integer", "minimum": 0},
+            "completed_at": {"type": "string", "format": "date-time"},
+            "completion_marker": {"$ref": "#/$defs/sha256", "description": "SHA-256 of '<transcript_path_sha256>:<offset_bytes>:<SHA-256 of the transcript bytes through offset_bytes>'."}
           }
         }
       }

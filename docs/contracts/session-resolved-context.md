@@ -456,7 +456,19 @@ CWD config/hooks files; Claude retains its declared settings layers. Presence
 and digest do not prove loading: CLI overrides, selected Codex profiles,
 cloud-managed config and project trust can change effective configuration.
 Unknown callers record no fabricated settings sources. The instruction walk
-and empty-at-start skill list retain their existing observational limits.
+retains its existing observational limits.
+
+The skill list starts empty and `instructions.skill_coverage` says which load
+paths are observed. Slash loads emit no Skill tool event, so the Stop and
+SubagentStop hooks read them from the transcript (`--scan-skills`), storing a
+name, digests and a line pointer, never text. A scan proves only the transcript
+prefix its `skill_scan` marker names. A late, missed or failed scan, a load path
+with neither an observation nor a guard, a Skill call missing from the recorded
+list, and a binding without coverage all read as `unknown`, never as "no
+skills". `loaded_sha256` is null for a load with arguments, because
+the expansion contains them. Read the list through
+`agentops session-binding --read-skills <session-id> --transcript <path>`, which
+applies that rule; `--boundary <bytes>` asks about an earlier point.
 
 Historical bindings remain immutable, including mislabeled Codex bindings.
 A reentry carrying a different explicit harness fails the binding check,

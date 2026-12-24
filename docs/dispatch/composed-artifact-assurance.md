@@ -6,7 +6,7 @@
 > **SUPERSEDED-BY:** the served catalog revision / ops page (partial — that
 > successor does not yet cover every view this record composed).
 
-Status: current release-gate contract.
+Status when retired: current release-gate contract. Its command and schema below no longer exist.
 
 `composed-artifact/v1` is the release evidence that connects a command the
 operator can type to the catalog actually served by a deployed Vuoro image. It
