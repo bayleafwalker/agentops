@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -153,7 +154,10 @@ def validate(document: Any, *, repository_root: Path | None = None) -> dict[str,
             evidence = _text(scenario.get("evidence_ref"), f"{field}.evidence_ref")
             _need(not Path(evidence).is_absolute() and ".." not in Path(evidence).parts,
                   f"{field}.evidence_ref must remain inside the repository")
-            _need((repository_root / evidence).is_file(), f"{field}.evidence_ref does not exist: {evidence}")
+            path, _, test = evidence.partition("::")
+            _need((repository_root / path).is_file(), f"{field}.evidence_ref does not exist: {path}")
+            _need(re.search(rf"^def {re.escape(test)}\(", (repository_root / path).read_text(), re.M) is not None
+                  and test.startswith("test_"), f"{field}.evidence_ref must name a test as path::test_name")
             scenarios_run += 1
         else:
             _need("evidence_ref" not in scenario, f"{field}.evidence_ref needs status {OWNER_FIXTURE_PASSED}")

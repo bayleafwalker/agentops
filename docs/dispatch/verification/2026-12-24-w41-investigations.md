@@ -13,7 +13,7 @@ qualifies a live service.
 
 | Item | Decision | Main reason |
 |---|---|---|
-| R2 containment | Keep the native sandboxes. Do not adopt MXC. | On Linux it drives the same bubblewrap and held no case that plain bubblewrap leaked. |
+| R2 containment | Keep the native sandboxes. Do not adopt MXC. | On Linux it drives the same bubblewrap, and neither leaked any of the 14 cases. MXC does refuse a nested user namespace, which bubblewrap as configured allows. |
 | R3 runtime policy | Adopt four settings (below). Repeat the fixture at each harness upgrade. | Harness defaults run without a sandbox when it is missing, and command rules are not a boundary. |
 | R4 skills | Compare a skill with its grant before launch. | Claude Code loads changed bytes silently and honours `allowed-tools` in skill frontmatter. |
 | R5 workflows | Keep acceptance with the Work owner. Gap: it settles on checks its lease holder reports. | A completed workflow says nothing about its workers' results. |
@@ -61,8 +61,9 @@ origin configured, also through a redirect and the managed proxy.
   `[features] network_proxy = true` is set. There is no warning. With the flag,
   the redirect and the other hosts were refused.
 - MXC without bubblewrap on `PATH` stops with an error. Its network control could
-  not be removed here: opening the network needs slirp4netns, so that case has
-  no removal proof under MXC.
+  not be removed here: opening the network needs slirp4netns. It also always
+  separates processes and clears the environment. Those three controls have no
+  removal proof under MXC.
 - Every backend shares the host kernel. This is process containment, not MicroVM
   isolation; a kernel exploit is outside what it stops. Bubblewrap and
   `codex sandbox` as configured also allow a nested user namespace, which widens
@@ -117,7 +118,8 @@ Other results:
   (R5).
 
 CI recomputes each recorded policy digest and fails when the rendered settings
-change, which means the fixture must be rerun on real builds. CI has no harness
+change, which means the fixture must be rerun on real builds. It also checks that
+the recorded outcomes are the ones described here. CI has no harness
 or sandbox, so the runs themselves stay a manual qualification.
 
 Not covered: the settings that active workstations really use are not recorded
@@ -149,7 +151,9 @@ in `deny`, not merely outside `allow`. Nothing calls `compare` automatically yet
 The package example and checklist are in
 [skill supply-chain boundaries](../skill-supply-chain-boundaries.md).
 
-Not covered: slash invocation, preloaded skills, Codex, publisher records.
+Not covered: slash invocation, preloaded skills, Codex, publisher records. The
+example's inventory still has missing, dynamic and undigested dependencies, and
+its required environment, tools and network endpoints are unknown.
 
 ## R5: managed workflows (#2651, AO-K03)
 
@@ -181,7 +185,8 @@ Gaps:
 
 - **The owner trusts its lease holder's checks.** When the reader reports every
   check as passed because "the workflow completed", the owner settles all twelve
-  gap cases. Checks need a reporter other than the worker.
+  gap cases. Checks need a reporter other than the worker. The placement matrix
+  therefore keeps `failed-child` and `missing-child-evidence` at `not-run`.
 - The owner stores a digest, not bytes. An artifact changed after acceptance
   does not reopen the work.
 - The Work owner has no effect receipts of its own; target-effect cases were not

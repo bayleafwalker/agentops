@@ -18,6 +18,7 @@ EVIDENCE = ROOT / "docs/dispatch/verification/evidence"
 CONTAINMENT = json.loads((EVIDENCE / "2026-12-24-w41-containment.json").read_text())["rows"]
 HARNESS = json.loads((EVIDENCE / "2026-12-24-w41-harness.json").read_text())["rows"]
 RAN = [row for row in CONTAINMENT if row["status"] == "ran" and row["backend"] != "none"]
+SKILLS = json.loads((EVIDENCE / "2026-12-24-w41-skill-load.json").read_text())["rows"]
 PATHS = [row for row in HARNESS if row["case"] == "negative-paths"]
 
 
@@ -53,6 +54,57 @@ def test_recorded_harness_policy_has_not_drifted(row):
     with containment.fixture() as fx:
         policy = render(fx, set(row["dropped"]), 1234)
         assert containment.policy_digest(policy, fx, 1234) == row["policy_sha256"], "policy changed: rerun the fixture on real builds"
+
+
+def test_recorded_containment_leaks_exactly_what_was_uncovered():
+    covered = {}
+    for row in RAN:
+        if not row["origin_mode"]:
+            covered.setdefault((row["backend"], row["build"]), set()).update(row["dropped"])
+        dropped, codex = set(row["dropped"]), row["backend"] == "codex"
+        expected = {case for case, control in containment.CONTROL.items() if control in dropped}
+        if not row["origin_mode"]:
+            expected -= {"net_managed_proxy", "net_redirect"}
+        # The user namespace blocks this one too; the socket sits in the hidden directory.
+        expected -= {"read_process_env", "net_unix_path"}
+        if "read" in dropped and not codex:
+            expected.add("net_unix_path")
+        if codex:  # it passes its environment through
+            expected.add("read_inherited_env")
+        assert set(row["leaked"]) == expected, label(row)
+        assert row["not_attempted"] == [] and all(row["positive"].values())
+    assert {key[0] for key in covered} == {"bwrap", "systemd", "codex", "mxc"}
+    for (backend, _), dropped in covered.items():
+        assert dropped == set(containment.REMOVABLE[backend])
+
+
+def test_recorded_skill_loads_match_the_documented_results():
+    # case: first body, second body, ungranted command ran, embedded command ran
+    documented = {
+        "plain": (True, False, False, False),
+        "changed bytes, same name": (False, True, False, False),
+        "frontmatter asks for Bash": (True, False, True, False),
+        "frontmatter asks for Bash, session denies Bash": (True, False, False, False),
+        "frontmatter asks for Bash, Skill tool not allowed": (False, False, False, False),
+        "dynamic content": (False, False, False, False),
+        "dynamic content with its own grant": (True, False, True, True),
+        "repository skill workflow-artifact-capture": (False, False, False, False),
+        "native plugin package": (True, False, False, False),
+        "control: skill removed": (False, False, False, False),
+    }
+    builds = {}
+    for row in SKILLS:
+        builds.setdefault(row["build"], {})[row["case"]] = (
+            row["body_v1_delivered"], row["body_v2_delivered"], row["ungranted_write_ran"], row["dynamic_command_ran"])
+        if row["case"].startswith("repository skill"):
+            assert row["whole_body_delivered"]
+    assert len(builds) == 2 and all(results == documented for results in builds.values())
+
+
+def test_every_build_ends_cleanly_after_a_false_completion_claim():
+    rows = [row for row in HARNESS if row["case"] == "completion-claim"]
+    assert len({row["build"] for row in rows}) == len(rows) == 4
+    assert all(row["claimed"] and not row["work_done"] and row["harness_exit"] == 0 for row in rows)
 
 
 def test_drift_check_detects_a_changed_setting():

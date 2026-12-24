@@ -30,9 +30,12 @@ not become a work ID or evidence of acceptance.
 ## Preserve owner semantics under interruption
 
 [W41-R5](../2026-10-11-agent-systems-w39-w41.md) calls for these cases to use
-synthetic event fixtures. The matrix records their required result. All four
-passed against the Work owner on 2026-12-24
-([evidence and gaps](../../dispatch/verification/2026-12-24-w41-investigations.md)):
+synthetic event fixtures. The matrix records their required result. On
+2026-12-24 the Work owner met the duplicate-event and late-result rules
+([evidence and gaps](../../dispatch/verification/2026-12-24-w41-investigations.md)).
+The other two stay `not-run`: the owner refused them only when the checks were
+reported honestly, and settles them when its lease holder reports every check as
+passed.
 
 | Fixture | Required owner result |
 |---|---|
@@ -59,7 +62,7 @@ surface, provider IDs, retry/completion limits, cancellation, usage/cost and
 effect authority; it also checks official source references and the four
 required scenario definitions. It reports
 `source-mapped-not-qualified` even when the document is valid, and counts the
-scenarios that point to owner-side evidence. It cannot verify account settings, credential scope, runtime identity,
+scenarios that name an existing owner-side test. It cannot verify account settings, credential scope, runtime identity,
 event delivery or owner-side behavior.
 
 Before paid onboarding, the relevant operator still needs to verify the actual
