@@ -2,12 +2,12 @@
  "schema": "agentops-estate-interface-inventory/v1",
  "captured_at": "2026-12-23",
  "item": "agentops#2733",
- "statement": "The machine interfaces of the estate's public GitHub repositories, who owns them, and what the contract rewrite does with them: migrate, adapt, retain or retire, as the [EC-00 decision](2026-10-21-ec00-contract-stack-adr.md) defines them. It answers EC-01 in the [rewrite plan](../plans/agentops/2026-10-18-estate-contract-rewrite.md) for those repositories and claims every record of the October source extracts, which stay unchanged. Private repositories, and what is running anywhere, are in a complete inventory kept outside this repository; here they are only counted.",
+ "statement": "The machine interfaces of the estate's public GitHub repositories, who owns them, and what the contract rewrite does with them: migrate, adapt, retain or retire, as the [EC-00 decision](2026-10-21-ec00-contract-stack-adr.md) defines them. It answers EC-01 in the [rewrite plan](../plans/agentops/2026-10-18-estate-contract-rewrite.md) for those repositories and claims every record of the October source extracts, which stay unchanged. Private repositories, and anything seen outside source, are in a complete inventory kept elsewhere; here they are only counted.",
  "migration_rule": "Each migrating or adapted boundary names its one authoritative writer, the rule that keeps it the only one, how records are reconciled, how to go back when new records already exist, and when the old binding goes. The full text is in the `cutover` field. No fault injection has been run: EC-20 (acceptance-lab#2753) owes it, and no removal date is set.",
  "gaps": [
   "Traffic was not measured.",
   "Source search finds callers in source, not local copies or people. Only a boundary marked `known` has a complete consumer population.",
-  "Consumers found in private source or on a live system are counted, not listed.",
+  "Consumers found anywhere else than in public source are counted, not listed.",
   "No owner has signed a disposition. EC-01 assigns them from the plan and the EC-00 decision.",
   "EC-16 (frontier-weave#2749), EC-17 (aligned-equity#2750) and EC-20 (acceptance-lab#2753) could not be read in the tracker from their repositories."
  ],
@@ -4500,7 +4500,7 @@
    "id": "browser-workbench:frozen-baseline",
    "repository": "browser-workbench",
    "owner": "browser-workbench",
-   "name": "Frozen HostProto 0.1.0 baseline",
+   "name": "Frozen 0.1.0 protocol baseline",
    "source": {
     "revision": "c990df6aedb285852a2a7ba2e41cc99b7a3a7299",
     "evidence": [
@@ -4842,7 +4842,7 @@
    "id": "hostproto-semantics:vocabulary",
    "repository": "hostproto-semantics",
    "owner": "hostproto",
-   "name": "HostProto schemas",
+   "name": "Host observation schemas",
    "source": {
     "revision": "60e1e923dd020d5a62e5000d60126814cfc093d9",
     "evidence": [
@@ -6793,9 +6793,6 @@
  ],
  "counts": {
   "repositories_listed": 44,
-  "repositories_public": 44,
-  "repositories_private_named": 0,
-  "repositories_private_withheld": 30,
   "boundaries": 95,
   "family_members": 82,
   "dispositions": {
@@ -6808,12 +6805,6 @@
    "known": 2,
    "source-search-only": 42,
    "unknown": 51
-  },
-  "live_observation": {
-   "observed": 0,
-   "unknown": 0,
-   "recorded-privately": 95,
-   "not-applicable": 0
   },
   "retirement_candidates_blocked": 9,
   "implementation_to_commission": 9,
