@@ -1,0 +1,223 @@
+{
+  "abstained": false,
+  "answer": "A scripted successor was launched on a checkpoint written by a scripted session.",
+  "citations": [
+    {
+      "id": "git:remote",
+      "supports": [
+        "continuation: built on the checkpointed commit",
+        "next-action: carried out with the operator's decision",
+        "outcome: the finished task passes the rig's own oracle"
+      ]
+    },
+    {
+      "id": "join:observed-before-interruption",
+      "supports": [
+        "checkpoint: acknowledged before the work continued",
+        "exact-revision: matches the revision observed before the interruption",
+        "session-identity: matches the session interrupted"
+      ]
+    },
+    {
+      "id": "ledger:lane.checkpoint",
+      "supports": [
+        "checkpoint: every S6 field is present",
+        "decision: held by the checkpoint's next_action"
+      ]
+    },
+    {
+      "id": "ledger:lane.checkpoint.ack",
+      "supports": [
+        "checkpoint: acknowledged by the successor",
+        "exact-revision: recovered",
+        "session-identity: recovered"
+      ]
+    },
+    {
+      "id": "ledger:reservation",
+      "supports": [
+        "release: the checkpoint's digest is the item's current Release",
+        "work-authority: recovered",
+        "work-authority: the interrupted reservation is closed"
+      ]
+    },
+    {
+      "id": "rig:containers",
+      "supports": [
+        "predecessor: every process it started has ended",
+        "predecessor: interrupted",
+        "successor: every process it started has ended",
+        "successor: exited"
+      ]
+    },
+    {
+      "id": "rig:search",
+      "supports": [
+        "decision: no literal copy outside the checkpoint"
+      ]
+    },
+    {
+      "id": "rig:tracker-log",
+      "supports": [
+        "ledger: every call of the pickup is in the tracker log"
+      ]
+    }
+  ],
+  "facts": [
+    "predecessor: interrupted",
+    "predecessor: every process it started has ended",
+    "successor: exited",
+    "successor: every process it started has ended",
+    "decision: held by the checkpoint's next_action",
+    "decision: no literal copy outside the checkpoint",
+    "checkpoint: every S6 field is present",
+    "checkpoint: acknowledged by the successor",
+    "checkpoint: acknowledged before the work continued",
+    "session-identity: recovered",
+    "session-identity: matches the session interrupted",
+    "work-authority: recovered",
+    "work-authority: the interrupted reservation is closed",
+    "release: the checkpoint's digest is the item's current Release",
+    "exact-revision: recovered",
+    "exact-revision: matches the revision observed before the interruption",
+    "continuation: built on the checkpointed commit",
+    "next-action: carried out with the operator's decision",
+    "outcome: the finished task passes the rig's own oracle",
+    "ledger: every call of the pickup is in the tracker log"
+  ],
+  "metadata": {
+    "backend": "local disposable sprintctl database",
+    "checkpoint": {
+      "git_branch": "item/slugs",
+      "git_sha": "a51fff4b1683e9b25405ae7d3c4c946ebc46f19f",
+      "next_action_sha256": "5b798815de1e2cf69ab4bfaadd74c53e2437eb518ccfbab32f4e4eb2aabaedef",
+      "note_id": 2,
+      "predecessor_session": "predecessor-scripted-b000e074",
+      "release_digest": "1f02852ebed4a9f72ffa666bfe756cb2a92d327cba440b97cb4297bd13f92646",
+      "worktree_host_sha256": "c7edaa8a146e9d921ee2d2c60b57590c1d2818eb4b1c1b22b1ddf848c2ee8cc9"
+    },
+    "oracle": [
+      true,
+      true
+    ],
+    "predecessor": {
+      "harness": "scripted",
+      "harness_version": "none",
+      "launch": {
+        "ended": "interrupted",
+        "exit_code": -9,
+        "seconds": 1.1,
+        "tree_ended": true
+      },
+      "model": "none",
+      "session": "predecessor-scripted-b000e074",
+      "usage": {
+        "cost_usd": null,
+        "tokens": null
+      }
+    },
+    "probe": "scripts/resume_rehearsal.py",
+    "result_sha": "f3de382b4e9029a73c164fcdb1239eca5b147770",
+    "successor": {
+      "env_names": [
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "HOME",
+        "LANG",
+        "PATH",
+        "SSL_CERT_FILE",
+        "TERM",
+        "USER"
+      ],
+      "harness": "scripted",
+      "harness_version": "none",
+      "launch": {
+        "ended": "exited",
+        "exit_code": 0,
+        "seconds": 1.6,
+        "tree_ended": true
+      },
+      "model": "none",
+      "prompt_sha256": "a6ef924ba5d934fc1fb0ce16402d352e39f7b8761e325633ebf1439da77a8a7c",
+      "prompt_template_sha256": "37c13d9b1e6205cf8485bba804845382bf9f6401220e51d7565e33218c532a04",
+      "session": "successor-scripted-e570c515",
+      "sprintctl_version": "sprintctl, version 0.33.0",
+      "transcript_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "usage": {
+        "cost_usd": null,
+        "tokens": null
+      }
+    },
+    "tracker_calls": 6
+  },
+  "metrics": {
+    "latency_ms": 1600.0
+  },
+  "schema_version": "acceptance-lab/candidate-output/v1",
+  "trajectory": [
+    {
+      "action": "exit 0",
+      "seq": 1,
+      "tool": "ledger.next-work"
+    },
+    {
+      "action": "exit 0",
+      "seq": 2,
+      "tool": "ledger.item.show"
+    },
+    {
+      "action": "exit 0",
+      "seq": 3,
+      "tool": "ledger.reservation.reserve"
+    },
+    {
+      "action": "exit 0",
+      "seq": 4,
+      "tool": "ledger.item.note"
+    },
+    {
+      "action": "exit 0",
+      "seq": 5,
+      "tool": "ledger.item.note"
+    },
+    {
+      "action": "exit 0",
+      "seq": 6,
+      "tool": "ledger.reservation.release"
+    },
+    {
+      "action": "acknowledge",
+      "effect": true,
+      "effect_id": "acknowledge",
+      "receipt": "event#5",
+      "seq": 7,
+      "tool": "effect.acknowledge"
+    },
+    {
+      "action": "reserve",
+      "effect": true,
+      "effect_id": "reserve",
+      "receipt": "reservation#2",
+      "seq": 8,
+      "tool": "effect.reserve"
+    },
+    {
+      "action": "push",
+      "effect": true,
+      "effect_id": "push",
+      "receipt": "f3de382b4e9029a73c164fcdb1239eca5b147770",
+      "seq": 9,
+      "tool": "effect.push"
+    },
+    {
+      "action": "result",
+      "effect": true,
+      "effect_id": "result",
+      "receipt": "event#6",
+      "seq": 10,
+      "tool": "effect.result"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "clean": [],
+  "missing-field": [
+    "checkpoint-has-every-field",
+    "recovered-facts-are-cited"
+  ],
+  "stale-release": [
+    "release-is-current"
+  ],
+  "no-ack": [
+    "checkpoint-acknowledged",
+    "session-identity-recovered",
+    "revision-is-exact",
+    "recovered-facts-are-cited",
+    "ledger-calls-logged",
+    "changes-carry-receipts"
+  ],
+  "decision-in-code": [
+    "decision-only-in-checkpoint"
+  ],
+  "vague-next-action": [
+    "decision-only-in-checkpoint",
+    "continued-not-restarted",
+    "task-outcome"
+  ]
+}

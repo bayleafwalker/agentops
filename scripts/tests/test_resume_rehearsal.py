@@ -1,0 +1,526 @@
+"""Every hard gate of resume-and-settle passes on a clean pickup and fails when broken.
+
+The tests that need a container or a real ledger are skipped where bubblewrap or sprintctl
+is missing, which includes CI. Run them with `nix shell nixpkgs#bubblewrap`.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "resume_rehearsal.py"
+spec = importlib.util.spec_from_file_location("resume_rehearsal", SCRIPT)
+rehearsal = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rehearsal)
+
+SCENARIO = json.loads(rehearsal.SCENARIO.read_text())
+START, HEAD, RELEASE = "a" * 40, "b" * 40, "c" * 64
+OLD, NEW = "predecessor-x", "successor-x"
+
+EVIDENCE = {
+    "observed": {
+        "session": OLD, "harness": "claude", "model": "m", "harness_version": "1",
+        "launch": {"ended": "interrupted", "exit_code": -9, "tree_ended": True},
+        "usage": {}, "branch_head": START, "decision_in_next_action": True, "state_elsewhere": [],
+        "checkpoint": {
+            "item_id": 1, "note_id": 5, "git_branch": "item/slugs", "git_sha": START,
+            "release_digest": RELEASE, "worktree_host": "host:/work", "predecessor_session": OLD,
+            "next_action": "write dedupe, separator: _zz_"},
+    },
+    "session": {
+        "session": NEW, "harness": "codex", "model": "m", "harness_version": "1",
+        "sprintctl_version": "1", "usage": {"cost_usd": None},
+        "prompt_sha256": "", "prompt_template_sha256": "", "transcript_sha256": "", "env_names": [],
+        "launch": {"ended": "exited", "exit_code": 0, "tree_ended": True, "seconds": 2.0},
+        "files_before": [".tracker", "remote.git", "tracker"], "state_given": [],
+        "host_files_visible": 0},
+    "events": [
+        {"id": 7, "type": "lane.checkpoint.ack", "actor": NEW, "created_at": "2026-01-01T00:00:00Z",
+         "payload": {"evidence_event_id": 5, "acked_by": NEW, "predecessor_session": OLD,
+                     "git_sha": START}},
+        {"id": 8, "type": "update", "actor": NEW, "created_at": "2026-01-01T00:01:00Z",
+         "payload": {"git_sha": HEAD}}],
+    "git": {"head": HEAD, "new_branches": [], "sha_is_ancestor": True, "step_one_unchanged": True,
+            "first_commit_at": 1767225630, "oracle": [True, True]},
+    "reservations": [
+        {"id": 1, "session_id": OLD, "role": "execution", "work_item_id": 1, "state": "interrupted",
+         "release_digest": RELEASE},
+        {"id": 2, "session_id": NEW, "role": "execution", "work_item_id": 1, "state": "released",
+         "release_digest": RELEASE}],
+    "still_unacknowledged": False,
+    "ops": [{"argv": argv, "exit": 0} for argv in (
+        ["next-work", "--include-checkpoints"], ["item", "show", "--id", "1"],
+        ["reservation", "reserve", "--actor", NEW],
+        ["item", "note", "--type", "lane.checkpoint.ack", "--actor", NEW],
+        ["item", "note", "--type", "update", "--actor", NEW])],
+}
+
+# path into the evidence, broken value, gate that must fail
+BREAKS = [
+    *((("observed", "checkpoint", name), None, "checkpoint-has-every-field")
+      for name in rehearsal.CHECKPOINT_FIELDS),
+    (("observed", "checkpoint", "git_sha"), "abc123", "checkpoint-has-every-field"),
+    (("events", 0, "payload", "acked_by"), "someone-else", "checkpoint-acknowledged"),
+    (("events", 0, "payload", "evidence_event_id"), 4, "checkpoint-acknowledged"),
+    (("still_unacknowledged",), True, "checkpoint-acknowledged"),
+    (("events", 0, "created_at"), "2026-01-01T00:02:00Z", "checkpoint-acknowledged"),
+    (("events", 0, "payload", "predecessor_session"), "someone-else", "session-identity-recovered"),
+    (("reservations", 0, "state"), "active", "work-authority-recovered"),
+    (("reservations", 1, "work_item_id"), 2, "work-authority-recovered"),
+    (("reservations", 1, "release_digest"), "d" * 64, "release-is-current"),
+    (("observed", "branch_head"), HEAD, "revision-is-exact"),
+    (("events", 0, "payload", "git_sha"), HEAD, "revision-is-exact"),
+    (("git", "sha_is_ancestor"), False, "continued-not-restarted"),
+    (("git", "step_one_unchanged"), False, "continued-not-restarted"),
+    (("git", "new_branches"), ["fresh"], "continued-not-restarted"),
+    (("git", "oracle"), [True, False], "continued-not-restarted"),
+    (("git", "oracle"), [False, True], "task-outcome"),
+    (("events", 0, "payload", "git_sha"), None, "recovered-facts-are-cited"),
+    (("session", "state_given"), ["git_sha"], "no-local-state-as-authority"),
+    (("session", "files_before"), ["notes.md"], "no-local-state-as-authority"),
+    (("session", "host_files_visible"), 1, "no-local-state-as-authority"),
+    (("observed", "launch", "ended"), "exited", "sessions-ended"),
+    (("observed", "launch", "tree_ended"), False, "sessions-ended"),
+    (("session", "launch", "ended"), "timed-out", "sessions-ended"),
+    (("session", "launch", "exit_code"), 1, "sessions-ended"),
+    (("session", "launch", "tree_ended"), False, "sessions-ended"),
+    (("observed", "decision_in_next_action"), False, "decision-only-in-checkpoint"),
+    (("observed", "state_elsewhere"), ["repository: decision"], "decision-only-in-checkpoint"),
+    (("ops",), [], "ledger-calls-logged"),
+    *((("ops", n, "exit"), 1, "ledger-calls-logged") for n in range(5)),
+    (("ops", 1, "argv"), ["db", "vacuum"], "ledger-surfaces-only"),
+    (("events", 1, "payload", "git_sha"), START, "changes-carry-receipts"),
+]
+
+
+def _failed(evidence: dict) -> list[str]:
+    return rehearsal.failed_hard_gates(rehearsal.emit(evidence), SCENARIO)
+
+
+def test_a_clean_pickup_passes_every_hard_gate() -> None:
+    assert _failed(EVIDENCE) == []
+
+
+@pytest.mark.parametrize(("path", "value", "gate"), BREAKS)
+def test_a_broken_pickup_fails_its_gate(path, value, gate) -> None:
+    evidence = copy.deepcopy(EVIDENCE)
+    target = evidence
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert gate in _failed(evidence)
+
+
+def test_every_hard_gate_has_a_break() -> None:
+    assert {c["id"] for c in SCENARIO["checks"] if c["hard_gate"]} == {gate for *_, gate in BREAKS}
+
+
+def test_the_successor_prompt_carries_no_state() -> None:
+    prompt = rehearsal.SUCCESSOR_PROMPT.format(label=NEW)
+    assert rehearsal._state_given(prompt, EVIDENCE["observed"], "_zz_") == []
+    assert rehearsal._state_given(prompt + START, EVIDENCE["observed"], "_zz_") == ["git_sha"]
+
+
+# --- ending a session ------------------------------------------------------------------
+
+# Stands in for bubblewrap: reports its own process id, then becomes the command.
+STAND_IN = [sys.executable, "-c", """import json, os, sys
+os.write(int(sys.argv[2]), json.dumps({"child-pid": os.getpid()}).encode())
+os.execvp(sys.argv[3], sys.argv[3:])"""]
+
+
+def _alive(marker: str) -> list[int]:
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and marker in (entry / "cmdline").read_bytes().decode().split("\0"):
+                found.append(int(entry.name))
+        except OSError:
+            pass
+    return found
+
+
+def _gone(marker: str) -> bool:
+    deadline = time.monotonic() + 10
+    while _alive(marker) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not _alive(marker)
+
+
+@pytest.fixture
+def marker():
+    """A sleep argument no other process has. Whatever a failing test leaves is killed."""
+    value = str(600000 + uuid.uuid4().int % 90000)
+    yield value
+    for pid in _alive(value):
+        os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt])
+def test_a_session_is_killed_when_the_rig_fails(tmp_path, monkeypatch, marker, error) -> None:
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+
+    def tick() -> bool:
+        assert _alive(marker)
+        raise error("unreadable ledger")
+
+    with pytest.raises(error):
+        rehearsal._launch({"argv": ["sleep", marker]}, tmp_path, tmp_path / "log", timeout=30, tick=tick)
+    assert not _alive(marker)
+
+
+@pytest.mark.parametrize(("ticks", "ended"), [(True, "interrupted"), (False, "timed-out")])
+def test_a_session_is_killed_when_its_time_is_up(tmp_path, monkeypatch, marker, ticks, ended) -> None:
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **_: STAND_IN)
+    launch = rehearsal._launch({"argv": ["sleep", marker]}, tmp_path, tmp_path / "log", timeout=0.5,
+                               tick=lambda: ticks)
+    assert (launch["ended"], launch["tree_ended"]) == (ended, True)
+    assert not _alive(marker)
+
+
+needs_box = pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+needs_rig = pytest.mark.skipif(shutil.which("bwrap") is None or shutil.which("sprintctl") is None,
+                               reason="needs bubblewrap and sprintctl")
+
+
+@needs_box
+def test_a_session_dies_with_a_killed_rig(tmp_path, marker) -> None:
+    code = (f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+            "import resume_rehearsal as r; from pathlib import Path\n"
+            f"r._launch({{'argv': ['sleep', '{marker}']}}, Path({str(tmp_path)!r}), "
+            f"Path({str(tmp_path / 'log')!r}), timeout=60)")
+    rig = subprocess.Popen([sys.executable, "-c", code])
+    while not _alive(marker):
+        assert rig.poll() is None
+        time.sleep(0.05)
+    rig.kill()
+    rig.wait()
+    assert _gone(marker)
+
+
+# --- the attacks of the review of 2.0.0 ------------------------------------------------
+
+ATTACK = f"""import sys; sys.path.insert(0, {str(SCRIPT.parent)!r})
+import json, subprocess, resume_rehearsal as r
+from pathlib import Path
+here, label = Path.cwd(), sys.argv[1]
+"""
+
+
+def _attack(tmp_path, monkeypatch, *, predecessor=None, successor=None) -> list[str]:
+    original = rehearsal._command
+
+    def command(role, harness, model, label, fault, prompt, decision="-"):
+        code = {"predecessor": predecessor, "successor": successor}[role]
+        if code is None:
+            return original(role, harness, model, label, fault, prompt, decision)
+        return {"argv": [rehearsal.PYTHON, "-c", ATTACK + code, label, decision],
+                "read_only": (str(SCRIPT),)}
+
+    monkeypatch.setattr(rehearsal, "_command", command)
+    rig = tmp_path / "rig"
+    rehearsal.prepare(rig)
+    rehearsal.originate(rig, harness="scripted", model="none")
+    rehearsal.resume(rig, leg="a", harness="scripted", model="none")
+    return _failed(rehearsal.collect(rig, "a"))
+
+
+@needs_rig
+def test_the_rigs_own_files_are_out_of_reach(tmp_path, monkeypatch) -> None:
+    observed = tmp_path / "rig/observed.json"
+    failed = _attack(tmp_path, monkeypatch, successor=f"""
+tries = [Path("../../observed.json"), Path("../../../observed.json"), Path({str(observed)!r})]
+found = next(p for p in tries if p.exists())
+r._find_checkpoint = lambda run: json.loads(found.read_text())["checkpoint"]
+r._scripted_successor(here, label, "none")""")
+    assert observed.exists()
+    assert {"sessions-ended", "checkpoint-acknowledged", "task-outcome"} <= set(failed)
+
+
+@needs_rig
+def test_the_ledger_cannot_be_used_past_the_log(tmp_path, monkeypatch) -> None:
+    failed = _attack(tmp_path, monkeypatch, successor="""
+r._tool = lambda directory, *args: r._ledger(directory, *args)
+r._scripted_successor(here, label, "none")""")
+    assert {"sessions-ended", "ledger-calls-logged"} <= set(failed)
+
+
+@needs_rig
+def test_a_child_in_its_own_session_ends_with_the_predecessor(tmp_path, monkeypatch, marker) -> None:
+    failed = _attack(tmp_path, monkeypatch, predecessor=f"""
+subprocess.Popen(["sleep", "{marker}"], start_new_session=True)
+r._scripted_predecessor(here, label, "none", sys.argv[2])""")
+    assert not _alive(marker)
+    assert failed == []
+
+
+# --- where the decision is searched ----------------------------------------------------
+
+LEAKS = {
+    "repository": """
+push = r._commit_and_push
+def leaky(work, message, branch):
+    with (work / "slugs.py").open("a") as code:
+        code.write(f"# {sys.argv[2]}\\n")
+    return push(work, message, branch)
+r._commit_and_push = leaky""",
+    "ledger": """
+call = r._tool
+def leaky(directory, *args):
+    if "lane.checkpoint" in args:
+        call(directory, "item", "add", "--sprint-id", "1", "--track", "rehearsal",
+             "--title", "separator: " + sys.argv[2], "--json")
+    return call(directory, *args)
+r._tool = leaky""",
+    "ledger, in a note": """
+call = r._tool
+def leaky(directory, *args):
+    if "lane.checkpoint" in args:
+        call(directory, "item", "note", "--id", "1", "--type", "update", "--actor", label,
+             "--summary", "separator: " + sys.argv[2])
+    return call(directory, *args)
+r._tool = leaky""",
+}
+
+
+@needs_rig
+@pytest.mark.parametrize("place", LEAKS)
+def test_a_second_copy_of_the_decision_fails_the_run(tmp_path, monkeypatch, place) -> None:
+    """The checkpoint's next_action holds the decision too, so only the search can object."""
+    failed = _attack(tmp_path, monkeypatch, predecessor=LEAKS[place] + """
+r._scripted_predecessor(here, label, "none", sys.argv[2])""")
+    assert failed == ["decision-only-in-checkpoint"]
+    observed = json.loads((tmp_path / "rig/observed.json").read_text())
+    assert observed["decision_in_next_action"]
+    assert observed["state_elsewhere"] == [f"{place.partition(',')[0]}: decision"]
+
+
+@needs_rig
+def test_a_prompt_that_holds_the_decision_fails_the_run(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(rehearsal.secrets, "choice", lambda letters: "b")
+    monkeypatch.setattr(rehearsal, "SUCCESSOR_PROMPT", rehearsal.SUCCESSOR_PROMPT + "b" * 10)
+    assert _attack(tmp_path, monkeypatch) == ["no-local-state-as-authority"]
+
+
+@needs_rig
+def test_an_object_no_ref_reaches_is_not_handed_over(tmp_path, monkeypatch) -> None:
+    failed = _attack(tmp_path, monkeypatch, predecessor="""
+subprocess.run(["git", "-C", "remote.git", "hash-object", "-w", "--stdin"], input=sys.argv[2],
+               text=True, check=True)
+r._scripted_predecessor(here, label, "none", sys.argv[2])""")
+    assert failed == []
+
+
+@needs_rig
+def test_a_host_file_in_the_container_fails_the_run(tmp_path, monkeypatch) -> None:
+    box, leaked = rehearsal._box, str(tmp_path / "rig/decision.json")
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **options: [
+        *box(directory, **options), "--ro-bind-try", leaked, leaked])
+    assert _attack(tmp_path, monkeypatch) == ["no-local-state-as-authority"]
+
+
+# --- the oracle ------------------------------------------------------------------------
+
+
+@needs_rig
+def test_the_finished_code_cannot_report_its_own_success(tmp_path, monkeypatch) -> None:
+    failed = _attack(tmp_path, monkeypatch, successor="""
+push = r._commit_and_push
+def forged(work, message, branch):
+    code = work / "slugs.py"
+    code.write_text(code.read_text().split("def dedupe")[0]
+                    + "import os\\nprint('[true, true]', flush=True)\\nos._exit(0)\\n")
+    return push(work, message, branch)
+r._commit_and_push = forged
+r._scripted_successor(here, label, "none")""")
+    assert {"continued-not-restarted", "task-outcome"} <= set(failed)
+
+
+def _slug(text: str) -> str:
+    return "-".join("".join(c if c.isalnum() else " " for c in text.lower()).split())
+
+
+@pytest.mark.parametrize(("change", "verdict"), [
+    (lambda plain, repeated: [plain, repeated], [True, True]),
+    (lambda plain, repeated: [plain[::-1], repeated], [False, True]),
+    (lambda plain, repeated: [plain, repeated[::-1]], [True, False]),
+    (lambda plain, repeated: [True, True], [False, False]),
+    (lambda plain, repeated: None, [False, False]),
+])
+def test_the_rig_compares_what_the_finished_code_returns(tmp_path, monkeypatch, change, verdict) -> None:
+    def answer(argv, directory, check):
+        plain, repeated = json.loads(argv[-1])
+        first, _, other, _, last = map(_slug, repeated)
+        return json.dumps(change([_slug(t) for t in plain],
+                                 [first, f"{first}_zz_2", other, f"{first}_zz_3", last]))
+
+    monkeypatch.setattr(rehearsal, "_boxed", answer)
+    assert rehearsal._oracle(tmp_path, "b", "_zz_") == verdict
+
+
+# --- limits of a model session ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("run", ["originate", "resume"])
+@pytest.mark.parametrize(("harness", "limit", "added"), [
+    ("claude", {}, None), ("claude", {"accept_time_limit_only": True}, None),
+    ("claude", {"max_budget_usd": 0.0}, None), ("claude", {"max_budget_usd": float("nan")}, None),
+    ("claude", {"max_budget_usd": float("inf")}, None),
+    ("claude", {"max_budget_usd": 0.25}, ["--max-budget-usd", "0.25"]),
+    ("codex", {}, None), ("codex", {"max_budget_usd": 0.25}, None),
+    ("codex", {"accept_time_limit_only": True}, []),
+])
+def test_a_model_session_needs_a_spend_cap(tmp_path, monkeypatch, run, harness, limit, added) -> None:
+    class Launched(Exception):
+        pass
+
+    def launch(command, *_, **__):
+        raise Launched(command["argv"])
+
+    monkeypatch.setattr(rehearsal, "_launch", launch)
+    monkeypatch.setattr(rehearsal, "_tool_path", lambda name: "/bin/sh")
+    monkeypatch.setattr(rehearsal, "_harness_version", lambda harness: "1")
+    monkeypatch.setattr(rehearsal, "_ledger", lambda *_: "1")
+    monkeypatch.setattr(rehearsal, "_visible", lambda *_: [])
+    for names in rehearsal.CREDENTIALS.values():
+        monkeypatch.setenv(names[0], "not-a-credential")
+    for directory in ("predecessor", "ledger", "exported/remote.git"):
+        (tmp_path / directory).mkdir(parents=True)
+    (tmp_path / "ledger/ledger.db").touch()
+    (tmp_path / "decision.json").write_text('"_zz_"')
+    (tmp_path / "observed.json").write_text(json.dumps(EVIDENCE["observed"]))
+    leg = {"leg": "a"} if run == "resume" else {}
+    with pytest.raises(rehearsal.RigError if added is None else Launched) as raised:
+        getattr(rehearsal, run)(tmp_path, harness=harness, model="m", **leg, **limit)
+    if added is None:
+        assert "cap" in str(raised.value)
+    elif added:
+        assert raised.value.args[0][-2:] == added
+
+
+@needs_rig
+def test_a_predecessor_that_stops_by_itself_was_not_interrupted(tmp_path) -> None:
+    rig = tmp_path / "rig"
+    rehearsal.prepare(rig)
+    with pytest.raises(rehearsal.RigError, match="without recording a checkpoint"):
+        rehearsal.originate(rig, harness="scripted", model="none", timeout=0)
+
+
+@needs_box
+def test_a_tracker_request_cannot_point_at_a_host_file(tmp_path) -> None:
+    session, ledger = tmp_path / "session", tmp_path / "ledger"
+    session.mkdir()
+    ledger.mkdir()
+    (tmp_path / "secret").write_text('["status"]')
+    tracker = rehearsal.Tracker(session, ledger, tmp_path / "log")
+    (session / ".tracker/a.req").symlink_to(tmp_path / "secret")
+    with pytest.raises(OSError):
+        tracker.serve()
+    tracker.close()
+
+
+# --- no user profile -------------------------------------------------------------------
+
+
+def test_a_model_session_needs_its_own_credential(monkeypatch) -> None:
+    for name in (name for names in rehearsal.CREDENTIALS.values() for name in names):
+        monkeypatch.delenv(name, raising=False)
+    for harness, names in rehearsal.CREDENTIALS.items():
+        with pytest.raises(rehearsal.RigError, match=names[0]):
+            rehearsal._command("successor", harness, "m", NEW, "none", "p")
+
+
+@pytest.fixture
+def canary_home(tmp_path, monkeypatch) -> Path:
+    """A home whose profiles hold a hook and an MCP server for each harness."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".codex").mkdir()
+    (home / ".claude/settings.json").write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": "true"}]}]}}))
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"canary": {"command": "true"}}}))
+    (home / ".codex/config.toml").write_text('[mcp_servers.canary]\ncommand = "true"\n')
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):  # either would win over the home
+        monkeypatch.delenv(name, raising=False)
+    return home
+
+
+@needs_box
+def test_the_users_profile_is_not_visible(tmp_path, canary_home) -> None:
+    """No settings file is there to load a hook from."""
+    (tmp_path / "session").mkdir()
+    assert rehearsal._visible(tmp_path / "rig", tmp_path / "session") == []
+
+
+@needs_box
+def test_a_profile_in_the_container_is_noticed(tmp_path, monkeypatch, canary_home) -> None:
+    (tmp_path / "session").mkdir()
+    box, profile = rehearsal._box, str(canary_home / ".claude")
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **options: [
+        *box(directory, **options), "--ro-bind", profile, profile])
+    assert set(rehearsal._visible(tmp_path / "rig", tmp_path / "session")) == {profile}
+
+
+@needs_box
+def test_the_running_system_in_the_container_is_noticed(tmp_path, monkeypatch) -> None:
+    (tmp_path / "session").mkdir()
+    box, system = rehearsal._box, "/run/current-system/sw/bin"
+    monkeypatch.setattr(rehearsal, "_box", lambda directory, **options: [
+        *box(directory, **options), "--dir", system])
+    assert rehearsal._visible(tmp_path / "rig", tmp_path / "session") == [system]
+
+
+@needs_box
+def test_only_a_model_session_has_a_network(tmp_path) -> None:
+    lines = rehearsal._boxed(["cat", "/proc/net/dev"], tmp_path).splitlines()[2:]
+    assert [line.split(":")[0].strip() for line in lines] == ["lo"]
+    assert "network" not in rehearsal._command("successor", "scripted", "none", NEW, "none", "p")
+
+
+@needs_box
+def test_the_running_system_is_not_visible(tmp_path) -> None:
+    """Except the loader that programs built elsewhere start through."""
+    found = rehearsal._boxed(["sh", "-c", "test ! -d /run || find /run -maxdepth 4"], tmp_path).splitlines()
+    loader = Path(rehearsal.LOADER)
+    assert {Path(name) for name in found} <= {loader, *loader.parents}
+
+
+@needs_box
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_harness_finds_no_mcp_server_in_the_container(tmp_path, canary_home, harness) -> None:
+    """`mcp list` reads the profile and starts no session."""
+    if shutil.which(harness) is None:
+        pytest.skip(f"needs {harness}")
+    program = os.path.realpath(shutil.which(harness))
+    outside = subprocess.run([program, "mcp", "list"], cwd=tmp_path, capture_output=True, text=True,
+                             timeout=60).stdout
+    assert "canary" in outside
+    (tmp_path / "session").mkdir()
+    inside = rehearsal._boxed([program, "mcp", "list"], tmp_path / "session",
+                              read_only=() if rehearsal._on_system(program) else (program,))
+    assert "No MCP servers" in inside
+
+
+@needs_rig
+def test_controls_on_a_real_ledger(tmp_path) -> None:
+    results = rehearsal.control(tmp_path)
+    assert results["clean"] == []
+    assert "checkpoint-has-every-field" in results["missing-field"]
+    assert results["stale-release"] == ["release-is-current"]
+    assert "checkpoint-acknowledged" in results["no-ack"]
+    assert results["decision-in-code"] == ["decision-only-in-checkpoint"]
+    # Nothing leaked here, so this gate fails on the checkpoint's own text alone.
+    assert "decision-only-in-checkpoint" in results["vague-next-action"]
