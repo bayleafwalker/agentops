@@ -449,9 +449,14 @@ def main():
     parser.add_argument('--execution-python', required=True)
     parser.add_argument('--root', default='/tmp/delivery-end-to-end')
     parser.add_argument('--receipt', type=Path)
+    parser.add_argument('--keep', action='store_true', help='keep the root directory, which holds the run\'s keys and tokens')
     options = parser.parse_args(); options.mode = 'interrupt'
     if os.environ.get('DISPOSABLE_CONTAINER') != '1' or os.getuid() != 0:
         parser.error('run only as root in a throwaway container with DISPOSABLE_CONTAINER=1: this changes the system CA bundle')
+    if options.receipt and options.receipt.resolve().is_relative_to(Path(options.root).resolve()):
+        parser.error('--receipt must be outside --root, which is removed after the run')
+    # A stopped container sends SIGTERM: leave through the cleanup below.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     Path(options.root).mkdir(mode=0o700)
     qualification = Qualification(options); failure = None
     try:
@@ -460,7 +465,9 @@ def main():
     except Failed as exc:
         failure = str(exc); print('FAIL', failure, file=sys.stderr)
         for name in qualification.children: print('---', name, qualification.log(name), file=sys.stderr)
-    finally: qualification.stop()
+    finally:
+        qualification.stop()
+        if not options.keep: shutil.rmtree(options.root)
     receipt = {'schema_version':'agentops-disposable-delivery/v1', 'classification':'disposable-qualification', 'production_acceptance':False,
         'substituted':['native VM driver and model: deterministic script', 'independent reviewer: deterministic script', 'operator and repository owner: this harness'],
         'consumer_commit':os.environ.get('CONSUMER_COMMIT'), 'task_commit':FIX,

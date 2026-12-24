@@ -274,6 +274,20 @@ def tree_entries(repo, commit):
     return [entry for entry in git(repo, 'ls-tree', '-rz', commit).split(b'\0') if entry]
 
 
+def check_links(root, commit):
+    """Refuse a checkout whose symlinks lead outside it or into its Git metadata."""
+    root = Path(root).resolve()
+    for entry in tree_entries(root, commit):
+        if entry.startswith(b'120000 '):
+            target = Path(os.path.realpath(root/os.fsdecode(entry.split(b'\t', 1)[1])))
+            need(target.is_relative_to(root) and not target.is_relative_to(root/'.git'), 'candidate-file-mode-denied')
+
+
+def ended_unsuccessfully(run):
+    return run['state'] in ('failed','cancelled','blocked') and all(
+        a['state'] in ('uncertain','interrupted','failed','cancelled','activation_cancelled','ineligible') for a in run['attempts'])
+
+
 def import_candidate(root, remote, data, bundle, allowed_areas):
     """Build a new clean checkout from canonical base and exact retained bundle."""
     root = Path(root)
@@ -283,6 +297,7 @@ def import_candidate(root, remote, data, bundle, allowed_areas):
              and git(root, 'rev-parse', 'HEAD').decode().strip() == data['tip_sha']
              and git(root, 'symbolic-ref', '--short', 'HEAD').decode().strip() == branch
              and not git(root, 'status', '--porcelain', '--untracked-files=all'), 'existing-checkout-requires-reconciliation')
+        check_links(root, data['tip_sha'])  # an earlier import may have been refused after its checkout
         return branch
     root.mkdir(mode=0o700)
     git(root, 'init', '-b', 'main')
@@ -319,9 +334,7 @@ def import_candidate(root, remote, data, bundle, allowed_areas):
     need(base_links.issuperset(links), 'candidate-file-mode-denied')
     branch = 'dispatch/run-' + digest(data)[:16]
     git(root, 'checkout', '-b', branch, data['tip_sha'])
-    for entry in links:
-        target = Path(os.path.realpath(root/os.fsdecode(entry.split(b'\t', 1)[1])))
-        need(target.is_relative_to(root.resolve()), 'candidate-file-mode-denied')
+    check_links(root, data['tip_sha'])
     need(not git(root, 'status', '--porcelain', '--untracked-files=all'), 'candidate-checkout-dirty')
     return branch
 
@@ -413,15 +426,25 @@ class RepositoryDelivery:
         need(run['id'] == execution_id and run.get('idempotency_key') == task['submission_key']
              and run['repository_id'] == self.spec['repository_id']
              and run['workspace_id'] == params['workspace_id'], 'execution-source-mismatch')
-        need(run['state'] in ('failed','cancelled','blocked')
-             and all(a['state'] in ('uncertain','interrupted','failed','cancelled','activation_cancelled','ineligible')
-                     for a in run['attempts']), 'reexecution-predecessor-unresolved')
+        need(ended_unsuccessfully(run), 'reexecution-predecessor-unresolved')
         entry = {'work_run_id':task.get('submission_run_id'), 'execution_id':execution_id,
                  'submission_key':task['submission_key'], 'work_stop':task.get('work_stop'), 'run':run}
         return self.save(task, 'PLANNED', execution_history=[*history, entry], execution_id=None, submission=None,
                          submission_key=None, submission_run_id=None, attempt=None, cause=None, resume=None,
                          waiting_cause=None, work_stop=None, cancellation_intent=None, cancellation_state=None,
                          cancellation_receipt=None)
+
+    def no_other_execution(self, task):
+        """Refuse to submit while another successor's execution of the same work may still count.
+
+        The work owner allows several successors of one run. The preview ID is the
+        same for each of them, so the execution owner's list shows their runs.
+        """
+        runs = self.execution.call('GET', '/runs', params={'workspace_id':self.spec['packet']['workspace_id'], 'limit':500})['runs']
+        reconciled = {row['execution_id'] for row in task['execution_history']}
+        need(all(run['preview_id'] != task['submission']['preview_id'] or run['id'] in reconciled
+                 or run['idempotency_key'] == task['submission_key'] or ended_unsuccessfully(run) for run in runs),
+             'another-execution-of-this-work')
 
     def submission_key(self):
         return 'delivery-' + digest({'run':self.spec['run_id'], 'packet':self.spec['packet']})
@@ -550,6 +573,7 @@ class RepositoryDelivery:
             self.current()
             task = self.store.tasks()[0]
             if not task.get('execution_id'):
+                if task.get('execution_history'): self.no_other_execution(task)
                 run = self.execution.call('POST', '/runs', json=task['submission'],
                     headers={'Idempotency-Key':task['submission_key']})['run']
                 need(run['preview_id'] == task['submission']['preview_id'], 'execution-submission-mismatch')

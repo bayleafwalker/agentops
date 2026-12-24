@@ -93,7 +93,8 @@ class DeliveryArtifactTests(unittest.TestCase):
         git(source, 'bundle', 'create', str(bundle), 'refs/heads/candidate', '^'+base)
         patch = git(source, 'diff', '--no-ext-diff', '--no-textconv', '--binary', '--no-renames', base, tip, '--')
         data = {'base_sha':base, 'tip_sha':tip, 'patch_sha256':hashlib.sha256(patch).hexdigest()}
-        return import_candidate(self.root/(name+'-checkout'), str(source), data, bundle.read_bytes(), ['src'])
+        self.last_import = (self.root/(name+'-checkout'), str(source), data, bundle.read_bytes(), ['src'])
+        return import_candidate(*self.last_import)
 
     def test_unchanged_canonical_symlink_inside_the_checkout_is_accepted(self):
         self.assertTrue(self.import_links('kept', {'src/link':'value.txt', 'up':'src/value.txt'}, {'src/link':'value.txt', 'up':'src/value.txt'}))
@@ -102,10 +103,13 @@ class DeliveryArtifactTests(unittest.TestCase):
         for name, base, tip in (('added', {}, {'src/link':'value.txt'}),
                                 ('retargeted', {'src/link':'value.txt'}, {'src/link':'other.txt'}),
                                 ('relative-escape', {'src/link':'../../outside'}, {'src/link':'../../outside'}),
+                                ('git-metadata', {'src/link':'../.git/config'}, {'src/link':'../.git/config'}),
                                 ('chained-escape', {'src/a':'..', 'src/b':'a/../outside'}, {'src/a':'..', 'src/b':'a/../outside'}),
                                 ('absolute-escape', {'src/link':'/etc/passwd'}, {'src/link':'/etc/passwd'})):
-            with self.subTest(name), self.assertRaisesRegex(DeliveryError, 'file-mode-denied'):
-                self.import_links(name, base, tip)
+            with self.subTest(name):
+                with self.assertRaisesRegex(DeliveryError, 'file-mode-denied'): self.import_links(name, base, tip)
+                # The next controller tick finds what the refused import left behind.
+                with self.assertRaises(DeliveryError): import_candidate(*self.last_import)
 
     def successor(self, *, run=None, **task):
         """A continuation bound to work-run-2 whose first execution was interrupted."""
@@ -138,6 +142,35 @@ class DeliveryArtifactTests(unittest.TestCase):
         self.assertEqual(adapter.reexecute_after('lost'), task)  # a repeated invocation changes nothing
         self.assertEqual(adapter.calls, calls)
         self.assertEqual([c for c in calls if c != 'current'], [('GET', '/runs/lost')])
+
+    def test_reexecution_is_not_submitted_beside_another_successors_execution(self):
+        for sibling, refused in (({'state':'running'}, True), ({'state':'completed'}, True), ({'state':'queued', 'attempts':[]}, True),
+                                 ({'state':'blocked', 'attempts':[{'id':'a', 'state':'running'}]}, True),
+                                 ({'state':'failed', 'attempts':[{'id':'a', 'state':'failed'}]}, False),
+                                 ({'state':'running', 'preview_id':'other-work'}, False)):
+            adapter = self.successor(); adapter.spec['packet']['executor_id'] = 'vm'; adapter.spec['sovite_principal'] = 'principal'
+            adapter.owner_run['idempotency_key'] = adapter.store.tasks()[0]['submission_key']
+            adapter.reexecute_after('lost')
+            preview = digest({'packet':adapter.spec['packet'], 'principal':'principal'})
+            lost = dict(adapter.owner_run, preview_id=preview); posted = []
+            other = {'id':'other', 'idempotency_key':'delivery-other', 'preview_id':preview, 'attempts':[], **sibling}
+            class Execution:
+                def call(self, method, path, **kwargs):
+                    if path == '/capabilities':
+                        return {'executors':[{'id':'vm', 'launch_supported':True, 'availability':'available', 'repository_ids':['project']}]}
+                    if method == 'POST':
+                        posted.append(kwargs['headers']['Idempotency-Key'])
+                        return {'run':{'id':'new', 'preview_id':preview}}
+                    if path == '/runs': return {'runs':[lost, other], 'availability':'available'}
+                    return {'run':{'id':'new', 'repository_id':'project', 'state':'running'}}
+            adapter.execution = Execution()
+            adapter.start_worker(adapter.store.tasks()[0]); attempt = adapter.store.tasks()[0]['attempt']
+            with self.subTest(sibling):
+                if refused:
+                    with self.assertRaisesRegex(DeliveryError, 'another-execution-of-this-work'): adapter.status(attempt)
+                    self.assertEqual(posted, [])
+                else:
+                    self.assertIsNone(adapter.status(attempt)); self.assertEqual(posted, [adapter.submission_key()])
 
     def test_successor_reexecutes_after_a_stale_controller_cancelled_the_lost_run(self):
         adapter = self.successor(run={'state':'cancelled', 'attempts':[]}, cause='stale-work-run', work_stop='stale-work-run',
