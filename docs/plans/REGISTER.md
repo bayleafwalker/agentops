@@ -12,7 +12,7 @@ document did not name. Read this before treating any plan as direction;
 `python3 scripts/plan_register.py --check` fails when a plan file is
 missing from it.
 
-Counts: proposed 23, accepted 29, active 21, superseded 9, rejected 1, archived 16, reference 18.
+Counts: proposed 22, accepted 29, active 22, superseded 9, rejected 1, archived 16, reference 18.
 
 | Plan | Status | Declared | Owner | Work ref | Successor | Last verified | Justification |
 |---|---|---|---|---|---|---|---|
@@ -35,7 +35,7 @@ Counts: proposed 23, accepted 29, active 21, superseded 9, rejected 1, archived 
 | [docs/plans/2026-09-27-vuoro-cloud-ux-workflow-and-docs.md](2026-09-27-vuoro-cloud-ux-workflow-and-docs.md) | proposed | proposal (read-only ideation pass, session bef3ec08). Nothing here is adopted; §4 items ar… | vuoro-cloud (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/2026-10-03-s4-evidence-home-preparation.md](2026-10-03-s4-evidence-home-preparation.md) | proposed | proposed preparation, 2026-10-03, for served agentops#2485. | agentops (default-assigned 2026-11-07) | agentops#2485 | - | 2026-11-07 | - |
 | [docs/plans/2026-10-06-mi1-implementation-packet.md](2026-10-06-mi1-implementation-packet.md) | archived | - | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | MI-1 delivered with bounded served acceptance (target-state MI-1 delivery amendment, 2026-10-09); retained as the delivery packet |
-| [docs/plans/2026-10-10-native-skill-observation-coverage.md](2026-10-10-native-skill-observation-coverage.md) | proposed | proposed design (2026-10-10). Served items: | agentops (default-assigned 2026-11-07) | agentops#2488 | - | 2026-11-07 | - |
+| [docs/plans/2026-10-10-native-skill-observation-coverage.md](2026-10-10-native-skill-observation-coverage.md) | active | active. Slash-load recording landed on 2026-12-24 (PR 599); manifest retirement is open. | agentops (default-assigned 2026-11-07) | agentops#2488 | - | 2026-12-24 | - |
 | [docs/plans/2026-10-11-agent-systems-w39-w41.md](2026-10-11-agent-systems-w39-w41.md) | proposed | proposed adoption plan, 2026-10-11; requested planning and backlog | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/2026-10-13-vuoro-cloud-ui-copy-and-onboarding-plan.md](2026-10-13-vuoro-cloud-ui-copy-and-onboarding-plan.md) | proposed | planning proposal, implementation-ready slices; not deployment approval. | vuoro-cloud (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/2026-10-13-vuoro-guide-and-knowledge-entry-site.md](2026-10-13-vuoro-guide-and-knowledge-entry-site.md) | proposed | planning proposal; no implementation, publication or deployment. | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
@@ -58,7 +58,7 @@ Counts: proposed 23, accepted 29, active 21, superseded 9, rejected 1, archived 
 | [docs/plans/agentops/2026-10-17-estate-evolution-plan.md](agentops/2026-10-17-estate-evolution-plan.md) | accepted | accepted planning scope from the operator's 2026-10-17 instruction: | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/2026-10-18-estate-contract-architecture-discovery.md](agentops/2026-10-18-estate-contract-architecture-discovery.md) | superseded | superseded | agentops (default-assigned 2026-11-07) | - | ../architecture/2026-10-21-ec00-contract-stack-adr.md | 2026-11-07 | superseded by the operator selection of TypeSpec to OpenAPI |
 | [docs/plans/agentops/2026-10-18-estate-contract-rewrite.md](agentops/2026-10-18-estate-contract-rewrite.md) | accepted | user-requested requirements baseline, 18 October 2026. The estate-wide destination is acce… | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
-| [docs/plans/agentops/2026-10-18-kaos-2028-roadmap.md](agentops/2026-10-18-kaos-2028-roadmap.md) | accepted | operator-requested planning scope, 18 October 2026. This records the request to backcast t… | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
+| [docs/plans/agentops/2026-10-18-kaos-2028-roadmap.md](agentops/2026-10-18-kaos-2028-roadmap.md) | accepted | operator-requested planning scope, 18 October 2026. This records the request to backcast t… | agentops (default-assigned 2026-11-07) | - | - | 2026-12-24 | - |
 | [docs/plans/agentops/2026-10-18-operator-actions.md](agentops/2026-10-18-operator-actions.md) | accepted | user-requested planning refinement, 18 October 2026. This specifies planned work; it does … | agentops (default-assigned 2026-11-07) | vuoro-cloud#2682 | - | 2026-11-07 | - |
 | [docs/plans/agentops/2026-10-24-autonomous-investigation-implementation.md](agentops/2026-10-24-autonomous-investigation-implementation.md) | proposed | Candidate source implementation. This delivery was built from the | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/2026-10-24-portable-agent-workflows.md](agentops/2026-10-24-portable-agent-workflows.md) | proposed | proposed | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |

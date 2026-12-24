@@ -433,12 +433,13 @@ class SessionBindingV0(unittest.TestCase):
         skill.write_text("on disk")
         self._write(self.PROMPT, self._command("my-skill"),
                     {"type": "attachment"}, self._expansion("SECRET BODY"),
-                    self._command("plug:in", "c2"), self._expansion("other", "c2"))
+                    self._command("plug:in", "c2", args=""), self._expansion("other", "c2"))
         self._scan()
         instructions = self._scan()  # a re-scan adds nothing
 
         first, second = instructions["skills"]
-        self.assertEqual(first["loaded_sha256"], hashlib.sha256(b"SECRET BODY").hexdigest())
+        self.assertIsNone(first["loaded_sha256"])  # it had arguments, which a digest would betray
+        self.assertEqual(second["loaded_sha256"], hashlib.sha256(b"other").hexdigest())
         self.assertEqual(first["sha256"], hashlib.sha256(b"on disk").hexdigest())
         self.assertEqual(first["transcript_ref"], "slash.jsonl:4")
         self.assertEqual((first["observed_via"], first["loaded_at"]),
@@ -451,6 +452,50 @@ class SessionBindingV0(unittest.TestCase):
         self.assertEqual(self._read()["status"], "loaded")
         self.assertEqual(schema_check.validate(self._binding("slash"),
                                                json.loads(SCHEMA.read_text())), [])
+
+    def test_a_digest_is_stored_only_for_a_load_without_arguments(self):
+        self._session()
+        bare = self._command("no-args-element", "c3")
+        bare["message"]["content"] = "<command-name>/no-args-element</command-name>"
+        loose = self._command("loose-text", "c5")
+        loose["message"]["content"] = "<command-name>/loose-text</command-name> my words"
+        late = self._command("arguments-line", "c6", args="")
+        unknown = self._command("unknown-element", "c7", args="")
+        unknown["message"]["content"] = ("<command-name>/unknown-element</command-name>"
+                                         "<command-input>my words</command-input>")
+        message = self._command("message-text", "c8", args="")
+        message["message"]["content"] = ("<command-message>message-text my words"
+                                         "</command-message><command-name>/message-text</command-name>")
+        harness = self._command("harness", "c9", args="")
+        harness["message"]["content"] = ("<command-message>harness</command-message>"
+                                         "<command-name>harness</command-name>"
+                                         "<skill-format>true</skill-format>")
+        self._write(self._command("blank", "c1", args=" \n"), self._expansion("a", "c1"),
+                    self._command("multi", "c2", args="one\ntwo <b>"), self._expansion("b", "c2"),
+                    bare, self._expansion("c", "c3"),
+                    self._command("typed", "c4", args="x <command-args></command-args>"),
+                    self._expansion("d", "c4"), loose, self._expansion("e", "c5"),
+                    late, self._expansion("body\n\nARGUMENTS: my words", "c6"),
+                    unknown, self._expansion("f", "c7"), message, self._expansion("g", "c8"),
+                    harness, self._expansion("h", "c9"))
+        digests = {s["name"]: s["loaded_sha256"] for s in self._scan()["skills"]}
+        self.assertEqual(digests, {"blank": hashlib.sha256(b"a").hexdigest(),
+                                   "no-args-element": hashlib.sha256(b"c").hexdigest(),
+                                   "multi": None, "typed": None, "loose-text": None,
+                                   "arguments-line": None, "unknown-element": None,
+                                   "message-text": None,
+                                   "harness": hashlib.sha256(b"h").hexdigest()})
+        self.assertEqual(self._read()["status"], "loaded")
+
+    def test_a_rescan_after_the_skill_file_changed_adds_no_duplicate(self):
+        self._session()
+        skill = self.cwd / ".claude" / "skills" / "my-skill" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("one")
+        self._write(self._command("my-skill"), self._expansion(), self._command("late", "c2"))
+        self.assertEqual(len(self._scan()["skills"]), 1)  # incomplete: "late" has no result yet
+        skill.write_text("two")
+        self.assertEqual(len(self._scan()["skills"]), 1)
 
     def test_records_that_are_not_slash_loads_add_nothing(self):
         self._session()
