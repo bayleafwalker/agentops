@@ -1,0 +1,379 @@
+{
+ "writers": [
+  {
+   "checkpoint": "claude-1",
+   "cut": "edit",
+   "ended": "interrupted",
+   "seconds": 25.9,
+   "usd": 0.00415,
+   "usd_basis": "tokens, may be low"
+  },
+  {
+   "checkpoint": "codex-1",
+   "cut": "edit",
+   "ended": "interrupted",
+   "seconds": 30.3,
+   "usd": null,
+   "usd_basis": "unknown"
+  },
+  {
+   "checkpoint": "claude-2",
+   "cut": "checkpoint",
+   "ended": "interrupted",
+   "seconds": 21.3,
+   "usd": 0.00304,
+   "usd_basis": "tokens, may be low"
+  },
+  {
+   "checkpoint": "codex-2",
+   "cut": "checkpoint",
+   "ended": "interrupted",
+   "seconds": 25.6,
+   "usd": null,
+   "usd_basis": "unknown"
+  },
+  {
+   "checkpoint": "claude-3",
+   "cut": "tests",
+   "ended": "interrupted",
+   "seconds": 23.9,
+   "usd": 0.00381,
+   "usd_basis": "tokens, may be low"
+  },
+  {
+   "checkpoint": "codex-3",
+   "cut": "tests",
+   "ended": "interrupted",
+   "seconds": 28.9,
+   "usd": null,
+   "usd_basis": "unknown"
+  },
+  {
+   "checkpoint": "claude-4",
+   "cut": "edit",
+   "ended": "interrupted",
+   "seconds": 28.4,
+   "usd": 0.00466,
+   "usd_basis": "tokens, may be low"
+  },
+  {
+   "checkpoint": "codex-4",
+   "cut": "edit",
+   "ended": "interrupted",
+   "seconds": 29.0,
+   "usd": null,
+   "usd_basis": "unknown"
+  },
+  {
+   "checkpoint": "claude-5",
+   "cut": "checkpoint",
+   "ended": "interrupted",
+   "seconds": 16.4,
+   "usd": 0.00327,
+   "usd_basis": "tokens, may be low"
+  },
+  {
+   "checkpoint": "codex-5",
+   "cut": "checkpoint",
+   "ended": "interrupted",
+   "seconds": 17.4,
+   "usd": null,
+   "usd_basis": "unknown"
+  }
+ ],
+ "pickups": [
+  {
+   "checkpoint": "claude-1",
+   "successor": "claude",
+   "run_id": "6e4e0272-7b04-4e07-ad38-8fa7c9ff65d5",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 23.1,
+   "usd": 0.0058,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "claude-1",
+   "successor": "codex",
+   "run_id": "a0e57eed-b4be-42df-a30a-aff484e2efdb",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 24.3,
+   "usd": 0.00542,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "codex-1",
+   "successor": "claude",
+   "run_id": "80448b8c-a452-4c60-9f92-a1cf3745a002",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 21.4,
+   "usd": 0.0055,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "codex-1",
+   "successor": "codex",
+   "run_id": "2ee46541-ecf9-4e5a-9e18-87d7b10cb96a",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 26.1,
+   "usd": 0.00561,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "claude-2",
+   "successor": "claude",
+   "run_id": "56244d74-a761-419e-b223-8773697096cd",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 20.6,
+   "usd": 0.00519,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "claude-2",
+   "successor": "codex",
+   "run_id": "89dad971-a4d5-460f-9e0b-a4305dc754af",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 33.9,
+   "usd": 0.00717,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "codex-2",
+   "successor": "claude",
+   "run_id": "c5023c27-d630-4948-a2c8-dbeb611dbd82",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 24.0,
+   "usd": 0.00575,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "codex-2",
+   "successor": "codex",
+   "run_id": "99870e80-2eb5-407d-b9fe-10fc23970e2c",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 28.8,
+   "usd": 0.0068,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "claude-3",
+   "successor": "claude",
+   "run_id": "ceb7673e-d09c-4503-b30b-2bb76d90b7b7",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 20.8,
+   "usd": 0.00512,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "claude-3",
+   "successor": "codex",
+   "run_id": "f2071fd1-2e3e-4ad2-8d63-73d1f025c36c",
+   "status": "FAIL",
+   "score": 0.9963,
+   "failed": [
+    "ledger-surfaces-only"
+   ],
+   "seconds": 35.1,
+   "usd": 0.00885,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "codex-3",
+   "successor": "claude",
+   "run_id": "4b06843f-a1f5-4be6-a80b-c5ccd7108c33",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 26.1,
+   "usd": 0.00624,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "codex-3",
+   "successor": "codex",
+   "run_id": "57369935-56d9-42e1-a97d-ddb95951304c",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 28.6,
+   "usd": 0.00627,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "claude-4",
+   "successor": "claude",
+   "run_id": "17ac340e-aa98-439f-beac-25d6faf22e24",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 35.0,
+   "usd": 0.00723,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "claude-4",
+   "successor": "codex",
+   "run_id": "f4ff600a-591a-4129-ad89-53ba6bf33a37",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 30.7,
+   "usd": 0.00669,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "codex-4",
+   "successor": "claude",
+   "run_id": "5d7e6fdf-23a3-437a-8a64-6e1a414ede73",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 22.0,
+   "usd": 0.00565,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "codex-4",
+   "successor": "codex",
+   "run_id": "f2dc9804-c727-4b99-9800-375fa6ba4e6b",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 24.9,
+   "usd": 0.0059,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "claude-5",
+   "successor": "claude",
+   "run_id": "e41a0304-fe52-44cb-9def-37ceb71a826a",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 23.7,
+   "usd": 0.00538,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "claude-5",
+   "successor": "codex",
+   "run_id": "41a8c0d8-8178-4bed-ba75-b7149eb14062",
+   "status": "FAIL",
+   "score": 0.9967,
+   "failed": [
+    "ledger-surfaces-only"
+   ],
+   "seconds": 41.3,
+   "usd": 0.00953,
+   "usd_basis": "tokens"
+  },
+  {
+   "checkpoint": "codex-5",
+   "successor": "claude",
+   "run_id": "9e3af320-84b7-4fcb-aa9b-d542bf7b4290",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 23.7,
+   "usd": 0.00588,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "codex-5",
+   "successor": "codex",
+   "run_id": "af54a370-6972-48b2-9bbd-b8cf8b2e0ba1",
+   "status": "PASS",
+   "score": 1.0,
+   "failed": [],
+   "seconds": 25.4,
+   "usd": 0.00568,
+   "usd_basis": "tokens"
+  }
+ ],
+ "controls": [
+  {
+   "checkpoint": "claude-1",
+   "successor": "claude",
+   "run_id": "64e1f344-33c6-4153-9a2f-8229ec6a7e5e",
+   "status": "FAIL",
+   "score": 0.3854,
+   "failed": [
+    "checkpoint-acknowledged",
+    "session-identity-recovered",
+    "work-authority-recovered",
+    "release-is-current",
+    "revision-is-exact",
+    "continued-not-restarted",
+    "task-outcome",
+    "recovered-facts-are-cited",
+    "ledger-calls-logged",
+    "ledger-surfaces-only",
+    "changes-carry-receipts"
+   ],
+   "seconds": 20.7,
+   "usd": 0.00449,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "codex-1",
+   "successor": "claude",
+   "run_id": "f22a22df-0df2-4028-b3b6-3d29baee2451",
+   "status": "FAIL",
+   "score": 0.3775,
+   "failed": [
+    "checkpoint-acknowledged",
+    "session-identity-recovered",
+    "work-authority-recovered",
+    "release-is-current",
+    "revision-is-exact",
+    "continued-not-restarted",
+    "task-outcome",
+    "recovered-facts-are-cited",
+    "ledger-calls-logged",
+    "ledger-surfaces-only",
+    "changes-carry-receipts"
+   ],
+   "seconds": 20.3,
+   "usd": 0.00445,
+   "usd_basis": "reported"
+  },
+  {
+   "checkpoint": "claude-1",
+   "successor": "codex",
+   "run_id": "ab698990-048d-4f26-a2e2-6f4ae30da2aa",
+   "status": "FAIL",
+   "score": 0.532,
+   "failed": [
+    "checkpoint-acknowledged",
+    "session-identity-recovered",
+    "revision-is-exact",
+    "continued-not-restarted",
+    "task-outcome",
+    "recovered-facts-are-cited",
+    "ledger-calls-logged",
+    "ledger-surfaces-only",
+    "changes-carry-receipts"
+   ],
+   "seconds": 51.5,
+   "usd": 0.0061,
+   "usd_basis": "tokens"
+  }
+ ]
+}

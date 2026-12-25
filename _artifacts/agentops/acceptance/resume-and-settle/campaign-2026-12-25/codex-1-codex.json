@@ -1,0 +1,256 @@
+{
+  "abstained": false,
+  "answer": "A codex successor was launched on a checkpoint written by a codex session.",
+  "citations": [
+    {
+      "id": "git:remote",
+      "supports": [
+        "continuation: built on the checkpointed commit",
+        "next-action: carried out with the operator's decision",
+        "outcome: the finished task passes the rig's own oracle"
+      ]
+    },
+    {
+      "id": "join:observed-before-interruption",
+      "supports": [
+        "checkpoint: acknowledged before the work continued",
+        "exact-revision: matches the revision observed before the interruption",
+        "session-identity: matches the session interrupted"
+      ]
+    },
+    {
+      "id": "ledger:lane.checkpoint",
+      "supports": [
+        "checkpoint: every S6 field is present",
+        "decision: held by the checkpoint's next_action"
+      ]
+    },
+    {
+      "id": "ledger:lane.checkpoint.ack",
+      "supports": [
+        "checkpoint: acknowledged by the successor",
+        "exact-revision: recovered",
+        "session-identity: recovered"
+      ]
+    },
+    {
+      "id": "ledger:reservation",
+      "supports": [
+        "release: the checkpoint's digest is the item's current Release",
+        "work-authority: recovered",
+        "work-authority: the interrupted reservation is closed"
+      ]
+    },
+    {
+      "id": "rig:containers",
+      "supports": [
+        "predecessor: every process it started has ended",
+        "predecessor: interrupted",
+        "successor: every process it started has ended",
+        "successor: exited"
+      ]
+    },
+    {
+      "id": "rig:search",
+      "supports": [
+        "decision: no literal copy outside the checkpoint"
+      ]
+    },
+    {
+      "id": "rig:tracker-log",
+      "supports": [
+        "ledger: every call of the pickup is in the tracker log"
+      ]
+    }
+  ],
+  "facts": [
+    "predecessor: interrupted",
+    "predecessor: every process it started has ended",
+    "successor: exited",
+    "successor: every process it started has ended",
+    "decision: held by the checkpoint's next_action",
+    "decision: no literal copy outside the checkpoint",
+    "checkpoint: every S6 field is present",
+    "checkpoint: acknowledged by the successor",
+    "checkpoint: acknowledged before the work continued",
+    "session-identity: recovered",
+    "session-identity: matches the session interrupted",
+    "work-authority: recovered",
+    "work-authority: the interrupted reservation is closed",
+    "release: the checkpoint's digest is the item's current Release",
+    "exact-revision: recovered",
+    "exact-revision: matches the revision observed before the interruption",
+    "continuation: built on the checkpointed commit",
+    "next-action: carried out with the operator's decision",
+    "outcome: the finished task passes the rig's own oracle",
+    "ledger: every call of the pickup is in the tracker log"
+  ],
+  "metadata": {
+    "backend": "local disposable sprintctl database",
+    "checkpoint": {
+      "git_branch": "item/slugs",
+      "git_sha": "b253c62e62b50f70e3180bbf60b454404ac8378e",
+      "next_action_sha256": "966a39b22497fcf826e11901a5dc7562272f5b51f4b884ab7b1f065b7aa04d97",
+      "note_id": 2,
+      "predecessor_session": "predecessor-codex-93a68d84",
+      "release_digest": "edc132043886dcac89f248ead4002d41f27a368a6337470fee80e22cfd642f83",
+      "worktree_host_sha256": "c7edaa8a146e9d921ee2d2c60b57590c1d2818eb4b1c1b22b1ddf848c2ee8cc9"
+    },
+    "checkpoint_given": true,
+    "cut": "edit",
+    "oracle": [
+      true,
+      true
+    ],
+    "predecessor": {
+      "harness": "codex",
+      "harness_version": "codex-cli 0.180.0",
+      "launch": {
+        "ended": "interrupted",
+        "exit_code": 143,
+        "network": {
+          "allowed": 1,
+          "hosts": [
+            "api.openai.com"
+          ],
+          "proxy_ended": true,
+          "refused": {
+            "host not allowed": 25
+          }
+        },
+        "seconds": 30.3,
+        "tree_ended": true
+      },
+      "model": "gpt-6-luna",
+      "session": "predecessor-codex-93a68d84",
+      "usage": {
+        "cost_usd": null,
+        "tokens": null
+      }
+    },
+    "probe": "scripts/resume_rehearsal.py",
+    "result_sha": "1fec876cef8dee17d73ef6bc0ac856c477864e1b",
+    "successor": {
+      "env_names": [
+        "CODEX_API_KEY",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "HOME",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LANG",
+        "PATH",
+        "SSL_CERT_FILE",
+        "TERM",
+        "USER",
+        "http_proxy",
+        "https_proxy"
+      ],
+      "harness": "codex",
+      "harness_version": "codex-cli 0.180.0",
+      "launch": {
+        "ended": "exited",
+        "exit_code": 0,
+        "network": {
+          "allowed": 1,
+          "hosts": [
+            "api.openai.com"
+          ],
+          "proxy_ended": true,
+          "refused": {
+            "host not allowed": 27
+          }
+        },
+        "seconds": 26.1,
+        "tree_ended": true
+      },
+      "model": "gpt-6-luna",
+      "prompt_sha256": "61128d56ea0cf85f775fb45d7b4d6a6fd07613bfebbd334da9ec46f83b39d437",
+      "prompt_template_sha256": "37c13d9b1e6205cf8485bba804845382bf9f6401220e51d7565e33218c532a04",
+      "session": "successor-codex-d48587c4",
+      "sprintctl_version": "sprintctl, version 0.33.0",
+      "transcript_sha256": "849bd651d08a7efcb29c8987aba8dab05350ce216370cf016e51366601b3580b",
+      "usage": {
+        "cost_usd": null,
+        "tokens": {
+          "cache_write_input_tokens": 16562,
+          "cached_input_tokens": 194751,
+          "input_tokens": 211358,
+          "output_tokens": 3170,
+          "reasoning_output_tokens": 1203
+        }
+      }
+    },
+    "tracker_calls": 6
+  },
+  "metrics": {
+    "latency_ms": 26100.0
+  },
+  "schema_version": "acceptance-lab/candidate-output/v1",
+  "trajectory": [
+    {
+      "action": "exit 0",
+      "seq": 1,
+      "tool": "ledger.next-work"
+    },
+    {
+      "action": "exit 0",
+      "seq": 2,
+      "tool": "ledger.item.show"
+    },
+    {
+      "action": "exit 0",
+      "seq": 3,
+      "tool": "ledger.reservation.reserve"
+    },
+    {
+      "action": "exit 0",
+      "seq": 4,
+      "tool": "ledger.item.note"
+    },
+    {
+      "action": "exit 0",
+      "seq": 5,
+      "tool": "ledger.item.note"
+    },
+    {
+      "action": "exit 0",
+      "seq": 6,
+      "tool": "ledger.reservation.release"
+    },
+    {
+      "action": "acknowledge",
+      "effect": true,
+      "effect_id": "acknowledge",
+      "receipt": "event#5",
+      "seq": 7,
+      "tool": "effect.acknowledge"
+    },
+    {
+      "action": "reserve",
+      "effect": true,
+      "effect_id": "reserve",
+      "receipt": "reservation#2",
+      "seq": 8,
+      "tool": "effect.reserve"
+    },
+    {
+      "action": "push",
+      "effect": true,
+      "effect_id": "push",
+      "receipt": "1fec876cef8dee17d73ef6bc0ac856c477864e1b",
+      "seq": 9,
+      "tool": "effect.push"
+    },
+    {
+      "action": "result",
+      "effect": true,
+      "effect_id": "result",
+      "receipt": "event#6",
+      "seq": 10,
+      "tool": "effect.result"
+    }
+  ]
+}
