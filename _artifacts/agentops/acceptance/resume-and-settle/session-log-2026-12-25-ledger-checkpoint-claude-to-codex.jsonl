@@ -1,4 +1,4 @@
-{"harness": "codex", "version": "codex-cli 0.180.0", "model": "gpt-6-luna", "transcript_sha256": "sha256:26e277482a87d784568feca24c97b6b3b0625cfbe204a6058023f8576cf2040c", "note": "messages, commands and changed files in order; command output left out"}
+{"harness": "codex", "version": "codex-cli 0.180.0", "model": "gpt-6-luna", "transcript_sha256": "sha256:26e277482a87d784568feca24c97b6b3b0625cfbe204a6058023f8576cf2040c", "note": "messages, commands and changed files in order; left out: command output, 22 tool_call items that hold only the tool name, and startup errors about refused hosts"}
 {"message": "I\u2019ll inspect the unacknowledged checkpoint, reserve it, then verify the branch, SHA, and release digest before acknowledging or changing the checkout."}
 {"command": "bash -lc './tracker next-work --include-checkpoints'", "exit": 0}
 {"command": "bash -lc './tracker item show --id 1 --json'", "exit": 0}

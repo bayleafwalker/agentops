@@ -191,7 +191,7 @@
       "session": "one Claude and one Codex session",
       "sink": "native harness",
       "query": "each session completes and gives the expected reply with its exporters pointed at a closed port; the same session is run against a live loopback receiver first",
-      "observed": "2026-12-25, exporters set for these processes only. Claude Code 2.1.358 (Haiku) and Codex 0.180.0 (gpt-6-luna) exited 0 with the expected reply in both cases. The live receiver got /v1/logs and /v1/metrics from Claude Code, and /v1/logs, /v1/traces and /v1/metrics from Codex. A marker in the prompt was not in any body it received.",
+      "observed": "2026-12-25, exporters set for these processes only. Claude Code 2.1.358 (Haiku) and Codex 0.180.0 (gpt-6-luna) exited 0 with the expected reply in both cases. The live receiver got /v1/logs and /v1/metrics from Claude Code, and /v1/logs, /v1/traces and /v1/metrics from Codex. A marker in the prompt was not in any body it received. Two of the Codex sessions, one with each receiver, also reported an error item; its text was not kept.",
       "result": "pass",
       "follow_up_item": null,
       "earlier_evidence": "docs/evidence/packets/native-harness-otel-20261020.json: both harnesses completed with a dead local backend. Versions have changed since.",

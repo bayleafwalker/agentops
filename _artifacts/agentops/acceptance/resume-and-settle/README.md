@@ -18,7 +18,7 @@ projections are disposable, and keeping only the projection inverts that.
 | `526391e5` | 3.1.0 | **PASS** | 1.000 | A real Claude session wrote the checkpoint and was cut off; a second one finished the task from it. |
 | `7eb2d3b8` | 3.1.0 | **PASS** | 1.000 | The cross-harness leg: a real Codex session finished the task from the same Claude checkpoint. |
 
-## Why the last two runs exist
+## Why `d7fc543e` and `e7876b67` exist
 
 The first three were scored by an unversioned set of thirteen scorer callables, so
 nothing in them says which judgement produced the verdict — a settlement citing that
@@ -151,9 +151,13 @@ own copy of the ledger and the repository:
 | `7eb2d3b8` | Codex 0.180.0, `gpt-6-luna` | 59 s | about 0.01 USD: its token counts at OpenAI's list price |
 
 The predecessor reported no cost because it was cut off; its token counts suggest less than 0.01
-USD. Both runs passed all 16 checks. The TS-8 tripwire is a Codex or OpenCode session that cannot
-continue a Claude handoff from the checkpoint alone. It did not fire in this run. The Codex
-session's messages and commands are in
+USD. Both runs passed all 16 checks.
+
+The TS-8 tripwire is a Codex or OpenCode session that cannot continue a Claude handoff from the
+checkpoint alone, or the reverse. From Claude to Codex it did not fire. The reverse is untested, so
+TS-8 stays open.
+
+The Codex session's messages and commands are in
 `session-log-2026-12-25-ledger-checkpoint-claude-to-codex.jsonl`: it read the checkpoint, compared
 the Release digest and the branch head with it, acknowledged it and went on with step 2.
 
