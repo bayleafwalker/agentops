@@ -679,5 +679,135 @@ class OwnerRecordTests(Base):
             sb.inventory(self.repo.skill, repo_root=self.repo.root, owner_record={**self.RECORD, "skill": "x"})
 
 
+class DroppedReferenceTests(Base):
+    """A reference never disappears: it is digested, or recorded as unverified."""
+
+    FILES = ("bin/tool", "bin/x.sh", "hooks/g", "policy/allowed", "lib/a", "lib/guide", "tools/gate-a", "x.sh")
+
+    def run_case(self, body: str, rel: str) -> tuple[dict, dict]:
+        base = self.skill(body, **{name: "one\n" for name in self.FILES})
+        self.assertNotEqual(base["dependencies"], [], body)
+        grant = _grant(base, accepted_commands=base["embedded_commands"],
+                       accepted_outside_references=[d["reference"] for d in base["dependencies"]
+                                                    if d["status"] == "outside-repository"],
+                       accepted_dynamic_references=[d["reference"] for d in base["dependencies"]
+                                                    if d["status"] == "pattern-without-match"])
+        return grant, self.change(rel, "two\n")
+
+    def assert_followed(self, cases: list[tuple[str, str]]) -> None:
+        for body, rel in cases:
+            with self.subTest(body):
+                self.tearDown()
+                self.setUp()
+                grant, current = self.run_case(body, rel)
+                self.assertTrue(sb.compare(grant, grant["inventory"])["inherit"], body)
+                self.assertIn("dependency-bytes-changed", self.codes(grant, current))
+
+    def assert_dynamic(self, bodies: list[str]) -> None:
+        for body in bodies:
+            with self.subTest(body):
+                self.tearDown()
+                self.setUp()
+                grant, current = self.run_case(body, "bin/tool")
+                self.assertIn("dynamic", _deps(current).values())
+                self.assertIn("dependency-dynamic", self.codes(grant, current))
+
+    def test_a_project_and_skill_variables_resolve_without_braces(self):
+        self.assert_followed([("Run `$CLAUDE_PROJECT_DIR/bin/tool`.", "bin/tool"),
+                              ("Now: !`$CLAUDE_PROJECT_DIR/hooks/g`", "hooks/g"),
+                              ("Run $CLAUDE_SKILL_DIR/../../bin/tool now.", "bin/tool")])
+
+    def test_a_b_unresolved_variables_are_dynamic_in_prose_and_code(self):
+        self.assert_dynamic(["Run `$REPO/bin/tool`.", "Run <repo>/bin/tool.", "Run `${CLAUDE_PLUGIN_ROOT}/bin/tool`.",
+                             "Run <path to repo>/bin/tool.", "Follow the rules in $REPO/policy/allowed"])
+
+    def test_c_d_globs_without_extension_or_known_directory(self):
+        self.assert_followed([("Read lib/* first.", "lib/a"), ("Run tools/gate-* now.", "tools/gate-a"),
+                              ("Run */tool now.", "bin/tool"), ("Run **/tool now.", "bin/tool"),
+                              ("Run `*.sh` now.", "x.sh"), ("Run every *.sh file.", "x.sh"),
+                              ("Run `gate-*` and `*/gate-*`.", "tools/gate-a")])
+
+    def test_e_surrounding_punctuation_is_stripped(self):
+        self.assert_followed([("Run *bin/tool* now.", "bin/tool"), ("Run _bin/tool_ now.", "bin/tool"),
+                              ("Run **bin/tool** now.", "bin/tool"), ("Read <lib/guide> first.", "lib/guide"), ("Run <code>bin/tool</code>.", "bin/tool"),
+                              ("Run \u201cbin/x.sh\u201d.", "bin/x.sh"), ("Run (_run bin/tool_) now.", "bin/tool"),
+                              ("Open file:///somewhere/checkout/bin/tool now.", "bin/tool")])
+
+    def test_f_shell_punctuation(self):
+        self.assert_followed([("Run `cat <bin/tool`.", "bin/tool"), ("Run `true&&bin/tool`.", "bin/tool"),
+                              ("Run bash:bin/tool now.", "bin/tool"),
+                              ("Compare bin/tool:main.", "bin/tool"), ("Pin bin/tool@v1.", "bin/tool"),
+                              ("Run a+bin/tool now.", "bin/tool"), ("Run \u2192bin/tool now.", "bin/tool"),
+                              ("\u2022bin/tool", "bin/tool")])
+
+    def test_markup_and_redirection_are_not_references(self):
+        base = self.skill("<note>keep</note> and <br/>; run `x 2>/dev/null >&2`, a < b > c, *and/or*, **pass/fail**.")
+        self.assertEqual(base["dependencies"], [])
+
+    def test_patterns_never_match_git_data(self):
+        base = self.skill("Read **/HEAD now.")
+        self.assertEqual(_deps(base), {"**/HEAD": "pattern-without-match"})
+
+
+class MarketplaceTests(Base):
+    """A marketplace entry can add components to the package a grant names."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.base = self.skill("Self-contained.")
+        self.grant = _grant(self.base, package_directory="plugins/pkg")
+        self.packaged = self.repo.root / "plugins" / "pkg" / "skills" / "demo"
+        shutil.copytree(self.repo.skill, self.packaged)
+        self.repo.write("plugins/pkg/.claude-plugin/plugin.json", '{"name": "pkg"}')
+
+    def market(self, *entries: dict, **top) -> dict:
+        self.repo.write(".claude-plugin/marketplace.json",
+                        json.dumps({"name": "m", "owner": {"name": "o"}, "plugins": list(entries), **top}))
+        self.repo.commit()
+        return sb.inventory(self.packaged, repo_root=self.repo.root)
+
+    def test_descriptive_entry_and_unrelated_entry_inherit(self):
+        current = self.market({"name": "pkg", "source": "./plugins/pkg", "category": "c", "tags": []},
+                              {"name": "other", "source": "./plugins/other", "hooks": {}})
+        result = sb.compare(self.grant, current)
+        self.assertTrue(result["inherit"], result["reasons"])
+
+    def test_entry_components_deny_however_the_source_is_written(self):
+        for source, top in (("./plugins/pkg", {}), ("./plugins/pkg/", {}),
+                            ("pkg", {"metadata": {"pluginRoot": "./plugins"}})):
+            for key in ("hooks", "mcpServers", "commands", "dependencies", "somethingNew"):
+                with self.subTest((source, key)):
+                    current = self.market({"name": "pkg", "source": source, key: {}}, **top)
+                    self.assertIn("package-adds-content", self.codes(self.grant, current))
+
+    def test_unresolved_or_unreadable_entry_denies(self):
+        for source in ({"source": "github", "repo": "a/b"}, "./plugins/../plugins/pkg", "pkg", None):
+            with self.subTest(source=source):
+                current = self.market({"name": "pkg", "source": source})
+                self.assertIn("package-adds-content", self.codes(self.grant, current))
+        self.repo.write(".claude-plugin/marketplace.json", "{")
+        self.repo.commit()
+        current = sb.inventory(self.packaged, repo_root=self.repo.root)
+        self.assertIn("package-adds-content", self.codes(self.grant, current))
+
+    def test_changed_entry_denies_a_grant_taken_on_the_package(self):
+        entry = {"name": "pkg", "source": "./plugins/pkg", "hooks": {"Stop": []}}
+        grant = _grant(self.market(entry))
+        self.assertTrue(sb.compare(grant, self.market(entry))["inherit"])
+        current = self.market({**entry, "hooks": {"Stop": [{"matcher": "*"}]}})
+        self.assertIn("package-changed", self.codes(grant, current))
+
+
+class RepositoryRootPackageTests(Base):
+    def test_git_data_and_load_links_do_not_break_a_root_package(self):
+        self.repo.write(".claude-plugin/plugin.json", '{"name": "root"}')
+        self.skill("Self-contained.")
+        grant = _grant(self.repo.inventory())
+        self.repo.commit()
+        result = sb.compare(grant, self.repo.inventory())
+        self.assertTrue(result["inherit"], result["reasons"])
+        self.assertIn(".claude/skills/demo", grant["inventory"]["package"]["additions"])
+
+
 if __name__ == "__main__":
     unittest.main()

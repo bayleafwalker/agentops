@@ -19,14 +19,32 @@ every run.
 | `files[]`, `tree_sha256` | raw-byte SHA-256, size and executable bit of every file in the skill directory | A symlink or non-regular file stops the inventory with an error. |
 | `frontmatter` | parsed values, a digest, and `permission_metadata` (every key except `name`, `description`, `license`, `version`, `argument-hint`) | Frontmatter the parser cannot read is `unparsed`. |
 | `adapter_files` | vendor adapter metadata such as `agents/openai.yaml` | Digested like any other file. Never treated as authority. |
-| `dependencies[]` | files the skill's Markdown refers to, in any directory, and Markdown links: `observed` (digested), `within-skill-tree`, `observed-pattern` (every glob match digested), `missing`, `dynamic` (a placeholder such as `<name>` or `$VAR`), `pattern-without-match`, `outside-repository` (absolute or home path, never digested), `directory-not-digested`, `refused-path-escape`, `refused-symlink`. An outside path that ends like a repository file also gets a `repository-suffix` entry that digests that file. | Anything not observed stays non-observed and is never treated as unused. |
+| `dependencies[]` | files the skill's Markdown refers to, in any directory, and Markdown links: `observed` (digested), `within-skill-tree`, `observed-pattern` (every glob match digested), `missing`, `dynamic` (a placeholder such as `<name>` or `$VAR`), `pattern-without-match`, `outside-repository` (absolute or home path, never digested), `directory-not-digested`, `refused-path-escape`, `refused-symlink`. A word with a slash and a placeholder or glob is always recorded, as is a bare glob such as `*.sh`. `$CLAUDE_PROJECT_DIR` and `$CLAUDE_SKILL_DIR`, with or without braces, resolve like any path. | Anything not observed stays non-observed and is never treated as unused. |
 | `embedded_commands[]` | commands Claude Code runs while it loads the skill: `` !`cmd` `` and ```` ```! ```` blocks | Recorded as written; what they do is not analysed. |
-| `package` | for a skill under a directory with a `.claude-plugin` or `.codex-plugin` `plugin.json`: every other file in it, and `additions` (everything except `README.md`, `LICENSE` and a manifest holding only descriptive keys, none executable) | `null` when no manifest is found. |
+| `package` | for a skill under a directory with a `.claude-plugin` or `.codex-plugin` `plugin.json`: every other file in it except git data, the marketplace entries that name it, and `additions`. Additions are everything except `README.md`, `LICENSE` and a manifest holding only descriptive keys, none executable or a link, plus what a marketplace entry adds (below). | `null` when no manifest is found. |
 | `dependency_coverage` | whether every declared path reference resolved, plus the dependency classes this tool cannot discover (executables, transitive imports, environment and credentials, network/MCP endpoints) | Classes it cannot discover are always `unknown`. |
 | `load_paths[]` | repository links or copies such as `.claude/skills/<name>`: kind, symlink target, `resolves_to_skill`, and a `tree_sha256` for a directory copy | `observation: source-link-only`. A link that escapes the repository is refused. A copy that contains a symlink or a non-regular file is `refused-unsafe-copy`. A copy resolves to the skill only when its digest equals the canonical tree. |
 | `provider_load_coverage` | `skill-tool`, `native-slash`, `preloaded`, `codex` (the #2488 coverage design) | Always `unknown` here. Only native observations, such as the session binding's `skill_coverage`, can change it. |
 | `provenance` | publisher, trust class | `unknown` unless the caller passes `--owner-record` (`agentops-skill-boundary-owner-record/v1`: `skill`, `publisher`, `trust_class`, `recorded_by`), a file outside the skill and its package. Information only; it never changes a decision. |
 | `host_execution_policy` | not recorded | The policy and its revision belong to the grant, not to distribution metadata. |
+
+**Outside paths.** When an absolute or home path ends like a repository file,
+that file is also digested (`repository-suffix`), so its change denies even if
+the grant lists the path. This does not apply to `$VAR/…` paths other than the
+two above, or to outside directories and globs; those are listed as unverified
+only.
+
+**Marketplace entries.** An entry can set
+[any `plugin.json` field](https://code.claude.com/docs/en/plugins/marketplace-reference#plugin-entries),
+including `hooks`, `commands` and `mcpServers`, and `dependencies`. The
+inventory reads `.claude-plugin/marketplace.json` in the package directory and
+above it, within the repository. For an entry whose `source` is that directory,
+any key other than `name`, `source`, `description`, `version`, `author`,
+`homepage`, `repository`, `license`, `keywords`, `category`, `tags`,
+`displayName` and `metadata` is an addition. So is a marketplace file that cannot
+be read, and any entry whose source cannot be resolved from the tree: a source
+object (`github`, `url`, `npm` and so on), a path with `..`, or a bare name
+without `metadata.pluginRoot`.
 
 ## 2. Inheritance rule
 
@@ -171,10 +189,17 @@ a project directory, and a different fixture skill from a plugin package.
 
 Still unverified or unproven:
 
-- A file named without a slash and outside the repository root, a directory
-  named without a slash, or a name with spaces is not recorded.
-- Files a referenced script or a skill-directory script uses, and what an
-  accepted command, outside path or runtime reference holds at run time.
+- What an accepted outside path, runtime reference, unmatched pattern or
+  embedded command holds or does at run time.
+- Not recorded at all: a file named without a slash outside the repository root
+  or a directory named without a slash; names with spaces; `%VAR%` and backslash
+  paths; a path glued to an option (`-Ibin/x`) or to a symbol the reader does not
+  split on; a bare glob in prose unless it starts with `*.`; a bare placeholder
+  such as `<name>.sh`.
+- In a joined form such as `$PATH:bin/x`, only the parts that name an existing
+  file are digested. `?` and `[…]` globs are not expanded.
+- Files a referenced script or a skill-directory script uses.
 - A plugin with no `plugin.json` (for example one defined only in a marketplace
   file) is not recognised as a package, so additions beside it are not seen.
+  Codex marketplace files are not read.
 - Other load paths, and a native package replacing the adapter on a live harness.

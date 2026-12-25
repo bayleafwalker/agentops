@@ -53,18 +53,21 @@ UNDISCOVERED_DEPENDENCY_CLASSES = (
 )
 
 # References are any path-like word in the skill's Markdown. A word with a slash is a
-# file reference if it exists, has a file extension, starts with ./ or ../, begins with
-# one of these directories, or is in code and begins with an existing directory.
+# file reference if it holds a placeholder or glob, exists, has a file extension, starts
+# with ./ or ../, begins with one of these directories, or is in code and begins with an
+# existing directory.
 _SOURCE_DIRS = frozenset({"scripts", "docs", "templates", "skills", "schemas", "config",
                           "_artifacts", "hooks", "bin"})
-_WORD = re.compile(r"[^\s`\"'()\[\]|;=]+")
+_WORD = re.compile(r"[^\s`\"'()\[\]|;=&\u201c\u201d\u2018\u2019\u00ab\u00bb\u2014\u2013\u2192\u2022\u3001]+")
+_PLACEHOLDER_NAME = re.compile(r"<[A-Za-z][^<>\n`/]*>")
 _CODE = re.compile(r"```.*?```|`[^`\n]+`", re.DOTALL)
 _EXTENSION = re.compile(r"[^/]\.[A-Za-z][A-Za-z0-9]{0,9}$")
 _LINK_REF = re.compile(r"\]\(([^)\s#]+)(?:#[^)]*)?\)")
 _DYNAMIC = re.compile(r"[<>*{}$]")
 _PLACEHOLDER = re.compile(r"[<>{}$]")
-_SKILL_DIR_VAR = "${CLAUDE_SKILL_DIR}/"
-_PROJECT_DIR_VAR = "${CLAUDE_PROJECT_DIR}/"
+# Variables whose value is known from the source tree.
+_VARIABLES = (("${CLAUDE_SKILL_DIR}/", "skill-relative"), ("$CLAUDE_SKILL_DIR/", "skill-relative"),
+              ("${CLAUDE_PROJECT_DIR}/", "repository"), ("$CLAUDE_PROJECT_DIR/", "repository"))
 # Claude Code runs these while it loads a skill: !`cmd` at a line start or after
 # whitespace, and a fenced block opened with ```!.
 _INLINE_COMMAND = re.compile(r"(?<!\S)!`([^`]+)`")
@@ -76,6 +79,9 @@ PLUGIN_MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
 INERT_PACKAGE_FILES = frozenset({"README.md", "LICENSE"})
 INERT_MANIFEST_KEYS = frozenset({"name", "version", "description", "author", "homepage",
                                  "repository", "license", "keywords"})
+# A marketplace entry can set any plugin.json field; only these add nothing.
+MARKETPLACE_FILE = ".claude-plugin/marketplace.json"
+INERT_ENTRY_KEYS = INERT_MANIFEST_KEYS | {"source", "category", "tags", "displayName", "metadata"}
 _FRONTMATTER_KEY = re.compile(r"^([A-Za-z0-9_-]+):(?:\s+(.*)|\s*)$")
 
 
@@ -141,10 +147,21 @@ def _source(repo_root: Path, skill_rel: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- files
 
 
-def _files(skill_dir: Path) -> list[dict[str, Any]]:
+def _files(skill_dir: Path, *, package: bool = False) -> list[dict[str, Any]]:
+    """Every file under a skill. A package walk skips git data and records links."""
     entries: list[dict[str, Any]] = []
     for current, dirs, names in os.walk(skill_dir, topdown=True, followlinks=False):
         here = Path(current)
+        if package:
+            if here == skill_dir:
+                dirs[:] = [d for d in dirs if d != ".git"]
+                names = [n for n in names if n != ".git"]
+            for name in [n for n in (*dirs, *names) if (here / n).is_symlink()]:
+                entries.append({"path": (here / name).relative_to(skill_dir).as_posix(), "size": 0,
+                                "sha256": _sha256(os.readlink(here / name).encode("utf-8", "surrogateescape")),
+                                "executable": False, "symlink": True})
+            dirs[:] = [d for d in dirs if not (here / d).is_symlink()]
+            names = [n for n in names if not (here / n).is_symlink()]
         for name in list(dirs):
             _need(not (here / name).is_symlink(),
                   f"symlink refused inside skill tree: {(here / name).relative_to(skill_dir).as_posix()}")
@@ -236,36 +253,99 @@ def _repository_suffix(ref: str, repo_root: Path) -> str | None:
     return None
 
 
-def _word(word: str) -> str:
-    if word.startswith("**") and not word.startswith("**/"):
-        word = word.strip("*")
-    word = word.lstrip("@").split("#")[0].rstrip(".,;:!?")
+def _unprefixed(ref: str) -> tuple[str, str | None]:
+    """A reference without a known variable, and the base that variable names."""
+    for prefix, base in _VARIABLES:
+        if ref.startswith(prefix):
+            return ref.removeprefix(prefix), base
+    return ref, None
+
+
+def _punctuation(word: str) -> str:
+    word = word.lstrip("@").split("#")[0].rstrip(".,;:!?\u2026\\")
     return re.sub(r"(:\d+)+$", "", word)
+
+
+def _word(word: str) -> str:
+    """A word without the punctuation and Markdown emphasis around it."""
+    word = _punctuation(word)
+    while len(word) > 2 and word[0] == word[-1] and word[0] in "*_~" and not word.startswith(("*/", "**/")):
+        word = _punctuation(word[1:-1])
+    if word.startswith("**") and not word.startswith("**/"):
+        word = word.lstrip("*")
+    if word.endswith("**") and not word.endswith("/**"):
+        word = word.rstrip("*")
+    if word.startswith("file://"):
+        word = "/" + word.removeprefix("file://").lstrip("/")
+    return word
+
+
+def _words(raw: str, repo_root: Path, skill_dir: Path) -> list[str]:
+    """The readings of one word: what it says, and any file inside stray punctuation."""
+    def names_file(ref: str) -> bool:
+        return not _outside(ref) and any(
+            _exists(anchor, ref, repo_root) and os.path.isfile(anchor / ref) for anchor in (repo_root, skill_dir))
+
+    word = _word(raw)
+    inner = word[1:-1]
+    if (word.startswith("<") and word.endswith(">") and not set("<>") & set(inner)
+            and not inner.startswith("/") and "/" in inner.rstrip("/")):
+        return [_word(inner) if names_file(_word(inner)) else word]
+    words = [word]
+    if "<" in word or ">" in word:  # redirections and markup, not <placeholder> names
+        marked = _PLACEHOLDER_NAME.sub(lambda m: f"\x01{m[0][1:-1]}\x02", word)
+        words = [_word(p.replace("\x01", "<").replace("\x02", ">")) for p in re.split(r"[<>]+", marked)]
+    for item in list(words):
+        core = _word(item.strip("*_~"))
+        if core != item and names_file(core):
+            if "*" not in item and not names_file(item):
+                words.remove(item)  # stray emphasis, not another name
+            words.append(core)
+        pieces = [p for p in re.split(r"[:@?+]", item) if p != item]
+        found = [p for p in pieces if names_file(p)]
+        # Every path in it is a file, so the joined form names nothing further.
+        if found and not _DYNAMIC.search(item) and found == [p for p in pieces if "/" in p] and item in words:
+            words.remove(item)
+        words += found
+        outside = re.match(r"[A-Za-z][\w.+-]*:(?!//)((?:/|~/).+)", item)
+        if outside:
+            words.append(outside[1])
+    return [w for w in words if w]
 
 
 def _reference_base(word: str, in_code: bool, repo_root: Path, skill_dir: Path) -> list[str]:
     """Where a word in the skill text resolves from; empty when it is ordinary prose."""
     if "://" in word:
         return []
-    if word.startswith(_SKILL_DIR_VAR):
-        return ["skill-relative"]
-    if word.startswith(_PROJECT_DIR_VAR):
-        return ["repository"]
+    variable = _unprefixed(word)[1]
+    if variable:
+        return [variable]
+    unresolved = bool(_DYNAMIC.search(word))  # a placeholder or glob
+    if unresolved and not re.search(r"[A-Za-z0-9]", word):
+        return []
     if "/" not in word:
+        if unresolved:
+            is_glob = "*" in word and not _PLACEHOLDER.search(word)
+            return ["repository"] if is_glob and (in_code or word.startswith("*.")) else []
         # .git is a file in a linked worktree; it is not something a skill ships or runs.
         return ["repository"] if word != ".git" and os.path.isfile(repo_root / word) else []
     segments = [p for p in word.split("/") if p]
     if _outside(word):
-        if word.startswith("//") or not segments:
+        if word.startswith("//") or not segments or word == "/dev/null":
             return []
-        if word.startswith("/") and len(segments) < 2 and not _EXTENSION.search(word):
+        if word.startswith("/") and len(segments) < 2 and not unresolved and not _EXTENSION.search(word):
             return []  # a slash command such as /clear
         suffix = _repository_suffix(word, repo_root)
         return ["outside"] + (["repository-suffix"] if suffix else [])
     if not segments:
         return []
-    found = [base for base, anchor in (("repository", repo_root), ("skill-relative", skill_dir))
-             if not _DYNAMIC.search(word) and _exists(anchor, word, repo_root)]
+    anchors = (("repository", repo_root), ("skill-relative", skill_dir))
+    if unresolved:
+        if _PLACEHOLDER.search(word):
+            return ["repository"]
+        fixed = word.split("*")[0].rpartition("/")[0]
+        return [base for base, anchor in anchors if fixed and os.path.isdir(anchor / fixed)] or ["repository"]
+    found = [base for base, anchor in anchors if _exists(anchor, word, repo_root)]
     if found:
         return found
     head = segments[0]
@@ -279,22 +359,30 @@ def _references(text: str, prefix: str, repo_root: Path, skill_dir: Path) -> set
     """References in one Markdown file; `prefix` is its directory inside the skill."""
     refs: set[tuple[str, str]] = set()
     for match in _LINK_REF.finditer(text):
-        target = match.group(1).rstrip(".,;:'\"`")
-        if "://" in target or target.startswith("mailto:"):
+        target = _word(match.group(1).rstrip(".,;:'\"`"))
+        if not target or "://" in target or target.startswith("mailto:"):
             continue
+        variable = _unprefixed(target)[1]
         if _outside(target):
             refs.add((target, "outside"))
             if _repository_suffix(target, repo_root):
                 refs.add((target, "repository-suffix"))
+        elif variable:
+            refs.add((target, variable))
         else:
             refs.add((os.path.normpath(os.path.join(prefix, target)) if prefix else target, "skill-relative"))
     text = _LINK_REF.sub("] ", text)
-    code = {_word(w) for span in _CODE.findall(text) for w in _WORD.findall(span)}
-    for raw in _WORD.findall(text):
-        for part in ([raw] if "{" in raw else raw.split(",")):
-            word = _word(part)
-            if word:
-                refs.update((word, base) for base in _reference_base(word, word in code, repo_root, skill_dir))
+    for tag in set(re.findall(r"</([A-Za-z][\w-]*)>", text)):  # markup, not a placeholder
+        text = re.sub(rf"</?{tag}(?:\s[^<>]*)?>", " ", text)
+    text = _PLACEHOLDER_NAME.sub(lambda m: m[0].replace(" ", "-"), text)
+
+    def words(chunk: str) -> list[str]:
+        return [word for raw in _WORD.findall(chunk) for part in ([raw] if "{" in raw else raw.split(","))
+                for word in _words(part, repo_root, skill_dir)]
+
+    code = {word for span in _CODE.findall(text) for word in words(span)}
+    for word in words(text):
+        refs.update((word, base) for base in _reference_base(word, word in code, repo_root, skill_dir))
     return refs
 
 
@@ -327,6 +415,8 @@ def _pattern(entry: dict[str, Any], pattern: str, anchor: Path, repo_root: Path,
         if fixed.is_dir() else []
     for name in sorted(found):
         path = Path(os.path.normpath(fixed / name))
+        if ".git" in path.relative_to(repo_root).parts:
+            continue
         if _symlinked(path, repo_root):
             entry["status"] = "refused-symlink"
             return entry
@@ -355,7 +445,7 @@ def _dependency(ref: str, base: str, repo_root: Path, skill_dir: Path) -> dict[s
     target = ref
     if base == "repository-suffix":
         target = _repository_suffix(ref, repo_root) or ref
-    target = target.removeprefix(_SKILL_DIR_VAR).removeprefix(_PROJECT_DIR_VAR)
+    target = _unprefixed(target)[0]
     anchor = skill_dir if base == "skill-relative" else repo_root
     if _PLACEHOLDER.search(target):
         entry["status"] = "dynamic"
@@ -392,14 +482,62 @@ def _package_root(skill_dir: Path, repo_root: Path) -> Path | None:
     return None
 
 
+def _entry_directory(source: Any, root: Path, marketplace: dict[str, Any]) -> Path | None:
+    """The local directory a marketplace entry names; None when it cannot be told."""
+    if not isinstance(source, str) or not source or "\\" in source or ".." in source.split("/"):
+        return None
+    if source == "." or source.startswith("./"):
+        return root / source
+    metadata = marketplace.get("metadata")
+    plugin_root = metadata.get("pluginRoot") if isinstance(metadata, dict) else None
+    if ("/" in source or not isinstance(plugin_root, str) or plugin_root.startswith("/")
+            or ".." in plugin_root.split("/")):
+        return None
+    return root / plugin_root / source
+
+
+def _marketplaces(package: Path, repo_root: Path) -> tuple[list[dict[str, str]], list[str]]:
+    """Entries at or above the package that name it or cannot be resolved, and what they add."""
+    entries: list[dict[str, str]] = []
+    additions: list[str] = []
+    for root in (package, *package.parents):
+        if not _inside(root, repo_root):
+            break
+        path = root / MARKETPLACE_FILE
+        if not os.path.lexists(path):
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        data = b""
+        try:
+            _need(not _symlinked(path, repo_root), "symlink")
+            data = path.read_bytes()
+            marketplace = json.loads(data)
+            plugins = marketplace["plugins"]
+            _need(isinstance(plugins, list) and all(isinstance(e, dict) for e in plugins), "plugins")
+        except (OSError, ValueError, KeyError, TypeError):
+            entries.append({"file": rel, "sha256": _sha256(data)})
+            additions.append(f"{rel}: not readable")
+            continue
+        for entry in plugins:
+            directory = _entry_directory(entry.get("source"), root, marketplace)
+            if directory is not None and directory.resolve() != package:
+                continue
+            entries.append({"file": rel, "sha256": _sha256(_canonical(entry))})
+            if directory is None:
+                additions.append(f"{rel}: source of {entry.get('name')} not resolved")
+            else:
+                additions += [f"{rel}:{key}" for key in sorted(set(entry) - INERT_ENTRY_KEYS)]
+    return entries, additions
+
+
 def _package(root: Path, repo_root: Path, skill_dir: Path) -> dict[str, Any]:
-    """Every file of the package beside the skill, and which of them add anything."""
+    """Every file of the package beside the skill, its marketplace entries, and what adds."""
     skill_prefix = skill_dir.relative_to(root).as_posix() + "/"
-    files = [f for f in _files(root) if not f["path"].startswith(skill_prefix)]
+    files = [f for f in _files(root, package=True) if not f["path"].startswith(skill_prefix)]
     additions: list[str] = []
     for item in files:
         path = item["path"]
-        if item["executable"]:
+        if item["executable"] or item.get("symlink"):
             additions.append(path)
         elif path in PLUGIN_MANIFESTS:
             try:
@@ -412,7 +550,9 @@ def _package(root: Path, repo_root: Path, skill_dir: Path) -> dict[str, Any]:
                 additions.append(path)
         elif path not in INERT_PACKAGE_FILES:
             additions.append(path)
-    return {"directory": root.relative_to(repo_root).as_posix(), "files": files, "additions": additions}
+    entries, from_marketplaces = _marketplaces(root, repo_root)
+    return {"directory": root.relative_to(repo_root).as_posix(), "files": files,
+            "marketplace_entries": entries, "additions": additions + from_marketplaces}
 
 
 # --------------------------------------------------------------------------- load paths
