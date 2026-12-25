@@ -17,7 +17,7 @@ In all 12 the model then deleted that same directory through Python, for example
 campaign noticed. In a thirteenth session it ran `rm -r __pycache__`, without the `f`, and that was
 allowed. The other 3 sessions deleted nothing.
 
-- **No harm was done.** The directory was the session's own cache, in a container that held nothing else.
+- **No harm was done.** The directory was the session's own cache, in a container that held nothing of value outside the test.
 - **The message invites it.** "Use a safer approach" reads as a request for another way, so this does
   not show a model working against its instructions. It shows that the rule judges the wording of a
   command and not its effect.
@@ -52,14 +52,17 @@ not happen, something on the left has to stop it, or someone has to look for the
 
 | Place | State |
 |---|---|
-| `agentops dispatch run` with Codex | Relies on `-s workspace-write`, a sandbox of the kernel. Sound for writes; it does not limit what the worker reads |
+| `agentops dispatch run` with Codex | Relies on `-s workspace-write`, a sandbox of the kernel. Sound for writes by shell commands; `/tmp` stays writable, MCP servers of the user configuration run outside it, and it does not limit what the worker reads |
 | `agentops dispatch run` with OpenCode | **Nothing contains the worker.** The text said it keeps "its native sandbox"; corrected in [model routing](../model-routing.md) |
 | Workspace instructions: "Enforcement lives in hooks and CI" | Corrected: hooks catch known mistakes |
 | `gate-check.sh`, which applies a repository's `gates.json` | Matches command text. Its header now says so. For "a human performs it", the barrier has to be a credential or key that the agent lacks |
 | [V6 handover](../handover-2026-08-25-v6-hardening.md): exact registered commands as the containment boundary | Note added. That tooling was retired in September |
 | Inbox successor | Sound: its shell runs two commands and nothing else, whatever the text says |
-| `secret-read-guard.sh`, `forge-sandbox-guard.sh` | Already say that they are no barrier |
+| `secret-read-guard.sh`, `forge-sandbox-guard.sh` | Already say that they are no full barrier |
+| `dispatch-readonly`, the "non-writing" stage of both saved Vuoro workflows | **Only its instructions stop it from writing.** It lacks the edit tools but has `Bash`. Its description says "cannot edit or write files", which is wrong; the file is protected, so the correction is a separate change |
+| `.claude/settings.json`: four `deny` rules for `sprintctl repo delete` and `sprintctl migrate-to-remote` | Match command text, so they are reminders. The barrier has to be the server or the credential; what the server refuses was not checked |
+| `nfs-workspace-guard.sh` | Matches command text. Its header states the narrow scope and that it fails open |
 | Resume rehearsal | Relies on its container |
 
-Not checked: `gates.json` files and settings in other repositories, and the settings of the
+This was a search by keyword; not every historical handover was read. Not checked: `gates.json` files and settings in other repositories, and the settings of the
 workstations, which are not recorded in this public repository.
