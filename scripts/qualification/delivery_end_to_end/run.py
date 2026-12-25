@@ -2,7 +2,7 @@
 
 One real change to this repository (a3bc19b, on its real parent) goes through the
 supported `agentops repository-delivery` command against released owners over TLS:
-Work and Workspace (PostgreSQL), Sovite 0.1.25 (PostgreSQL) and a canonical Git
+Work and Workspace (PostgreSQL), Sovite 0.1.33 (PostgreSQL) and a canonical Git
 remote whose main refuses direct pushes. A worker is stopped half way, a successor
 controller takes over, and an auditor rebuilds the result from the owners.
 
