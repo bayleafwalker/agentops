@@ -12,7 +12,7 @@ Git roots are read from tracked content only: agentops from its working tree (`g
 
 | Repository | Status | Source | Files scanned | Ids defined |
 |---|---|---|---|---|
-| agentops | scanned | working tree, tracked files | 1856 | 106 |
+| agentops | scanned | working tree, tracked files | 1856 | 107 |
 | sprintctl | scanned | origin/main @ 2ee1ca2931f1 | 1051 | 74 |
 | vuoro | scanned | origin/main @ 1570c057a2af | 5 | 2 |
 | cred-broker | scanned | origin/main @ 9bd9f547ed23 | 36 | 0 |
@@ -22,7 +22,7 @@ Ids defined counts each id once per owning repository.
 
 ## Schema ids
 
-222 ids; 2 with multiple definers.
+223 ids; 2 with multiple definers.
 
 | Id | Owner | Definition | Other definers (not owning) | Also referenced by | Flag |
 |---|---|---|---|---|---|
@@ -60,7 +60,8 @@ Ids defined counts each id once per owning repository.
 | `agentops-repository-recovery/v1` | agentops | agentops: `scripts/qualification/repository_recovery_owners.py` (emitter) | - | - |  |
 | `agentops-skill-boundary-comparison/v1` | agentops | agentops: `scripts/skill_boundary.py` (constant) | - | - |  |
 | `agentops-skill-boundary-grant/v1` | agentops | agentops: `scripts/skill_boundary.py` (constant) | - | - |  |
-| `agentops-skill-boundary-inventory/v1` | agentops | agentops: `scripts/skill_boundary.py` (constant) | - | - |  |
+| `agentops-skill-boundary-inventory/v2` | agentops | agentops: `scripts/skill_boundary.py` (constant) | - | - |  |
+| `agentops-skill-boundary-owner-record/v1` | agentops | agentops: `scripts/skill_boundary.py` (constant) | - | - |  |
 | `agentops-work-currentness-binding/v1` | agentops | agentops: `scripts/repository_currentness.py` (constant) | - | - |  |
 | `agentops-work-currentness-config/v1` | agentops | agentops: `scripts/qualification/repository_currentness_owners.py` (emitter) | - | - |  |
 | `agentops-workspace-agents/v1` | agentops | agentops: `scripts/render_workspace_agents.py` (constant) | - | - |  |

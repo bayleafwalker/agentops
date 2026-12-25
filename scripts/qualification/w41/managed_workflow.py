@@ -72,6 +72,12 @@ def read(stream):
     return terminal, workers
 
 
+# TS-18 inputs the synthetic sources do not supply. The session reference and artifact
+# digest they do supply sit beside these in each record.
+UNSUPPLIED = {"provider_build": "unknown", "rubric_revision": "unknown",
+              "instruction_digest": "unknown", "assurance_level": "unknown"}
+
+
 def assess(stream, claimed_digest, artifact, program=None, trust_provider_terminal=False):
     """Named checks for the Work owner plus the gaps they leave.
 
@@ -101,6 +107,7 @@ def assess(stream, claimed_digest, artifact, program=None, trust_provider_termin
         "checks": [{"name": name, "status": "passed" if ok else "failed"} for name, ok in results.items()],
         "payload": {
             "provider": stream["provider"], "provider_session": stream["session"], "provider_run": stream["run"],
+            **UNSUPPLIED,
             "provider_terminal": terminal or "unknown", "workers": workers, "gaps": gaps,
             "artifact": {"claimed": claimed_digest, "observed": observed},
             "program": sha256(program) if program is not None else "unknown"}}

@@ -27,6 +27,12 @@ item, attempt, artifact revision/digest, current owner revision, acceptance
 reference and (when applicable) effect receipt. A session/thread/trace ID does
 not become a work ID or evidence of acceptance.
 
+Added 24 December 2026: the OpenAI Agents API also identifies subagents, by the
+ID in `agent.session.subagent.created` and by `turn.subagent_id` on their turns
+(`null` for the main agent), from the
+[multi-agent guide](https://developers.openai.com/api/docs/guides/agents-api/multi-agent).
+Only that source was reviewed on this date.
+
 ## Preserve owner semantics under interruption
 
 [W41-R5](../2026-10-11-agent-systems-w39-w41.md) calls for these cases to use

@@ -128,9 +128,11 @@ settings remain unknown, not safe.
 
 ## R4: skills (#2650, AO-K04)
 
-`scripts/skill_boundary.py` already inventories a skill and refuses to carry a
-grant over to changed bytes, a mismatched digest, a missing origin, dynamic
-content or changed permission metadata. The open part was the live load.
+`scripts/skill_boundary.py` inventories a skill and compares it with a grant.
+When the runs below were made it refused changed bytes, a mismatched digest, a
+missing origin, placeholder references and changed permission metadata, but did
+not look at commands embedded in the body and let the four unknown dependency
+classes inherit. The open part was the live load.
 Observed on Claude Code 2.1.353 and 2.1.357, with the same results on both:
 
 | Case | Result |
@@ -148,12 +150,17 @@ Observed on Claude Code 2.1.353 and 2.1.357, with the same results on both:
 So metadata does grant authority inside the harness. Run
 `skill_boundary.py compare` before launch, and put tools a session must never use
 in `deny`, not merely outside `allow`. Nothing calls `compare` automatically yet.
-The package example and checklist are in
-[skill supply-chain boundaries](../skill-supply-chain-boundaries.md).
 
-Not covered: slash invocation, preloaded skills, Codex, publisher records. The
-example's inventory still has missing, dynamic and undigested dependencies, and
-its required environment, tools and network endpoints are unknown.
+Changed after these runs, the same day, in source and tests only: `compare` now
+denies embedded commands and unknown dependency classes unless the grant lists
+them, and records referenced files in any directory, pattern matches, absolute
+paths and plugin package contents. The rules, the checklist and a package example
+are in [skill supply-chain boundaries](../skill-supply-chain-boundaries.md).
+
+Not covered: slash invocation, preloaded skills, Codex, publisher records from a
+real owner. The example's inventory still has missing and undigested directory
+dependencies, so it cannot inherit. Its environment, tools and endpoints are
+listed by hand in the inventory evidence; the tool still records them `unknown`.
 
 ## R5: managed workflows (#2651, AO-K03)
 
@@ -187,6 +194,9 @@ Gaps:
   check as passed because "the workflow completed", the owner settles all twelve
   gap cases. Checks need a reporter other than the worker. The placement matrix
   therefore keeps `failed-child` and `missing-child-evidence` at `not-run`.
+  sprintctl is adding a profile, `identity-separated`, in which only another
+  principal's verdict settles the work. It is not released. Until then failed
+  child and missing evidence stay not met.
 - The owner stores a digest, not bytes. An artifact changed after acceptance
   does not reopen the work.
 - The Work owner has no effect receipts of its own; target-effect cases were not

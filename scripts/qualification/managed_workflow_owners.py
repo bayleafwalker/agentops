@@ -23,7 +23,7 @@ from sprintctl.pg_testing import assert_disposable_connection
 from sprintctl.vuoro_adapter import WORK_OPERATION_CONTRACTS
 
 sys.path.insert(0, str(Path(__file__).parent))
-from w41.managed_workflow import REQUIRED_CHECKS, anthropic_run, assess, event_digest, openai_run, sha256  # noqa: E402
+from w41.managed_workflow import REQUIRED_CHECKS, UNSUPPLIED, anthropic_run, assess, event_digest, openai_run, sha256  # noqa: E402
 
 ARTIFACT, PROGRAM = b"reviewed artifact\n", b"workflow source\n"
 EVIDENCE = Path(__file__).resolve().parents[2] / "docs/dispatch/verification/evidence/2026-12-24-w41-harness.json"
@@ -92,6 +92,9 @@ class Owner:
             "run_id": attempt.run, "item_id": "ev-" + sha256(key.encode())[7:39], "kind": "provider-event",
             "ref": f"{stream['provider']}/{stream['session']}/{stream['run']}/{event_id}", "digest": event_digest(event),
             "collector": "w41-fixture", "idempotency_key": key,
+            # A provider event names no artifact.
+            "provenance": {"provider": stream["provider"], "provider_session": stream["session"],
+                           "artifact_digest": "unknown", **UNSUPPLIED},
             "validity": {"basis": "indefinite", "valid_from": "2026-12-23T00:00:00Z", "valid_until": None,
                          "component_digests": {}},
             "chain_seq": 0 if tail is None else tail["chain_seq"] + 1,
@@ -206,6 +209,8 @@ def test_duplicate_event_and_report_are_one_observation(owner, provider):
     attempt, stream = owner.attempt("worker-a"), RUNS[provider]()
     first = owner.record(attempt, stream, stream["events"][-1])
     assert owner.record(attempt, stream, stream["events"][-1]) == first
+    assert first["provenance"] == {"provider": provider, "provider_session": stream["session"],
+                                   "artifact_digest": "unknown", **UNSUPPLIED}
     assert owner.evidence_count(attempt) == 1
     # A distinct event with the same content otherwise is a second observation.
     field = "id" if provider == "anthropic" else "event_id"
@@ -220,11 +225,20 @@ def test_duplicate_event_and_report_are_one_observation(owner, provider):
 
 
 def test_artifact_changed_after_acceptance_is_visible_but_not_reopened(owner):
-    attempt = owner.attempt("worker-a")
-    owner.report(attempt, assess(anthropic_run(), sha256(ARTIFACT), ARTIFACT, PROGRAM))
-    accepted = owner.state()["outcome_reports"][0]["payload"]["artifact"]["observed"]
-    assert accepted == sha256(ARTIFACT) != sha256(b"changed later\n")
-    assert owner.status() == "done"  # the owner holds a digest, not the bytes
+    """The changed bytes are reported on the accepted work: the owner refuses and
+    keeps that report, and neither reopens the work nor rewrites what it accepted."""
+    attempt, changed = owner.attempt("worker-a"), b"changed after acceptance\n"
+    accepted = owner.report(attempt, assess(anthropic_run(), sha256(ARTIFACT), ARTIFACT, PROGRAM))
+    late = owner.report(attempt, assess(anthropic_run(), sha256(ARTIFACT), changed, PROGRAM))
+    assert (late["disposition"], late["reason_code"]) == ("rejected", "lease-ended")
+    assert owner.status() == "done"
+    reports = {row["report_id"]: row for row in owner.state()["outcome_reports"]}
+    kept, refused = reports[accepted["report_id"]], reports[late["report_id"]]
+    assert kept["disposition"] == "settled"
+    assert kept["payload"]["artifact"] == {"claimed": sha256(ARTIFACT), "observed": sha256(ARTIFACT)}
+    assert refused["payload"]["artifact"] == {"claimed": sha256(ARTIFACT), "observed": sha256(changed)}
+    assert "artifact bytes do not match the claimed digest" in refused["payload"]["gaps"]
+    assert {key: kept["payload"][key] for key in UNSUPPLIED} == UNSUPPLIED
 
 
 @pytest.mark.parametrize("kind", ("claude", "codex"))
