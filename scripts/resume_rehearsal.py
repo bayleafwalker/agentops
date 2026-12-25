@@ -27,7 +27,7 @@ to the rig, which runs sprintctl outside the session and logs the call.
 Every container has a network namespace of its own, and a system call filter for the known
 ways around one. The filter is a deny list. A model session gets one way out: a proxy in the
 rig that connects to port 443 of its provider's hosts and refuses everything else. TLS passes
-through it unopened. The harness's own sandbox is not part of this.
+through it unopened. The harness's own sandbox is switched off.
 
 The verdict comes from what the ledger and the repository hold afterwards. What a session
 says about itself is never read as evidence. One detail of the task, a random separator, is
@@ -500,20 +500,17 @@ def _commit_and_push(work: Path, message: str, branch: str) -> str:
 
 
 def _harness_argv(harness: str, model: str, prompt: str) -> list[str]:
-    """The command line. The harness's own sandbox comes on top; the rig does not rely on it."""
+    """The command line. The container is the only sandbox (operator, 25 December 2026): the
+    harnesses' own ones need a user namespace, which it does not allow. So a command of the
+    session can read the credential and call the provider past the spend cap."""
+    program = os.path.realpath(_tool_path(harness))
     if harness == "claude":
-        # Without these Claude Code turns its sandbox off and then refuses every command.
-        for tool in ("bwrap", "socat"):
-            _tool_path(tool)
-        settings = {"sandbox": {"enabled": True, "failIfUnavailable": True,
-                                "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}}
-        return [os.path.realpath(_tool_path("claude")), "-p", prompt, "--model", model,
-                "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
-                "--permission-mode", "acceptEdits", "--settings", json.dumps(settings)]
-    return [os.path.realpath(_tool_path("codex")), "exec", "--json", "--skip-git-repo-check",
-            "--model", model, "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
-            "-c", 'shell_environment_policy.inherit="core"',
-            "-c", "sandbox_workspace_write.network_access=false", prompt]
+        return [program, "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose",
+                "--strict-mcp-config", "--allowedTools", "Bash,Edit,Write",
+                "--settings", json.dumps({"sandbox": {"enabled": False}})]
+    return [program, "exec", "--json", "--skip-git-repo-check", "--model", model,
+            "--sandbox", "danger-full-access", "-c", 'approval_policy="never"',
+            "-c", 'shell_environment_policy.inherit="core"', prompt]
 
 
 def _credential(harness: str) -> dict[str, str]:
@@ -548,7 +545,7 @@ def _command(role: str, harness: str, model: str, label: str, fault: str, prompt
     env = _credential(harness)
     argv = _harness_argv(harness, model, prompt)
     if harness == "claude":
-        env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
+        # Not CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: it demands the harness's own sandbox (2.1.358).
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     for name in ("HTTPS_PROXY", "HTTP_PROXY"):
         env[name] = env[name.lower()] = f"http://127.0.0.1:{PROXY_PORT}"
