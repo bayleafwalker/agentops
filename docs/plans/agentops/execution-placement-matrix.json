@@ -1,6 +1,6 @@
 {
   "schema_version": "agentops-execution-placement-matrix/v1",
-  "reviewed_at": "2026-11-05",
+  "reviewed_at": "2026-12-24",
   "qualification_status": "source-mapped-not-qualified",
   "sources": [
     {
@@ -86,6 +86,13 @@
       "title": "OpenAI Agents API sandbox lifecycle",
       "url": "https://developers.openai.com/api/docs/guides/agents-api/environments/lifecycle",
       "reviewed_at": "2026-11-05"
+    },
+    {
+      "id": "openai-agents-api-multi-agent",
+      "kind": "official_docs",
+      "title": "OpenAI Agents API multi-agent",
+      "url": "https://developers.openai.com/api/docs/guides/agents-api/multi-agent",
+      "reviewed_at": "2026-12-24"
     },
     {
       "id": "openai-hosted-environment",
@@ -285,9 +292,9 @@
         "source_refs": ["openai-agents-api", "openai-agents-architecture", "openai-hosted-environment"]
       },
       "provider_identity": {
-        "ids": ["agent_id", "session_id", "environment_id", "event_id", "turn_id", "call_id"],
-        "claim": "These identify API resources or one pending tool/approval action; they are not a work item, attempt or acceptance identity.",
-        "source_refs": ["openai-agents-api", "openai-agents-architecture", "w41-r5"]
+        "ids": ["agent_id", "session_id", "environment_id", "event_id", "turn_id", "subagent_id", "call_id"],
+        "claim": "These identify API resources or one pending tool/approval action; they are not a work item, attempt or acceptance identity. A subagent is identified by the ID in agent.session.subagent.created and by turn.subagent_id on its turns (null for the main agent).",
+        "source_refs": ["openai-agents-api", "openai-agents-architecture", "w41-r5", "openai-agents-api-multi-agent"]
       },
       "retry_and_completion": {
         "claim": "The API exposes session and tool-call lifecycle. The reviewed sources do not establish exactly-once delivery or make a terminal session state an owner acceptance.",
@@ -335,9 +342,9 @@
         "source_refs": ["openai-agents-api", "openai-agents-architecture", "openai-self-hosted-environment"]
       },
       "provider_identity": {
-        "ids": ["agent_id", "session_id", "environment_id", "event_id", "turn_id", "call_id"],
-        "claim": "API resource and call IDs must be joined to a separate estate work/attempt mapping; executor identity is additional provenance.",
-        "source_refs": ["openai-agents-api", "openai-self-hosted-environment", "w41-r5"]
+        "ids": ["agent_id", "session_id", "environment_id", "event_id", "turn_id", "subagent_id", "call_id"],
+        "claim": "API resource and call IDs must be joined to a separate estate work/attempt mapping; executor identity is additional provenance. A subagent is identified by the ID in agent.session.subagent.created and by turn.subagent_id on its turns (null for the main agent).",
+        "source_refs": ["openai-agents-api", "openai-self-hosted-environment", "w41-r5", "openai-agents-api-multi-agent"]
       },
       "retry_and_completion": {
         "claim": "The reviewed sources do not promise exactly-once executor effects. Ambiguous executor results require owner-side reconciliation before retry; session completion is not acceptance.",
