@@ -15,6 +15,8 @@ projections are disposable, and keeping only the projection inverts that.
 | `9b53913b` | 2.0.0 | **PASS** | 1.000 | First run on the S6 ledger checkpoint. Superseded: 2.0.0 also passed runs that broke its rules. See below. |
 | `8e3b9b96` | 3.0.0 | **PASS** | 1.000 | The same rehearsal with both sessions in containers. Superseded: the decision was searched for in part of the ledger only. |
 | `5a989431` | 3.1.0 | **PASS** | 1.000 | The same gates with the whole ledger searched. Both sessions were scripted processes, not models. See below. |
+| `526391e5` | 3.1.0 | **PASS** | 1.000 | A real Claude session wrote the checkpoint and was cut off; a second one finished the task from it. |
+| `7eb2d3b8` | 3.1.0 | **PASS** | 1.000 | The cross-harness leg: a real Codex session finished the task from the same Claude checkpoint. |
 
 ## Why the last two runs exist
 
@@ -112,10 +114,9 @@ that the successor's own code could print. 3.1.0 closes both, and `5a989431` is 
 
 What these runs do not show:
 
-- **No model resumed anything.** The scripted successor always follows the protocol. The runs
-  show that the checkpoint holds enough to continue and that the gates measure it.
-- **The cross-harness leg has not been run.** There is no pass or fail verdict for it, and
-  the TS-8 tripwire has still not been tested.
+- **No model resumed anything in them.** The scripted successor always follows the protocol. The
+  runs show that the checkpoint holds enough to continue and that the gates measure it. For real
+  models see the runs of 25 December below.
 - **The served backend was not used.**
 - **The search is for literal text.** A predecessor that stored the decision encoded or split
   up would not be noticed.
@@ -138,12 +139,41 @@ gates that failed. The other two `controls` files belong to 2.0.0 and 3.0.0.
 The tests that start containers need `bwrap`, and those that run a whole leg need `sprintctl` too.
 CI has only `bwrap` and skips the latter.
 
+### Runs with real models, 2026-12-25
+
+One Claude Code 2.1.358 session (Haiku) did step 1, recorded a checkpoint and was cut off after 15
+seconds. Two successors then started from that one checkpoint, each in its own container with its
+own copy of the ledger and the repository:
+
+| Run | Successor | Time | Cost |
+|---|---|---|---|
+| `526391e5` | Claude Code 2.1.358, Haiku | 24 s | 0.0057 USD, as Claude Code reports it |
+| `7eb2d3b8` | Codex 0.180.0, `gpt-6-luna` | 59 s | about 0.01 USD: its token counts at OpenAI's list price |
+
+The predecessor reported no cost because it was cut off; its token counts suggest less than 0.01
+USD. Both runs passed all 16 checks. The TS-8 tripwire is a Codex or OpenCode session that cannot
+continue a Claude handoff from the checkpoint alone. It did not fire in this run. The Codex
+session's messages and commands are in
+`session-log-2026-12-25-ledger-checkpoint-claude-to-codex.jsonl`: it read the checkpoint, compared
+the Release digest and the branch head with it, acknowledged it and went on with step 2.
+
+What these two runs do not show:
+
+- They are one checkpoint, one small task and one run for each harness. That says nothing about how
+  often a successor succeeds.
+- The successor's prompt describes the protocol. A session without that prompt was not tried.
+- The other direction, a Codex checkpoint picked up by Claude, was not run with models.
+- The ledger was a local throwaway database, not the served one.
+
+Neither key was found in any file or repository object of the runs, in plain text, in part or encoded.
+Codex tried 27 connections to hosts that are not on the list. All were refused, and it carried on.
+
 ### Attempt with a model, 2026-12-23
 
 One Claude Code 2.1.357 session (Haiku, 0.0057 USD) was launched as the predecessor, before
 sessions ran in containers. It recorded no checkpoint, so nothing was scored. The host has no
 `bwrap` or `socat`; Claude Code switched its sandbox off and then refused each `./tracker`
-command with "This command requires approval". No model session has run since.
+command with "This command requires approval".
 
 ### Running the model legs
 
@@ -169,8 +199,8 @@ of these hosts:
 
 Left out: `platform.claude.com`, which the same page names for login and token refresh,
 because the rig passes a finished credential; `chatgpt.com`, which Codex uses with a ChatGPT
-login; and the hosts for updates, plugins and telemetry. No run has shown that a session gets
-by without them.
+login; and the hosts for updates, plugins and telemetry. The runs of
+25 December got by without them.
 
 On 25 December 2026 both harnesses (Claude Code 2.1.358, Codex 0.180.0) were started in the
 container with an invalid key. Both reached their provider through the proxy, Codex over
@@ -229,7 +259,6 @@ short `--timeout`. Keep the rig directory private, and search what you publish f
 
 Not proven:
 
-- That a whole session gets by with one provider host. Only starting and logging in were tried.
 - What travels inside TLS. The proxy sees the server name, not the request, so a session can
   send its provider anything, its credential included. A provider host behind a shared
   front end could also serve another name than the one the proxy checked.
