@@ -3,16 +3,16 @@
   "item": 2398,
   "observed_at": "2026-12-23T15:00:26Z",
   "accepted": false,
-  "scope": "Read-only checks of existing sinks and one synthetic host file. No native model session was started and no live system was changed.",
+  "scope": "Read-only checks of existing sinks and one synthetic host file on 2026-12-23. No live system was changed. The dead-backend check alone ran native model sessions, on 2026-12-25, with telemetry settings given to those processes only.",
   "native_export": {
     "enabled_in_host_source": false,
     "exporter_settings_present_on_host": false,
     "harness_series_in_prometheus": 0
   },
   "summary": {
-    "pass": 8,
+    "pass": 9,
     "fail": 1,
-    "not-run": 9
+    "not-run": 8
   },
   "checks": [
     {
@@ -190,12 +190,12 @@
       "id": "fail-open-dead-backend",
       "session": "one Claude and one Codex session",
       "sink": "native harness",
-      "query": "session completes with the telemetry backend unreachable",
-      "observed": null,
-      "result": "not-run",
-      "follow_up_item": 2398,
+      "query": "each session completes and gives the expected reply with its exporters pointed at a closed port; the same session is run against a live loopback receiver first",
+      "observed": "2026-12-25, exporters set for these processes only. Claude Code 2.1.358 (Haiku) and Codex 0.180.0 (gpt-6-luna) exited 0 with the expected reply in both cases. The live receiver got /v1/logs and /v1/metrics from Claude Code, and /v1/logs, /v1/traces and /v1/metrics from Codex. A marker in the prompt was not in any body it received. Two of the Codex sessions, one with each receiver, also reported an error item; its text was not kept.",
+      "result": "pass",
+      "follow_up_item": null,
       "earlier_evidence": "docs/evidence/packets/native-harness-otel-20261020.json: both harnesses completed with a dead local backend. Versions have changed since.",
-      "limit": "Continuous export is off in the host source and on the host, so no native session reaches the sink. Needs the operator to approve bounded live sessions with export on; then query this sink."
+      "limit": "A closed port on loopback, not a receiver that accepts connections and hangs. Print and exec mode only, one turn each."
     }
   ],
   "canary_absence": {
