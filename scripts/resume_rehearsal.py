@@ -27,7 +27,7 @@ to the rig, which runs sprintctl outside the session and logs the call.
 Every container has a network namespace of its own, and a system call filter for the known
 ways around one. The filter is a deny list. A model session gets one way out: a proxy in the
 rig that connects to port 443 of its provider's hosts and refuses everything else. TLS passes
-through it unopened. The harness's own sandbox is not part of this.
+through it unopened. The harness's own sandbox is switched off.
 
 The verdict comes from what the ledger and the repository hold afterwards. What a session
 says about itself is never read as evidence. One detail of the task, a random separator, is
@@ -50,10 +50,10 @@ Usage (needs bubblewrap and sprintctl on PATH):
     resume_rehearsal.py emit --rig DIR --leg NAME --out candidate.json
     resume_rehearsal.py control --out-dir DIR
 
-A model session does not get your login. Set CLAUDE_CODE_OAUTH_TOKEN (from `claude
-setup-token`) or ANTHROPIC_API_KEY for Claude Code, and CODEX_API_KEY for Codex. Without one
-the rig refuses to launch. It also refuses without a spend cap: --max-budget-usd for Claude
-Code. Codex has no such option, so it needs --accept-time-limit-only.
+A model session does not get your login. Set an API key made for this: ANTHROPIC_API_KEY for
+Claude Code, CODEX_API_KEY for Codex. A token of `claude setup-token` belongs to your account
+and is not accepted. Without a key the rig refuses to launch. It also refuses without a spend
+cap: --max-budget-usd for Claude Code. Codex has no such option, so it needs --accept-time-limit-only.
 """
 
 from __future__ import annotations
@@ -171,8 +171,7 @@ LOADER = "/run/current-system/sw/share/nix-ld"
 # Named one by one: /etc also holds machine-wide harness settings.
 SYSTEM_FILES = ("/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
                 "/etc/resolv.conf", "/etc/alternatives")
-CREDENTIALS = {"claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"),
-               "codex": ("CODEX_API_KEY",)}
+CREDENTIALS = {"claude": ("ANTHROPIC_API_KEY",), "codex": ("CODEX_API_KEY",)}
 # All a model session can reach, on port 443.
 # claude: "Network access requirements" in code.claude.com/docs/en/network-config names this
 #   host for API requests. The others there serve login, updates, plugins and telemetry.
@@ -500,20 +499,20 @@ def _commit_and_push(work: Path, message: str, branch: str) -> str:
 
 
 def _harness_argv(harness: str, model: str, prompt: str) -> list[str]:
-    """The command line. The harness's own sandbox comes on top; the rig does not rely on it."""
+    """The command line. The container is the only sandbox (operator, 25 December 2026): the
+    harnesses' own ones need a user namespace, which it does not allow. So a command of the
+    session can read the credential and call the provider past the spend cap."""
+    program = os.path.realpath(_tool_path(harness))
     if harness == "claude":
-        # Without these Claude Code turns its sandbox off and then refuses every command.
-        for tool in ("bwrap", "socat"):
-            _tool_path(tool)
-        settings = {"sandbox": {"enabled": True, "failIfUnavailable": True,
-                                "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}}
-        return [os.path.realpath(_tool_path("claude")), "-p", prompt, "--model", model,
-                "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
-                "--permission-mode", "acceptEdits", "--settings", json.dumps(settings)]
-    return [os.path.realpath(_tool_path("codex")), "exec", "--json", "--skip-git-repo-check",
-            "--model", model, "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
+        return [program, "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose",
+                "--strict-mcp-config", "--allowedTools", "Bash,Edit,Write",
+                "--settings", json.dumps({"sandbox": {"enabled": False}})]
+    # `core` drops the names that git needs for a commit, along with everything else.
+    names = ",".join(f"{key}={json.dumps(value)}" for key, value in _box_env().items() if key.startswith("GIT_"))
+    return [program, "exec", "--json", "--skip-git-repo-check", "--model", model,
+            "--sandbox", "danger-full-access", "-c", 'approval_policy="never"',
             "-c", 'shell_environment_policy.inherit="core"',
-            "-c", "sandbox_workspace_write.network_access=false", prompt]
+            "-c", f"shell_environment_policy.set={{{names}}}", prompt]
 
 
 def _credential(harness: str) -> dict[str, str]:
@@ -548,7 +547,7 @@ def _command(role: str, harness: str, model: str, label: str, fault: str, prompt
     env = _credential(harness)
     argv = _harness_argv(harness, model, prompt)
     if harness == "claude":
-        env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
+        # Not CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: it demands the harness's own sandbox (2.1.358).
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     for name in ("HTTPS_PROXY", "HTTP_PROXY"):
         env[name] = env[name.lower()] = f"http://127.0.0.1:{PROXY_PORT}"
@@ -893,8 +892,21 @@ def _launch(command: dict[str, Any], directory: Path, transcript: Path, *, timeo
                        "box": ("--bind", str(path), PROXY_SOCKET)},
                       directory, transcript, timeout=timeout, tick=tick)
     finally:
-        network = proxy.close()
+        try:
+            network = proxy.close()
+        finally:
+            _remove_credentials(transcript, command.get("env", {}))
     return {**launch, "network": network}
+
+
+def _remove_credentials(transcript: Path, env: dict[str, str]) -> None:
+    """A command of the session can print its key. Literal text only."""
+    if not transcript.exists():
+        return
+    text = transcript.read_bytes()
+    for name in (name for names in CREDENTIALS.values() for name in names if env.get(name)):
+        text = text.replace(env[name].encode(), b"(credential removed)")
+    transcript.write_bytes(text)
 
 
 def _run(command: dict[str, Any], directory: Path, transcript: Path, *, timeout: float,
@@ -1108,7 +1120,7 @@ def resume(rig: Path, *, leg: str, harness: str, model: str, timeout: float = 90
     shutil.copyfile(rig / "ledger/ledger.db", ledger / "ledger.db")
     shutil.copytree(rig / "exported/remote.git", directory / "remote.git", symlinks=True)
     tracker = Tracker(directory, ledger, home / "ops.jsonl")
-    # The credential is left out: it is not state, and it is never written anywhere.
+    # The credential is left out: it is not state, and the rig writes it nowhere.
     given = json.dumps([prompt, _box_env()])
     session = {
         "session": label, "harness": harness, "model": model,

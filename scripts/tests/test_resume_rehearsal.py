@@ -6,6 +6,7 @@ is missing. CI has only bubblewrap. Run them with `nix shell nixpkgs#bubblewrap`
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import errno
 import importlib.util
@@ -473,6 +474,89 @@ def test_a_tracker_request_cannot_point_at_a_host_file(tmp_path) -> None:
 
 
 # --- no user profile -------------------------------------------------------------------
+
+
+def test_the_container_is_the_only_sandbox_of_a_model_session(monkeypatch) -> None:
+    monkeypatch.setattr(rehearsal, "_tool_path", lambda name: f"/tools/{name}" if name in ("claude", "codex")
+                        else pytest.fail(f"{name} is not needed"))
+    claude = rehearsal._harness_argv("claude", "m", "prompt")
+    assert json.loads(claude[claude.index("--settings") + 1]) == {"sandbox": {"enabled": False}}
+    # Commands are allowed by name. The permission checks themselves stay on.
+    assert claude[claude.index("--allowedTools") + 1] == "Bash,Edit,Write"
+    assert not [arg for arg in claude if "dangerously" in arg or arg == "--permission-mode"]
+    codex = rehearsal._harness_argv("codex", "m", "prompt")
+    assert codex[codex.index("--sandbox") + 1] == "danger-full-access"
+    assert 'approval_policy="never"' in codex and 'shell_environment_policy.inherit="core"' in codex
+    assert not [arg for arg in codex if "bypass" in arg]
+
+
+# The real harness with its real launch arguments; a script on loopback stands in for the model.
+SCRIPTED_MODEL = """
+import json, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from scripts.qualification.w41.harness import ScriptedModel
+kind, argv = sys.argv[2], sys.argv[3:]
+look = ("git init -q .; git commit -q --allow-empty -m x; git log --format=%ae > commit.txt;"
+        " echo from-a-command > made.txt; env > seen.txt")
+steps = ([("run", "Bash", {"command": look, "description": "look"}),
+          ("write", "Write", {"file_path": os.getcwd() + "/written.txt", "content": "from the tool"})]
+         if kind == "claude" else [("run", "exec_command", {"cmd": look, "login": False})])
+model = ScriptedModel(steps)
+url = f"http://127.0.0.1:{model.port}"
+if kind == "claude":
+    os.environ["ANTHROPIC_BASE_URL"] = url
+else:
+    argv[-1:-1] = ["-c", 'model_provider="s"',
+                   "-c", 'model_providers.s={name="s",wire_api="responses",base_url="%s/v1",env_key="CODEX_API_KEY"}' % url]
+subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+print(json.dumps(model.outputs()))
+"""
+
+
+@needs_box
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_real_harness_runs_its_commands_in_the_container(tmp_path, monkeypatch, harness) -> None:
+    if shutil.which(harness) is None:
+        pytest.skip(f"needs {harness}")
+    monkeypatch.setenv(rehearsal.CREDENTIALS[harness][-1], "fake-loopback-only")
+    command = rehearsal._command("successor", harness, "m", NEW, "none", "run the fixture")
+    env = {name: value for name, value in command["env"].items() if "PROXY" not in name.upper()}
+    out = rehearsal._boxed([rehearsal.PYTHON, "-B", "-c", SCRIPTED_MODEL, str(SCRIPT.parents[1]), harness, *command["argv"]],
+                           tmp_path, env=env, read_only=(*command["read_only"], str(SCRIPT.parent)))
+    assert (tmp_path / "made.txt").is_file(), out
+    assert (tmp_path / "made.txt").read_text() == "from-a-command\n"
+    assert (tmp_path / "commit.txt").read_text() == "session@example.invalid\n"
+    if harness == "claude":
+        assert (tmp_path / "written.txt").read_text() == "from the tool"
+    # Known and accepted: the commands of a Claude session get its key, those of Codex do not.
+    assert ("fake-loopback-only" in (tmp_path / "seen.txt").read_text()) is (harness == "claude")
+
+
+def test_a_personal_login_is_not_accepted(monkeypatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "a-login")
+    with pytest.raises(rehearsal.RigError, match="ANTHROPIC_API_KEY"):
+        rehearsal._credential("claude")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-key")
+    assert rehearsal._credential("claude") == {"ANTHROPIC_API_KEY": "a-key"}
+
+
+@needs_box
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_key_that_a_session_prints_is_taken_out_of_the_transcript(tmp_path, fails) -> None:
+    session, transcript = tmp_path / "session", tmp_path / "t.jsonl"
+    session.mkdir()
+
+    def tick() -> bool:
+        if fails and b"after" in transcript.read_bytes():
+            raise KeyboardInterrupt
+        return False
+
+    with pytest.raises(KeyboardInterrupt) if fails else contextlib.nullcontext():
+        rehearsal._launch({"argv": ["sh", "-c", 'echo "before $CODEX_API_KEY after"; sleep 2'],
+                           "provider": ("api.openai.com",), "env": {"CODEX_API_KEY": "sk-printed"}},
+                          session, transcript, timeout=30, tick=tick)
+    assert transcript.read_text() == "before (credential removed) after\n"
 
 
 def test_a_model_session_needs_its_own_credential(monkeypatch) -> None:

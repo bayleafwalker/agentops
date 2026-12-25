@@ -143,16 +143,14 @@ CI has only `bwrap` and skips the latter.
 One Claude Code 2.1.357 session (Haiku, 0.0057 USD) was launched as the predecessor, before
 sessions ran in containers. It recorded no checkpoint, so nothing was scored. The host has no
 `bwrap` or `socat`; Claude Code switched its sandbox off and then refused each `./tracker`
-command with "This command requires approval". The rig now refuses to launch Claude Code
-without both tools. No model session has run since.
+command with "This command requires approval". No model session has run since.
 
 ### Running the model legs
 
 A model session gets an empty profile, so it does not have your login. The rig refuses to
-launch without a credential in its environment: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude
-setup-token`) or `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex. Not tested:
-logging in this way, the harness's own sandbox inside the container, and whether the
-session's own commands can read the credential. Use one that you can revoke.
+launch without a key in its environment: `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY`
+for Codex. Use a key made only for this, with a spending limit at the provider, and revoke it
+afterwards. A token of `claude setup-token` belongs to your account, so the rig does not accept it.
 
 It also refuses to launch without a spend cap. `--max-budget-usd` goes to Claude Code and
 applies to each session, not to the whole rehearsal. Codex has no such option, so a Codex leg
@@ -173,6 +171,11 @@ Left out: `platform.claude.com`, which the same page names for login and token r
 because the rig passes a finished credential; `chatgpt.com`, which Codex uses with a ChatGPT
 login; and the hosts for updates, plugins and telemetry. No run has shown that a session gets
 by without them.
+
+On 25 December 2026 both harnesses (Claude Code 2.1.358, Codex 0.180.0) were started in the
+container with an invalid key. Both reached their provider through the proxy, Codex over
+WebSockets too, and got "invalid key". Codex also tried other hosts, for its usage statistics;
+the proxy refused them.
 
 The proxy refuses a connection when the host or port is not in the table, when the `Host`
 header or the TLS server name is another one, or when the name leads to any address that is
@@ -204,22 +207,29 @@ socket, `AF_VSOCK`, DNS through the C library, direct connections, a name lookup
 kernel's keys, changing the core dump limit, and making a user namespace. A stand-in for the provider answers through the
 proxy. Nothing here counts on a harness's own sandbox.
 
-**A harness sandbox built on bubblewrap does not start in this container**, because it needs a
-user namespace. `codex sandbox` fails. Claude Code was not tried, but is told to stop without
-its sandbox. So expect the commands below not to get a model session through yet.
+With both harnesses installed, a test also starts each one with its real launch arguments and a
+script in place of the model. Its commands run and it can write files. CI has no harness and
+skips this.
 
-**Open decision, before the first model run.** The recommendation is to keep user namespaces off
-and to run the harnesses without their own sandbox. Allowing them again would reopen the AFS
-lookup, a similar one in Ceph where the kernel is built with its DNS option, and much more of the
-kernel. The cost: a command of the session could then read the harness's credential and call the
-provider directly, past `--max-budget-usd`. So such a run needs a credential that can be revoked
-and has a spending limit at the provider, and a short `--timeout`. This is not decided, and the
-launch arguments of the harnesses are unchanged.
+**The harnesses run without their own sandbox** (operator's decision, 25 December 2026). It needs
+a user namespace, and allowing those would reopen the AFS lookup, a similar one in Ceph where the
+kernel is built with its DNS option, and much more of the kernel. Claude Code gets its tools
+allowed by name (`Bash`, `Edit`, `Write`); its permission checks stay on.
+
+**A command in a session can read the session's key** and could call the provider directly,
+past `--max-budget-usd`. Claude Code can hide the key from commands
+(`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`), but then it demands its own sandbox. Codex leaves its key
+out of the commands' environment, but they can still look for it in `/proc`. Claude Code 2.1.358
+can also read a key from an open file (`CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`), which hid it in a
+review's tests. That is not documented and may change, so it is not used. If a session prints
+its key, the rig takes it out of the transcript, but not if the rig itself is killed. It does not look
+for encoded or split text, or in the ledger, the tracker log, the session's files and its
+repository. So use a key that can be revoked and has a spending limit at the provider, and a
+short `--timeout`. Keep the rig directory private, and search what you publish for the key.
 
 Not proven:
 
-- **That the real harnesses use the proxy.** Both are given `HTTPS_PROXY`. If one ignores it,
-  its session has no network and fails. Codex can also use WebSockets, which may differ.
+- That a whole session gets by with one provider host. Only starting and logging in were tried.
 - What travels inside TLS. The proxy sees the server name, not the request, so a session can
   send its provider anything, its credential included. A provider host behind a shared
   front end could also serve another name than the one the proxy checked.
@@ -235,7 +245,7 @@ the host's system configuration too.
 
 Two legs from one Claude checkpoint take three short sessions:
 
-    nix shell nixpkgs#bubblewrap nixpkgs#socat
+    nix shell nixpkgs#bubblewrap
     R="python3 scripts/resume_rehearsal.py"
     $R prepare --rig DIR
     $R originate --rig DIR --harness claude --model haiku --max-budget-usd 0.50
