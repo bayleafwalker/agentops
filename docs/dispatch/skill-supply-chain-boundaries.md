@@ -93,7 +93,8 @@ be the baseline for later inheritance.
 - **Package:** anything beside a packaged skill that changes after the grant
   denies. Moving from a plain directory into a package is step 5 below. A
   symlink in the package always denies unless it resolves to the skill, because
-  the inventory records only the link text and not what it points at.
+  the inventory records only the link text and not what it points at. A
+  marketplace file that is a link or cannot be read always denies too.
 - **Permission metadata:** any added, removed or changed non-inert
   frontmatter key, including keys this tool does not recognise. The tool
   cannot tell widening from narrowing, so every change counts as possible

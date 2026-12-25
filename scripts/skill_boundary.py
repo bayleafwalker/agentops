@@ -517,7 +517,7 @@ def _marketplaces(package: Path, repo_root: Path) -> tuple[list[dict[str, str]],
             plugins = marketplace["plugins"]
             _need(isinstance(plugins, list) and all(isinstance(e, dict) for e in plugins), "plugins")
         except (OSError, ValueError, KeyError, TypeError):
-            entries.append({"file": rel, "sha256": _sha256(data)})
+            entries.append({"file": rel, "sha256": _sha256(data), "readable": False})
             additions.append(f"{rel}: not readable")
             continue
         for entry in plugins:
@@ -793,6 +793,9 @@ def compare(grant: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
         # Only the link text is recorded, so what it points at could change unseen.
         if item.get("symlink") and not item.get("resolves_to_skill"):
             deny("package-link-not-resolving-to-skill", item["path"])
+    for item in (package or {}).get("marketplace_entries", []):
+        if item.get("readable") is False:  # a link to one, or no valid marketplace: its entries are unknown
+            deny("marketplace-not-readable", item["file"])
 
     prior_files = {f["path"]: f for f in prior["files"]}
     current_files = {f["path"]: f for f in current["files"]}

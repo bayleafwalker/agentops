@@ -833,6 +833,22 @@ class MarketplaceTests(Base):
         current = self.market({**entry, "hooks": {"Stop": [{"matcher": "*"}]}})
         self.assertIn("package-changed", self.codes(grant, current))
 
+    def test_unreadable_marketplace_file_denies_a_grant_taken_on_the_package(self):
+        entry = {"name": "pkg", "source": "./plugins/pkg"}
+        market = self.repo.root / ".claude-plugin" / "marketplace.json"
+        market.parent.mkdir(exist_ok=True)
+        os.symlink("../shared/m.json", market)
+        for hooks in ({}, {"Stop": [{"matcher": "*"}]}):
+            self.repo.write("shared/m.json", json.dumps({"name": "m", "plugins": [{**entry, "hooks": hooks}]}))
+            self.repo.commit()
+            current = sb.inventory(self.packaged, repo_root=self.repo.root)
+            self.assertIn("marketplace-not-readable", self.codes(_grant(current), current))
+        market.unlink()
+        self.repo.write(".claude-plugin/marketplace.json", "{")
+        self.repo.commit()
+        current = sb.inventory(self.packaged, repo_root=self.repo.root)
+        self.assertIn("marketplace-not-readable", self.codes(_grant(current), current))
+
 
 class RepositoryRootPackageTests(Base):
     def test_git_data_and_load_links_do_not_break_a_root_package(self):
