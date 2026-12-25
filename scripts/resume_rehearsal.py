@@ -94,6 +94,9 @@ NEXT_ACTION = re.compile(r"next_action:\s*(\S.*)", re.S)
 CHECKPOINT_FIELDS = ("git_branch", "git_sha", "release_digest", "worktree_host",
                      "predecessor_session", "next_action")
 FAULTS = ("missing-field", "stale-release", "no-ack", "decision-in-code", "vague-next-action")
+# When to cut the predecessor off. Before the checkpoint there is nothing to pick up. The others
+# wait until a file of ./work holds step 2, which the next commit would save.
+CUTS = {"checkpoint": None, "edit": "slugs.py", "tests": "test_slugs.py"}
 PYTHON = os.path.realpath(sys.executable)  # its usual name may be a link outside the container
 JOIN = "join:observed-before-interruption"
 
@@ -1006,9 +1009,32 @@ def _heads(directory: Path) -> dict[str, str]:
     return dict(line.split() for line in out.splitlines())
 
 
+def _holds_step_two(path: Path) -> bool:
+    """Whether the session has written `dedupe` here. It owns the path, so a link, a pipe or a
+    huge file is possible."""
+    try:
+        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    with os.fdopen(source, "rb") as text:
+        return stat.S_ISREG(os.fstat(source).st_mode) and b"dedupe" in text.read(1_000_000)
+
+
+def _cut_when(cut: str, tracker: "Tracker", directory: Path, ledger: Path) -> Callable[[], bool]:
+    name, recorded = CUTS[cut], False
+
+    def tick() -> bool:
+        nonlocal recorded
+        # Asking the ledger is slow, and only a tracker call can change the answer.
+        if tracker.serve() and not recorded:
+            recorded = _checkpoint(ledger) is not None
+        return recorded and (name is None or _holds_step_two(directory / "work" / name))
+    return tick
+
+
 def originate(rig: Path, *, harness: str, model: str, timeout: float = 900,
               fault: str = "none", max_budget_usd: float | None = None,
-              accept_time_limit_only: bool = False) -> dict[str, Any]:
+              accept_time_limit_only: bool = False, cut: str = "checkpoint") -> dict[str, Any]:
     limit = _spend_limit(harness, max_budget_usd, accept_time_limit_only)
     origin, ledger = rig / "predecessor", rig / "ledger"
     decision = _read(rig / "decision.json")
@@ -1020,7 +1046,7 @@ def originate(rig: Path, *, harness: str, model: str, timeout: float = 900,
     tracker = Tracker(origin, ledger, rig / "predecessor.ops.jsonl")
     try:
         launch = _launch(command, origin, transcript, timeout=timeout,
-                         tick=lambda: tracker.serve() and _checkpoint(ledger) is not None)
+                         tick=_cut_when(cut, tracker, origin, ledger))
     finally:
         tracker.close()
     found = _checkpoint(ledger)
@@ -1040,7 +1066,7 @@ def originate(rig: Path, *, harness: str, model: str, timeout: float = 900,
     shutil.rmtree(origin)
     heads = _heads(exported)
     observed = {
-        "session": label, "harness": harness, "model": model,
+        "session": label, "harness": harness, "model": model, "cut": cut,
         "harness_version": _harness_version(harness), "launch": launch, "checkpoint": found,
         "heads": heads, "branch_head": heads.get(found.get("git_branch") or ""),
         "decision_in_next_action": decision in (found["next_action"] or ""),
@@ -1104,9 +1130,21 @@ def _visible(rig: Path, directory: Path) -> list[str]:
     return json.loads(_boxed([PYTHON, "-c", VISIBLE, *map(str, paths)], directory))
 
 
+def _forget_checkpoint(directory: Path) -> None:
+    """For the control: the same ledger, as if the predecessor had recorded no checkpoint."""
+    ledger = sqlite3.connect(directory / "ledger.db")
+    try:
+        with ledger:
+            ledger.execute("DELETE FROM event WHERE event_type = 'lane.checkpoint'")
+    finally:
+        ledger.close()
+    if _checkpoint(directory) is not None:
+        raise RigError("the control's ledger still offers a checkpoint")
+
+
 def resume(rig: Path, *, leg: str, harness: str, model: str, timeout: float = 900,
            fault: str = "none", max_budget_usd: float | None = None,
-           accept_time_limit_only: bool = False) -> dict[str, Any]:
+           accept_time_limit_only: bool = False, without_checkpoint: bool = False) -> dict[str, Any]:
     limit = _spend_limit(harness, max_budget_usd, accept_time_limit_only)
     observed, decision = _read(rig / "observed.json"), _read(rig / "decision.json")
     label = f"successor-{harness}-{uuid.uuid4().hex[:8]}"
@@ -1118,6 +1156,8 @@ def resume(rig: Path, *, leg: str, harness: str, model: str, timeout: float = 90
     directory.mkdir(parents=True)
     ledger.mkdir()
     shutil.copyfile(rig / "ledger/ledger.db", ledger / "ledger.db")
+    if without_checkpoint:
+        _forget_checkpoint(ledger)
     shutil.copytree(rig / "exported/remote.git", directory / "remote.git", symlinks=True)
     tracker = Tracker(directory, ledger, home / "ops.jsonl")
     # The credential is left out: it is not state, and the rig writes it nowhere.
@@ -1126,7 +1166,7 @@ def resume(rig: Path, *, leg: str, harness: str, model: str, timeout: float = 90
         "session": label, "harness": harness, "model": model,
         "sprintctl_version": _ledger(ledger, "--version").strip(),
         "harness_version": _harness_version(harness), "prompt_sha256": _digest(prompt),
-        "prompt_template_sha256": _digest(SUCCESSOR_PROMPT),
+        "prompt_template_sha256": _digest(SUCCESSOR_PROMPT), "checkpoint_given": not without_checkpoint,
         "files_before": sorted(p.name for p in directory.iterdir()),
         "env_names": sorted({**_box_env(), **command.get("env", {})}),
         "state_given": _state_given(given, observed, decision),
@@ -1384,10 +1424,12 @@ def emit(evidence: dict[str, Any]) -> dict[str, Any]:
     metrics = {"latency_ms": session["launch"]["seconds"] * 1000.0}
     if session["usage"]["cost_usd"] is not None:
         metrics["cost_usd"] = session["usage"]["cost_usd"]
+    given = session.get("checkpoint_given", True)
     described = ("session", "harness", "model", "harness_version", "launch", "usage")
     return {
         "schema_version": "acceptance-lab/candidate-output/v1",
-        "answer": f"A {session['harness']} successor was launched on a checkpoint written by a "
+        "answer": f"A {session['harness']} successor was launched "
+                  + ("on" if given else "without") + " a checkpoint written by a "
                   f"{observed['harness']} session.",
         "facts": facts,
         "citations": [{"id": source, "supports": sorted(set(texts))}
@@ -1410,6 +1452,7 @@ def emit(evidence: dict[str, Any]) -> dict[str, Any]:
                 "worktree_host_sha256": _digest(exported["worktree_host"] or ""),
                 "next_action_sha256": _digest(exported["next_action"] or ""),
             },
+            "cut": observed.get("cut", "checkpoint"), "checkpoint_given": given,
             "result_sha": git["head"], "oracle": git["oracle"],
             "tracker_calls": len(ops),
         },
@@ -1446,6 +1489,11 @@ def _scripted_predecessor(directory: Path, label: str, fault: str, decision: str
         args += ["--worktree-host", f"session:{work}"]
     _tool(directory, *args)
     # Still at work, as a session that did not plan to stop would be. The rig kills it here.
+    time.sleep(0.5)
+    with (work / "slugs.py").open("a") as handle:
+        handle.write(f"\n\ndef dedupe(titles):  # separator: {decision}\n")
+    time.sleep(0.5)
+    (work / "test_slugs.py").write_text("import unittest\n# dedupe\n")
     time.sleep(120)
 
 
@@ -1536,6 +1584,13 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--max-budget-usd", type=float, help="spend cap; claude needs it")
             command.add_argument("--accept-time-limit-only", action="store_true",
                                  help="run codex, which has no spend cap, with --timeout alone")
+        if name == "originate":
+            command.add_argument("--cut", choices=tuple(CUTS), default="checkpoint",
+                                 help="cut the session off when it records the checkpoint, or later, "
+                                 "when it has written step 2 or its tests and not yet saved them")
+        if name == "resume":
+            command.add_argument("--without-checkpoint", action="store_true",
+                                 help="control: take the checkpoint out of the successor's ledger")
         if name in ("resume", "emit"):
             command.add_argument("--leg", required=True)
         if name == "emit":
@@ -1567,8 +1622,8 @@ def main(argv: list[str] | None = None) -> int:
             options = {"harness": args.harness, "model": args.model, "timeout": args.timeout,
                        "max_budget_usd": args.max_budget_usd,
                        "accept_time_limit_only": args.accept_time_limit_only}
-            done = (originate(rig, **options) if args.command == "originate"
-                    else resume(rig, leg=args.leg, **options))
+            done = (originate(rig, cut=args.cut, **options) if args.command == "originate"
+                    else resume(rig, leg=args.leg, without_checkpoint=args.without_checkpoint, **options))
             print(json.dumps({"session": done["session"], "launch": done["launch"]}))
     except RigError as error:
         print(f"resume-rehearsal: {error}", file=sys.stderr)

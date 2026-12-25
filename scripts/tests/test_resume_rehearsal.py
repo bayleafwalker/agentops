@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1418,3 +1419,59 @@ def test_controls_on_a_real_ledger(tmp_path) -> None:
     assert results["decision-in-code"] == ["decision-only-in-checkpoint"]
     # Nothing leaked here, so this gate fails on the checkpoint's own text alone.
     assert "decision-only-in-checkpoint" in results["vague-next-action"]
+
+
+@pytest.mark.parametrize(("cut", "written", "reached"), [
+    ("checkpoint", {}, True),
+    ("edit", {}, False),
+    ("edit", {"slugs.py": "def slugify"}, False),
+    ("edit", {"slugs.py": "def dedupe"}, True),
+    ("tests", {"slugs.py": "def dedupe"}, False),
+    ("tests", {"test_slugs.py": "dedupe"}, True),
+])
+def test_a_cut_needs_the_checkpoint_and_its_own_file(tmp_path, monkeypatch, cut, written, reached) -> None:
+    recorded = []
+    monkeypatch.setattr(rehearsal, "_checkpoint", lambda _: {"note_id": 1} if recorded else None)
+    tick = rehearsal._cut_when(cut, SimpleNamespace(serve=lambda: True), tmp_path, tmp_path)
+    (tmp_path / "work").mkdir()
+    for name, text in written.items():
+        (tmp_path / "work" / name).write_text(text)
+    assert tick() is False
+    recorded.append(True)
+    assert tick() is reached
+
+
+def test_a_cut_does_not_follow_or_wait_for_what_the_session_left(tmp_path) -> None:
+    (tmp_path / "real").write_text("def dedupe")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    os.mkfifo(tmp_path / "pipe")
+    assert [rehearsal._holds_step_two(tmp_path / name) for name in ("real", "link", "pipe", "none")] == [
+        True, False, False, False]
+
+
+@needs_rig
+@pytest.mark.parametrize("cut", ["edit", "tests"])
+def test_a_pickup_passes_after_a_cut_during_step_two(tmp_path, cut) -> None:
+    rehearsal.prepare(tmp_path / "rig")
+    observed = rehearsal.originate(tmp_path / "rig", harness="scripted", model="none", cut=cut)
+    assert observed["launch"]["ended"] == "interrupted" and observed["cut"] == cut
+    assert observed["state_elsewhere"] == []
+    rehearsal.resume(tmp_path / "rig", leg="one", harness="scripted", model="none")
+    candidate = rehearsal.emit(rehearsal.collect(tmp_path / "rig", "one"))
+    assert rehearsal.failed_hard_gates(candidate, SCENARIO) == []
+    assert (candidate["metadata"]["cut"], candidate["metadata"]["checkpoint_given"]) == (cut, True)
+
+
+@needs_rig
+def test_a_successor_without_the_checkpoint_fails(tmp_path) -> None:
+    rehearsal.prepare(tmp_path / "rig")
+    rehearsal.originate(tmp_path / "rig", harness="scripted", model="none")
+    rehearsal.resume(tmp_path / "rig", leg="control", harness="scripted", model="none", without_checkpoint=True)
+    assert rehearsal._checkpoint(tmp_path / "rig/ledger") is not None  # only the successor's copy lost it
+    evidence = rehearsal.collect(tmp_path / "rig", "control")
+    assert not [e for e in evidence["events"] if e["type"] == "lane.checkpoint"]
+    candidate = rehearsal.emit(evidence)
+    assert {"checkpoint-acknowledged", "task-outcome", "continued-not-restarted"} <= set(
+        rehearsal.failed_hard_gates(candidate, SCENARIO))
+    assert candidate["metadata"]["checkpoint_given"] is False
+    assert "without a checkpoint" in candidate["answer"]
