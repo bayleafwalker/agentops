@@ -148,9 +148,9 @@ command with "This command requires approval". No model session has run since.
 ### Running the model legs
 
 A model session gets an empty profile, so it does not have your login. The rig refuses to
-launch without a credential in its environment: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude
-setup-token`) or `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex. Use an API key
-made only for this, with a spending limit at the provider, and revoke it afterwards.
+launch without a key in its environment: `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY`
+for Codex. Use a key made only for this, with a spending limit at the provider, and revoke it
+afterwards. A token of `claude setup-token` belongs to your account, so the rig does not accept it.
 
 It also refuses to launch without a spend cap. `--max-budget-usd` goes to Claude Code and
 applies to each session, not to the whole rehearsal. Codex has no such option, so a Codex leg
@@ -219,7 +219,11 @@ allowed by name (`Bash`, `Edit`, `Write`); its permission checks stay on.
 **A command in a session can read the session's key** and could call the provider directly,
 past `--max-budget-usd`. Claude Code can hide the key from commands
 (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`), but then it demands its own sandbox. Codex leaves its key
-out of the commands' environment, but they can still look for it in `/proc`. So use a key that can be revoked and has a spending limit at the provider, and a
+out of the commands' environment, but they can still look for it in `/proc`. Claude Code 2.1.358
+can also read a key from an open file (`CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`), which hid it in a
+review's tests. That is not documented and may change, so it is not used. If a session prints
+its key, the rig takes it out of the transcript; it does not look for encoded or split text, or
+in the repository and the ledger. So use a key that can be revoked and has a spending limit at the provider, and a
 short `--timeout`.
 
 Not proven:

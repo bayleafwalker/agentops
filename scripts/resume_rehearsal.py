@@ -50,10 +50,10 @@ Usage (needs bubblewrap and sprintctl on PATH):
     resume_rehearsal.py emit --rig DIR --leg NAME --out candidate.json
     resume_rehearsal.py control --out-dir DIR
 
-A model session does not get your login. Set CLAUDE_CODE_OAUTH_TOKEN (from `claude
-setup-token`) or ANTHROPIC_API_KEY for Claude Code, and CODEX_API_KEY for Codex. Without one
-the rig refuses to launch. It also refuses without a spend cap: --max-budget-usd for Claude
-Code. Codex has no such option, so it needs --accept-time-limit-only.
+A model session does not get your login. Set an API key made for this: ANTHROPIC_API_KEY for
+Claude Code, CODEX_API_KEY for Codex. A token of `claude setup-token` belongs to your account
+and is not accepted. Without a key the rig refuses to launch. It also refuses without a spend
+cap: --max-budget-usd for Claude Code. Codex has no such option, so it needs --accept-time-limit-only.
 """
 
 from __future__ import annotations
@@ -171,8 +171,7 @@ LOADER = "/run/current-system/sw/share/nix-ld"
 # Named one by one: /etc also holds machine-wide harness settings.
 SYSTEM_FILES = ("/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
                 "/etc/resolv.conf", "/etc/alternatives")
-CREDENTIALS = {"claude": ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"),
-               "codex": ("CODEX_API_KEY",)}
+CREDENTIALS = {"claude": ("ANTHROPIC_API_KEY",), "codex": ("CODEX_API_KEY",)}
 # All a model session can reach, on port 443.
 # claude: "Network access requirements" in code.claude.com/docs/en/network-config names this
 #   host for API requests. The others there serve login, updates, plugins and telemetry.
@@ -508,9 +507,12 @@ def _harness_argv(harness: str, model: str, prompt: str) -> list[str]:
         return [program, "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose",
                 "--strict-mcp-config", "--allowedTools", "Bash,Edit,Write",
                 "--settings", json.dumps({"sandbox": {"enabled": False}})]
+    # `core` drops the names that git needs for a commit, along with everything else.
+    names = ",".join(f"{key}={json.dumps(value)}" for key, value in _box_env().items() if key.startswith("GIT_"))
     return [program, "exec", "--json", "--skip-git-repo-check", "--model", model,
             "--sandbox", "danger-full-access", "-c", 'approval_policy="never"',
-            "-c", 'shell_environment_policy.inherit="core"', prompt]
+            "-c", 'shell_environment_policy.inherit="core"',
+            "-c", f"shell_environment_policy.set={{{names}}}", prompt]
 
 
 def _credential(harness: str) -> dict[str, str]:
@@ -891,7 +893,18 @@ def _launch(command: dict[str, Any], directory: Path, transcript: Path, *, timeo
                       directory, transcript, timeout=timeout, tick=tick)
     finally:
         network = proxy.close()
+        _remove_credentials(transcript, command.get("env", {}))
     return {**launch, "network": network}
+
+
+def _remove_credentials(transcript: Path, env: dict[str, str]) -> None:
+    """A command of the session can print its key. Literal text only."""
+    if not transcript.exists():
+        return
+    text = transcript.read_bytes()
+    for name in (name for names in CREDENTIALS.values() for name in names if env.get(name)):
+        text = text.replace(env[name].encode(), b"(credential removed)")
+    transcript.write_bytes(text)
 
 
 def _run(command: dict[str, Any], directory: Path, transcript: Path, *, timeout: float,
@@ -1105,7 +1118,7 @@ def resume(rig: Path, *, leg: str, harness: str, model: str, timeout: float = 90
     shutil.copyfile(rig / "ledger/ledger.db", ledger / "ledger.db")
     shutil.copytree(rig / "exported/remote.git", directory / "remote.git", symlinks=True)
     tracker = Tracker(directory, ledger, home / "ops.jsonl")
-    # The credential is left out: it is not state, and it is never written anywhere.
+    # The credential is left out: it is not state, and the rig writes it nowhere.
     given = json.dumps([prompt, _box_env()])
     session = {
         "session": label, "harness": harness, "model": model,

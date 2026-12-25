@@ -495,7 +495,8 @@ import json, os, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 from scripts.qualification.w41.harness import ScriptedModel
 kind, argv = sys.argv[2], sys.argv[3:]
-look = "echo from-a-command > made.txt; env > seen.txt; echo $? > status.txt"
+look = ("git init -q .; git commit -q --allow-empty -m x; git log --format=%ae > commit.txt;"
+        " echo from-a-command > made.txt; env > seen.txt")
 steps = ([("run", "Bash", {"command": look, "description": "look"}),
           ("write", "Write", {"file_path": os.getcwd() + "/written.txt", "content": "from the tool"})]
          if kind == "claude" else [("run", "exec_command", {"cmd": look, "login": False})])
@@ -523,10 +524,29 @@ def test_a_real_harness_runs_its_commands_in_the_container(tmp_path, monkeypatch
                            tmp_path, env=env, read_only=(*command["read_only"], str(SCRIPT.parent)))
     assert (tmp_path / "made.txt").is_file(), out
     assert (tmp_path / "made.txt").read_text() == "from-a-command\n"
+    assert (tmp_path / "commit.txt").read_text() == "session@example.invalid\n"
     if harness == "claude":
         assert (tmp_path / "written.txt").read_text() == "from the tool"
     # Known and accepted: the commands of a Claude session get its key, those of Codex do not.
     assert ("fake-loopback-only" in (tmp_path / "seen.txt").read_text()) is (harness == "claude")
+
+
+def test_a_personal_login_is_not_accepted(monkeypatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "a-login")
+    with pytest.raises(rehearsal.RigError, match="ANTHROPIC_API_KEY"):
+        rehearsal._command("successor", "claude", "m", NEW, "none", "p")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-key")
+    assert "a-login" not in rehearsal._command("successor", "claude", "m", NEW, "none", "p")["env"].values()
+
+
+@needs_box
+def test_a_key_that_a_session_prints_is_taken_out_of_the_transcript(tmp_path) -> None:
+    session, transcript = tmp_path / "session", tmp_path / "t.jsonl"
+    session.mkdir()
+    rehearsal._launch({"argv": ["sh", "-c", 'echo "before $CODEX_API_KEY after"'], "provider": ("api.openai.com",),
+                       "env": {"CODEX_API_KEY": "sk-printed"}}, session, transcript, timeout=30)
+    assert transcript.read_text() == "before (credential removed) after\n"
 
 
 def test_a_model_session_needs_its_own_credential(monkeypatch) -> None:
