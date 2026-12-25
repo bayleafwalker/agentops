@@ -892,8 +892,10 @@ def _launch(command: dict[str, Any], directory: Path, transcript: Path, *, timeo
                        "box": ("--bind", str(path), PROXY_SOCKET)},
                       directory, transcript, timeout=timeout, tick=tick)
     finally:
-        network = proxy.close()
-        _remove_credentials(transcript, command.get("env", {}))
+        try:
+            network = proxy.close()
+        finally:
+            _remove_credentials(transcript, command.get("env", {}))
     return {**launch, "network": network}
 
 

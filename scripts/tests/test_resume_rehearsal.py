@@ -6,6 +6,7 @@ is missing. CI has only bubblewrap. Run them with `nix shell nixpkgs#bubblewrap`
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import errno
 import importlib.util
@@ -535,17 +536,26 @@ def test_a_personal_login_is_not_accepted(monkeypatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "a-login")
     with pytest.raises(rehearsal.RigError, match="ANTHROPIC_API_KEY"):
-        rehearsal._command("successor", "claude", "m", NEW, "none", "p")
+        rehearsal._credential("claude")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a-key")
-    assert "a-login" not in rehearsal._command("successor", "claude", "m", NEW, "none", "p")["env"].values()
+    assert rehearsal._credential("claude") == {"ANTHROPIC_API_KEY": "a-key"}
 
 
 @needs_box
-def test_a_key_that_a_session_prints_is_taken_out_of_the_transcript(tmp_path) -> None:
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_key_that_a_session_prints_is_taken_out_of_the_transcript(tmp_path, fails) -> None:
     session, transcript = tmp_path / "session", tmp_path / "t.jsonl"
     session.mkdir()
-    rehearsal._launch({"argv": ["sh", "-c", 'echo "before $CODEX_API_KEY after"'], "provider": ("api.openai.com",),
-                       "env": {"CODEX_API_KEY": "sk-printed"}}, session, transcript, timeout=30)
+
+    def tick() -> bool:
+        if fails and b"after" in transcript.read_bytes():
+            raise KeyboardInterrupt
+        return False
+
+    with pytest.raises(KeyboardInterrupt) if fails else contextlib.nullcontext():
+        rehearsal._launch({"argv": ["sh", "-c", 'echo "before $CODEX_API_KEY after"; sleep 2'],
+                           "provider": ("api.openai.com",), "env": {"CODEX_API_KEY": "sk-printed"}},
+                          session, transcript, timeout=30, tick=tick)
     assert transcript.read_text() == "before (credential removed) after\n"
 
 

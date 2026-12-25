@@ -222,9 +222,10 @@ past `--max-budget-usd`. Claude Code can hide the key from commands
 out of the commands' environment, but they can still look for it in `/proc`. Claude Code 2.1.358
 can also read a key from an open file (`CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`), which hid it in a
 review's tests. That is not documented and may change, so it is not used. If a session prints
-its key, the rig takes it out of the transcript; it does not look for encoded or split text, or
-in the repository and the ledger. So use a key that can be revoked and has a spending limit at the provider, and a
-short `--timeout`.
+its key, the rig takes it out of the transcript, but not if the rig itself is killed. It does not look
+for encoded or split text, or in the ledger, the tracker log, the session's files and its
+repository. So use a key that can be revoked and has a spending limit at the provider, and a
+short `--timeout`. Keep the rig directory private, and search what you publish for the key.
 
 Not proven:
 
