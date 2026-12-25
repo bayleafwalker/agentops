@@ -455,7 +455,7 @@
   "limitations": [
     "This source map records documented product boundaries, not current account settings, runtime deployment or paid qualification.",
     "A scenario marked owner-fixture-passed ran synthetic provider events against the Work owner, sprintctl v0.37.0 (3bb58ba), on 2026-12-25. It says nothing about a live provider session.",
-    "missing-child-evidence and failed-child hold for work released with verification_profile identity-separated: another principal must confirm each check with evidence, and a recorded failure blocks settlement. Under the default profile the owner still settles on the checks its lease holder reports. The owner does not read provider events: a failure that nobody records, and a verifier who wrongly confirms it, still settle.",
+    "missing-child-evidence and failed-child hold for work released with verification_profile identity-separated: another principal must confirm each check with evidence, and a recorded failure blocks settlement until a later result clears it. The worker can record that result. Under the default profile the owner still settles on the checks its lease holder reports. The owner does not read provider events: a failure that nobody records, and a verifier who wrongly confirms it, still settle.",
     "No provider terminal event, session/thread ID or run trace is an owner acceptance or effect receipt."
   ]
 }

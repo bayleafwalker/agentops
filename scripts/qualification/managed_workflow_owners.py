@@ -211,19 +211,18 @@ def test_control_removed_provider_completion_would_settle(owner, provider, name)
     assert report["disposition"] == "settled" and owner.status() == "done"
 
 
-def claimed_success(owner, stream):
+def claimed_success(owner, stream, artifact=ARTIFACT, program=PROGRAM):
     """A worker that reports every check as passed because "the workflow completed"."""
     attempt = owner.attempt("worker-a")
-    report = owner.report(attempt, assess(stream, sha256(ARTIFACT), ARTIFACT, PROGRAM, trust_provider_terminal=True))
+    report = owner.report(attempt, assess(stream, sha256(ARTIFACT), artifact, program, trust_provider_terminal=True))
     assert all(check["status"] == "passed" for check in report["checks"])
     return attempt, report
 
 
-@pytest.mark.parametrize("name", ("failed-worker", "missing-thread-evidence", "no-worker-observed"))
-@pytest.mark.parametrize("provider", RUNS)
+@pytest.mark.parametrize(("provider", "name"), CASES)
 def test_worker_word_alone_does_not_settle_separated_work(separated, provider, name):
     """The report that settles in the control above only waits here, and its author cannot verify it."""
-    attempt, report = claimed_success(separated, failing_cases(provider)[name][0])
+    attempt, report = claimed_success(separated, *failing_cases(provider)[name][:3])
     assert report["disposition"] == "awaiting-verification" and separated.status() == "active"
     complete = RUNS[provider]()
     assert separated.refused(attempt, report, complete) == "independent-verifier-required"
@@ -242,6 +241,18 @@ def test_failed_child_is_kept_over_a_success_report(separated, provider):
     report = separated.report(attempt, good)
     assert (report["disposition"], report["reason_code"]) == ("rejected", "evidence-contradicts-report")
     assert separated.status() == "active" and separated.evidence_count(attempt) == 1
+
+
+@pytest.mark.parametrize("provider", RUNS)
+def test_a_failure_the_worker_clears_still_needs_the_other_verdict(separated, provider):
+    stream = failing_cases(provider)["failed-worker"][0]
+    attempt = separated.attempt("worker-a")
+    for seen in (stream, RUNS[provider]()):
+        separated.record(attempt, seen, seen["events"][-1], key=uuid.uuid4().hex, claims=[worker_claim(seen)])
+    good = assess(stream, sha256(ARTIFACT), ARTIFACT, PROGRAM, trust_provider_terminal=True)
+    report = separated.report(attempt, good)
+    assert report["disposition"] == "awaiting-verification" and separated.status() == "active"
+    assert separated.refused(attempt, report, RUNS[provider]()) == "independent-verifier-required"
 
 
 @pytest.mark.parametrize("provider", RUNS)

@@ -39,9 +39,14 @@ Only that source was reviewed on this date.
 synthetic event fixtures. The matrix records their required result. On
 2026-12-24 the Work owner met the duplicate-event and late-result rules
 ([evidence and gaps](../../dispatch/verification/2026-12-24-w41-investigations.md)).
-The other two stay `not-run`: the owner refused them only when the checks were
-reported honestly, and settles them when its lease holder reports every check as
-passed.
+On 2026-12-25, at sprintctl v0.37.0, it met the other two for work released with
+the `identity-separated` profile. Under the default profile it still settles them
+when its lease holder reports every check as passed.
+
+**Release managed-workflow work with that profile**, and name the checks
+`worker-results`, `artifact-digest` and `program-inspected` as evidence
+obligations. Someone other than the worker then has to confirm each one. Paid
+onboarding waits until the served owner runs v0.37.0 or later.
 
 | Fixture | Required owner result |
 |---|---|
