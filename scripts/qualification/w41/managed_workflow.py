@@ -72,6 +72,15 @@ def read(stream):
     return terminal, workers
 
 
+def worker_claim(stream, report_id=None):
+    """The `worker-results` check as an evidence claim: a failed worker denies it, a
+    silent or unseen one leaves it unknown (None), and only a full set confirms it."""
+    states = set(read(stream)[1].values())
+    confirms = False if "failed" in states else True if states == {"ended"} else None
+    return {"claim_type": "observation", "subject": "worker-results", "grant_id": None, "freshness": None,
+            "confirms": confirms, "detail": {"report_id": report_id} if report_id else {}}
+
+
 # TS-18 inputs the synthetic sources do not supply. The session reference and artifact
 # digest they do supply sit beside these in each record.
 UNSUPPLIED = {"provider_build": "unknown", "rubric_revision": "unknown",

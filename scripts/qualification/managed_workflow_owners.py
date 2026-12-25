@@ -23,7 +23,7 @@ from sprintctl.pg_testing import assert_disposable_connection
 from sprintctl.vuoro_adapter import WORK_OPERATION_CONTRACTS
 
 sys.path.insert(0, str(Path(__file__).parent))
-from w41.managed_workflow import REQUIRED_CHECKS, UNSUPPLIED, anthropic_run, assess, event_digest, openai_run, sha256  # noqa: E402
+from w41.managed_workflow import REQUIRED_CHECKS, UNSUPPLIED, anthropic_run, assess, event_digest, openai_run, sha256, worker_claim  # noqa: E402
 
 ARTIFACT, PROGRAM = b"reviewed artifact\n", b"workflow source\n"
 EVIDENCE = Path(__file__).resolve().parents[2] / "docs/dispatch/verification/evidence/2026-12-24-w41-harness.json"
@@ -35,7 +35,7 @@ def connect():
 
 
 class Owner:
-    def __init__(self):
+    def __init__(self, **contract):
         self.conn = connect()
         assert_disposable_connection(self.conn)
         self.store = pg.PgStore(conn=self.conn, repo_id="itest-w41-" + uuid.uuid4().hex[:12],
@@ -47,26 +47,31 @@ class Owner:
         track = pg.get_or_create_track(self.store, sprint, "w41")
         self.item = pg.create_work_item(self.store, sprint, track, "Managed workflow result")
         frozen = pg.reserve(self.store, self.item, actor="fixture", session_id=uuid.uuid4().hex, role="execution",
-                            acceptance_contract={"evidence_obligations": list(REQUIRED_CHECKS)})
+                            acceptance_contract={"evidence_obligations": list(REQUIRED_CHECKS), **contract})
         pg.release_reservation(self.store, frozen["id"])
 
-    def invoke(self, principal, operation, arguments):
+    def invoke(self, principal, operation, arguments, extra=frozenset()):
         identity = SimpleNamespace(
             actor=principal, environment="disposable-fixture", principal_id=f"fixture:{principal}:0",
-            authorities=frozenset({"work:evidence", "work:claim", "work:read"}),
+            authorities=frozenset({"work:evidence", "work:claim", "work:read"}) | extra,
             workspace_id="fixture-workspace", client_id=None, grant_id=None)
+        contract = self.contracts[operation]
+        key = arguments.get("idempotency_key") if contract.idempotency == "required" else None
         context = SimpleNamespace(identity=identity, request_id="fixture", basis_revision=None,
-                                  catalog_revision="source", idempotency_requirement="not-allowed", idempotency_key=None)
+                                  catalog_revision="source", idempotency_requirement="not-allowed", idempotency_key=key)
         jsonschema.validate(arguments, self.contracts[operation].input_schema)
         result = self.app.invoke(operation, arguments, context)
         jsonschema.validate(result, self.contracts[operation].result_schema)
         return result
 
-    def attempt(self, principal):
-        run = self.invoke(principal, "work.run.register-v1", {
+    def run(self, principal):
+        return self.invoke(principal, "work.run.register-v1", {
             "harness_id": "managed-workflow", "harness_build": "synthetic", "model_id": "none", "recipe_id": "w41-r5",
             "observed_profile": {"instruction_digest": "sha256:" + "a" * 64, "skill_digests": []},
             "idempotency_key": uuid.uuid4().hex})["run"]["run_id"]
+
+    def attempt(self, principal):
+        run = self.run(principal)
         lease = self.invoke(principal, "work.lease.acquire-v1", {
             "item_id": self.item, "run_id": run, "idempotency_key": uuid.uuid4().hex})["lease"]["lease_id"]
         return SimpleNamespace(principal=principal, run=run, lease=lease)
@@ -83,7 +88,32 @@ class Owner:
             assert kept["reason_code"] == refusal.code
             return kept
 
-    def record(self, attempt, stream, event, key=None):
+    def verify(self, verifier, report, stream=None, names=REQUIRED_CHECKS, status="passed"):
+        """Another principal's verdict. With a stream it first records what it read there
+        and cites it; `verifier` is a principal and its own run."""
+        cited = {}
+        for name in names if stream else ():
+            claim = {**worker_claim(stream, report["report_id"]), "subject": name}
+            if name != "worker-results":
+                claim["confirms"] = True
+            cited[name] = {"evidence_item_id": self.record(verifier, stream, stream["events"][-1],
+                                                           key=uuid.uuid4().hex, claims=[claim])["item_id"]}
+        return self.invoke(verifier.principal, "work.outcome.verify-v1", {
+            "item_id": self.item, "report_id": report["report_id"], "payload_digest": report["payload_digest"],
+            "release_digest": pg.current_release(self.store, self.item)["release_digest"], "run_id": verifier.run,
+            "checks": [{"name": name, "status": status, **cited.get(name, {})} for name in names],
+            "rationale": "read the worker results", "idempotency_key": uuid.uuid4().hex},
+            extra=frozenset({"work.outcome.verify"}))
+
+    def refused(self, *arguments, **options):
+        """The code of a refused verdict, which must leave the work as it was."""
+        before = {**self.state(), "evaluated_at": None}
+        with pytest.raises(ApplicationRejection) as refusal:
+            self.verify(*arguments, **options)
+        assert {**self.state(), "evaluated_at": None} == before and self.status() == "active"
+        return refusal.value.code
+
+    def record(self, attempt, stream, event, key=None, claims=()):
         """One provider event as evidence. The provider event id is the retry key."""
         tail = self.invoke(attempt.principal, "work.evidence.tail-v1", {"run_id": attempt.run})["item"]
         event_id = event.get("id") or event["event_id"]
@@ -91,7 +121,7 @@ class Owner:
         return self.invoke(attempt.principal, "work.evidence.append-v1", {
             "run_id": attempt.run, "item_id": "ev-" + sha256(key.encode())[7:39], "kind": "provider-event",
             "ref": f"{stream['provider']}/{stream['session']}/{stream['run']}/{event_id}", "digest": event_digest(event),
-            "collector": "w41-fixture", "idempotency_key": key,
+            "collector": "w41-fixture", "idempotency_key": key, "claims": list(claims),
             # A provider event names no artifact.
             "provenance": {"provider": stream["provider"], "provider_session": stream["session"],
                            "artifact_digest": "unknown", **UNSUPPLIED},
@@ -123,6 +153,14 @@ class Owner:
 @pytest.fixture
 def owner():
     value = Owner()
+    yield value
+    value.conn.close()
+
+
+@pytest.fixture
+def separated():
+    """Work whose frozen contract asks for checks from someone other than its worker."""
+    value = Owner(verification_profile="identity-separated")
     yield value
     value.conn.close()
 
@@ -171,6 +209,83 @@ def test_control_removed_provider_completion_would_settle(owner, provider, name)
     attempt = owner.attempt("worker-a")
     report = owner.report(attempt, assess(stream, sha256(ARTIFACT), artifact, program, trust_provider_terminal=True))
     assert report["disposition"] == "settled" and owner.status() == "done"
+
+
+def claimed_success(owner, stream, artifact=ARTIFACT, program=PROGRAM):
+    """A worker that reports every check as passed because "the workflow completed"."""
+    attempt = owner.attempt("worker-a")
+    report = owner.report(attempt, assess(stream, sha256(ARTIFACT), artifact, program, trust_provider_terminal=True))
+    assert all(check["status"] == "passed" for check in report["checks"])
+    return attempt, report
+
+
+@pytest.mark.parametrize(("provider", "name"), CASES)
+def test_worker_word_alone_does_not_settle_separated_work(separated, provider, name):
+    """The report that settles in the control above only waits here, and its author cannot verify it."""
+    attempt, report = claimed_success(separated, *failing_cases(provider)[name][:3])
+    assert report["disposition"] == "awaiting-verification" and separated.status() == "active"
+    complete = RUNS[provider]()
+    assert separated.refused(attempt, report, complete) == "independent-verifier-required"
+    second = SimpleNamespace(principal="worker-a", run=separated.run("worker-a"))
+    assert separated.refused(second, report, complete) == "independent-verifier-required"
+
+
+@pytest.mark.parametrize("provider", RUNS)
+def test_failed_child_is_kept_over_a_success_report(separated, provider):
+    stream = failing_cases(provider)["failed-worker"][0]
+    # The failure is on record first: the owner turns the success report down.
+    attempt = separated.attempt("worker-a")
+    failure = separated.record(attempt, stream, stream["events"][-2], claims=[worker_claim(stream)])
+    assert failure["claims"][0]["confirms"] is False
+    good = assess(stream, sha256(ARTIFACT), ARTIFACT, PROGRAM, trust_provider_terminal=True)
+    report = separated.report(attempt, good)
+    assert (report["disposition"], report["reason_code"]) == ("rejected", "evidence-contradicts-report")
+    assert separated.status() == "active" and separated.evidence_count(attempt) == 1
+
+
+@pytest.mark.parametrize("provider", RUNS)
+def test_a_failure_the_worker_clears_still_needs_the_other_verdict(separated, provider):
+    stream = failing_cases(provider)["failed-worker"][0]
+    attempt = separated.attempt("worker-a")
+    for seen in (stream, RUNS[provider]()):
+        separated.record(attempt, seen, seen["events"][-1], key=uuid.uuid4().hex, claims=[worker_claim(seen)])
+    good = assess(stream, sha256(ARTIFACT), ARTIFACT, PROGRAM, trust_provider_terminal=True)
+    report = separated.report(attempt, good)
+    assert report["disposition"] == "awaiting-verification" and separated.status() == "active"
+    assert separated.refused(attempt, report, RUNS[provider]()) == "independent-verifier-required"
+
+
+@pytest.mark.parametrize("provider", RUNS)
+def test_failed_child_found_after_the_report_blocks_a_passing_verdict(separated, provider):
+    stream = failing_cases(provider)["failed-worker"][0]
+    attempt, report = claimed_success(separated, stream)
+    separated.record(attempt, stream, stream["events"][-2], claims=[worker_claim(stream)])
+    verifier = SimpleNamespace(principal="verifier-b", run=separated.run("verifier-b"))
+    # Even a verifier that wrongly confirms the workers cannot override the recorded failure.
+    assert separated.refused(verifier, report, RUNS[provider]()) == "evidence-contradicts-report"
+    verdict = separated.verify(verifier, report, names=("worker-results",), status="failed")
+    assert (verdict["verdict"], verdict["settled"]) == ("failed", False)
+    assert verdict["report"]["reason_code"] == "verification-failed"
+    state = separated.state()
+    assert separated.status() == "active" and state["current_lease"] is None
+    assert state["outcome_reports"][0]["disposition"] == "rejected"
+
+
+@pytest.mark.parametrize("name", ("missing-thread-evidence", "no-worker-observed"))
+@pytest.mark.parametrize("provider", RUNS)
+def test_missing_child_stays_unknown_until_evidence_closes_it(separated, provider, name):
+    stream = failing_cases(provider)[name][0]
+    assert worker_claim(stream)["confirms"] is None
+    _, report = claimed_success(separated, stream)
+    verifier = SimpleNamespace(principal="verifier-b", run=separated.run("verifier-b"))
+    others = tuple(check for check in REQUIRED_CHECKS if check != "worker-results")
+    # Leaving the check out, citing nothing, and citing the incomplete stream are all refused.
+    assert separated.refused(verifier, report, stream, names=others) == "verification-unsatisfied"
+    assert separated.refused(verifier, report) == "evidence-missing"
+    assert separated.refused(verifier, report, stream) == "evidence-missing"
+    # The missing worker result arrives: the same report settles on the verifier's evidence.
+    verdict = separated.verify(verifier, report, RUNS[provider]())
+    assert verdict["settled"] and separated.status() == "done"
 
 
 @pytest.mark.parametrize(("provider", "result"), [("anthropic", "stopped"), ("anthropic", None),

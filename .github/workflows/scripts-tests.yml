@@ -120,7 +120,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: bayleafwalker/sprintctl
-          ref: 3bccfaca020c2effb68430f9251b8c9857500fbf
+          ref: 3bb58ba86544574bd62dc003b5fac8143288789e
           path: _owners/sprintctl
           persist-credentials: false
       - uses: actions/checkout@v4

@@ -16,7 +16,7 @@ qualifies a live service.
 | R2 containment | Keep the native sandboxes. Do not adopt MXC. | On Linux it drives the same bubblewrap, and neither leaked any of the 14 cases. MXC does refuse a nested user namespace, which bubblewrap as configured allows. |
 | R3 runtime policy | Adopt four settings (below). Repeat the fixture at each harness upgrade. | Harness defaults run without a sandbox when it is missing, and command rules are not a boundary. |
 | R4 skills | Compare a skill with its grant before launch. | Claude Code loads changed bytes silently and honours `allowed-tools` in skill frontmatter. |
-| R5 workflows | Keep acceptance with the Work owner. Gap: it settles on checks its lease holder reports. | A completed workflow says nothing about its workers' results. |
+| R5 workflows | Retain acceptance with the Work owner. Release managed-workflow work only with the `identity-separated` profile, naming the worker-results, artifact and program checks. Defer paid onboarding until the served owner runs sprintctl v0.37.0 or later. | A completed workflow says nothing about its workers' results, and by default the owner settles on checks its lease holder reports. |
 | R6 browser login | Gap recorded. Do not build a browser credential service now. | No origin-bound capability exists, and browser tools take a password as model text. |
 
 ## How the fixtures judge
@@ -168,7 +168,8 @@ listed by hand in the inventory evidence; the tool still records them `unknown`.
 
 Synthetic events in the shapes documented by Anthropic (workflow runs) and OpenAI
 (Agents API sessions) were reported to the real sprintctl Work owner on a
-disposable PostgreSQL, at source `3bccfac` (the revision CI pins) and v0.34.0.
+disposable PostgreSQL, at source `3bccfac` and v0.34.0, and on 25 December at
+v0.37.0 (`3bb58ba`), the revision CI pins.
 
 | Provider ID | Owner record | What it does not establish |
 |---|---|---|
@@ -192,13 +193,25 @@ receipts.
 
 Gaps:
 
-- **The owner trusts its lease holder's checks.** When the reader reports every
-  check as passed because "the workflow completed", the owner settles all twelve
-  gap cases. Checks need a reporter other than the worker. The placement matrix
-  therefore keeps `failed-child` and `missing-child-evidence` at `not-run`.
-  sprintctl is adding a profile, `identity-separated`, in which only another
-  principal's verdict settles the work. It is not released. Until then failed
-  child and missing evidence stay not met.
+- **By default the owner trusts its lease holder's checks.** When the reader
+  reports every check as passed because "the workflow completed", the owner
+  settles all twelve gap cases.
+- **Work that needs more has to ask for it.** sprintctl v0.37.0 has the profile
+  `identity-separated`. With it, on 25 December, the same false report only waits:
+
+  | Case, both providers | Owner state |
+  |---|---|
+  | The worker verifies its own report, also from a second run | Refused, work stays active |
+  | A failed worker is on record, then success is reported | Report rejected (`evidence-contradicts-report`), failure kept |
+  | The failure is recorded after the report | A passing verdict is refused; a failed one frees the work |
+  | A worker result is missing | A verdict without that check, without evidence or on the incomplete events is refused; the report settles once the result arrives |
+
+  The waiting was tested for all twelve gap cases. The worker can clear its own
+  recorded failure with a later result that says passed; the verdict still has to
+  come from someone else, with evidence.
+  The owner does not read provider events. A failure that nobody records, and a
+  verifier who wrongly confirms it, still settle. Two principals are not proof of
+  two people. The served owner did not run this version yet.
 - The owner stores a digest, not bytes. An artifact changed after acceptance
   does not reopen the work.
 - The Work owner has no effect receipts of its own; target-effect cases were not

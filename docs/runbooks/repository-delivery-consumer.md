@@ -118,7 +118,7 @@ clean trusted verification. Local caps create no additional repair authority.
 A commissioned installation must pin a released owner contract/runtime tuple,
 not an unreleased source checkout. The source qualification gate now pins Sovite
 `51d6f1d758963190cbe5dfdab59199346092886f` and Sprintctl
-`3bccfaca020c2effb68430f9251b8c9857500fbf`. Active repairs accept the unchanged
+`3bb58ba86544574bd62dc003b5fac8143288789e` (v0.37.0). Active repairs accept the unchanged
 operations from explicitly pinned owner1.1,1.2,1.3 or1.4 bundles. Historical capture
 and exact-copy release require owner1.3 or1.4. The pinned owner1.4 generated data
 integrity is `4cae80913a14417b45856b7aa4513c80b049a01aad2f59e757a495ca4f5a5b82`.

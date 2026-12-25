@@ -429,14 +429,16 @@
     },
     {
       "id": "missing-child-evidence",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "scripts/qualification/managed_workflow_owners.py::test_missing_child_stays_unknown_until_evidence_closes_it",
       "scenario": "A parent workflow finishes while a child thread/result is absent or unreadable.",
       "required_owner_invariant": "Keep the missing child in the expected coverage denominator; outcome and acceptance remain unknown until owner evidence closes the gap.",
       "source_refs": ["w41-r5", "target-state-ts16"]
     },
     {
       "id": "failed-child",
-      "status": "not-run",
+      "status": "owner-fixture-passed",
+      "evidence_ref": "scripts/qualification/managed_workflow_owners.py::test_failed_child_is_kept_over_a_success_report",
       "scenario": "A child tool/model call fails while the parent emits a terminal summary.",
       "required_owner_invariant": "Preserve the child failure and its evidence; a parent summary or provider terminal state cannot override the owner's acceptance criteria.",
       "source_refs": ["w41-r5", "target-state-ts16"]
@@ -452,8 +454,8 @@
   ],
   "limitations": [
     "This source map records documented product boundaries, not current account settings, runtime deployment or paid qualification.",
-    "A scenario marked owner-fixture-passed ran synthetic provider events against the Work owner, sprintctl 3bccfac and v0.34.0, on 2026-12-24. It says nothing about a live provider session.",
-    "missing-child-evidence and failed-child stay not-run. In the fixture the owner refused both only because the reader reported the failed checks honestly; it settles both when its lease holder reports every check as passed, so the owner does not enforce the rule itself.",
+    "A scenario marked owner-fixture-passed ran synthetic provider events against the Work owner, sprintctl v0.37.0 (3bb58ba), on 2026-12-25. It says nothing about a live provider session.",
+    "missing-child-evidence and failed-child hold for work released with verification_profile identity-separated: another principal must confirm each check with evidence, and a recorded failure blocks settlement until a later result clears it. The worker can record that result. Under the default profile the owner still settles on the checks its lease holder reports. The owner does not read provider events: a failure that nobody records, and a verifier who wrongly confirms it, still settle.",
     "No provider terminal event, session/thread ID or run trace is an owner acceptance or effect receipt."
   ]
 }
