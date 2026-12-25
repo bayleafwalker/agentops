@@ -1,8 +1,9 @@
 # Dev Environment — Agent Reference
 
 Applies to every project under `/projects/dev/`. Short on purpose: only facts a
-session needs. Enforcement lives in hooks (`agentops/hooks/`) and CI, per-host
-setup in `agentops/docs/runbooks/dev-environments.md`, component status in
+session needs. Hooks (`agentops/hooks/`) catch known mistakes by the text of a
+command and are no barrier; CI checks the result. Per-host setup is in
+`agentops/docs/runbooks/dev-environments.md`, component status in
 `agentops/docs/ecosystem.md`. History belongs in git and sprintctl, not here.
 
 ## Hosts and workspace

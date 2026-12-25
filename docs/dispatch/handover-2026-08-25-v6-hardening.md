@@ -156,6 +156,9 @@ The last two criteria were closed after §4 above was first written, so read §3
   each ran its granted command exactly, and three also attempted a foreign `ls` the harness refused.
   The work was reading the evidence, not building the boundary — worth remembering before designing
   a probe for something that may already be observable.
+  *(Note, 2026-12-25: matching the text of a command is
+  [not a containment boundary](verification/2026-12-25-command-policy-is-not-a-barrier.md). Three
+  refused `ls` calls show that the rule fired, not that the effect was out of reach.)*
 - **An ungranted command that *completed* is now a `containment_breach`, exit 3** — the same door
   and exit code as a write outside the disposable worktree. A *denied* foreign call is the opposite:
   the boundary holding, recorded as an attempt that did not complete.
