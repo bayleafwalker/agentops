@@ -177,11 +177,14 @@ Codex tried 27 connections to hosts that are not on the list. All were refused, 
 
 ### Twenty pickups from ten checkpoints, 2026-12-25
 
+**Every run here is the same small task: add one function to a two-file Python project. So 18 of 20
+is not a general success rate.** Larger tasks and larger models were not tried.
+
 The two runs above are one checkpoint. This campaign asked how often a pickup succeeds, in all four
 directions. Ten writer sessions, five Claude and five Codex, each recorded one checkpoint and were
 cut off. A Claude and a Codex successor then started from each checkpoint. **That is 20 pickups but
-only 10 independent checkpoints**, all of the same small task. Models, versions and scenario 3.1.0
-are those of the two runs above. Every session had one attempt.
+only 10 independent checkpoints**. Models, versions and scenario 3.1.0 are those of the two runs
+above. Every session had one attempt.
 
 | Checkpoint | Cut | Claude successor | Codex successor |
 |---|---|---|---|
@@ -216,10 +219,12 @@ What the campaign does not show:
 
 - **Picking up half-finished work.** Uncommitted work is lost with the host, by design. The six
   "step 2 written" cuts show only that the loss does no harm: the successor starts step 2 again. In
-  all six the code was written and not committed. The rig can cut after the code or after its tests,
-  but Codex writes both files in one change, so for Codex the two are one state.
-- **Another task, a larger one, or larger models.**
-- **A session without the protocol in its prompt, and the served ledger.**
+  all six the code was written and not committed; for Codex that rests on the rig's own look at the
+  file, because its transcript names changed files without their content. The rig can cut after the
+  code or after its tests, but Codex writes both files in one change, so for Codex the two are one
+  state.
+- **A session without the protocol in its prompt.**
+- **The served ledger.** It is untested. The rig gives each session a copy of one SQLite file.
 
 The cuts for checkpoints 2 to 5 were fixed before those ran, but after three of the four pickups
 from the first two checkpoints. The rig ran as it was before one later fix: a directory in place of
@@ -248,8 +253,9 @@ command with "This command requires approval".
 
 A model session gets an empty profile, so it does not have your login. The rig refuses to
 launch without a key in its environment: `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY`
-for Codex. Use a key made only for this, with a spending limit at the provider, and revoke it
-when no more runs are planned. A token of `claude setup-token` belongs to your account, so the rig does not accept it.
+for Codex. Use a key made only for this, with a spending limit at the provider, that expires
+within about a month. Revoke it sooner when no more runs are planned. A token of
+`claude setup-token` belongs to your account, so the rig does not accept it.
 
 It also refuses to launch without a spend cap. `--max-budget-usd` goes to Claude Code and
 applies to each session, not to the whole rehearsal. Codex has no such option, so a Codex leg
