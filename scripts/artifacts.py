@@ -12,6 +12,10 @@ Classes:
   evidence       cited; kept until its citations move into git or expire.
   release-input  a file whose hash a release or import verifies.
 
+Evidence and release inputs live in the store, off the root's disk, and the set path is a
+link to them; scratch stays in the root. The store is $AGENTOPS_ARTIFACTS_STORE, or
+/media/project-artifact-archive/sets for the default root while /media is mounted.
+
 Worktrees are not artifacts: rigs that need a checkout are registered worktrees
 under <repo>.worktrees/, retired with `git worktree remove`. The report flags any
 registered worktree under _artifacts, and retire refuses a set holding one.
@@ -22,6 +26,8 @@ Commands:
            worktrees and git citations; --check exits 1 when attention is due;
            --legacy-before DATE lists older entries and worktrees as legacy
   redate   move a set's review-by date, recording the reason
+  relocate move evidence or a release input from the root to the store; dry run
+           unless --apply; the old path becomes a link
   retire   delete scratch, archive evidence; dry run unless --apply; appends
            the old path's answer to <root>/PATH-MAP.jsonl
   resolve  answer for a cited _artifacts path: live set, or where it went
@@ -68,9 +74,14 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # POSIX ERE for git grep; the left boundary keeps `foo_artifacts/` out (the prefix is stripped).
 CITATION_ERE = r"(^|[^A-Za-z0-9_.-])_artifacts/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)?"
 TEMP_DIRS = ("/tmp", "/var/tmp")
+STORE_MOUNT = "/media"
+DEFAULT_STORE = "/media/project-artifact-archive/sets"
+# Rebuildable directories that do not belong in evidence or a release input.
+CACHE_DIRS = (".venv", "node_modules", "target", ".tooling", "__pycache__", ".cache",
+              "*-cache", "*_cache")
 GIB = 1 << 30
 MIB = 1 << 20
-COMMANDS = ("new", "report", "redate", "retire", "resolve")
+COMMANDS = ("new", "report", "redate", "relocate", "retire", "resolve")
 
 
 class Refused(Exception):
@@ -92,6 +103,26 @@ def iso(moment: datetime) -> str:
 
 def default_root() -> Path:
     return Path(os.environ.get("AGENTOPS_ARTIFACTS_DIR") or DEFAULT_ROOT)
+
+
+def store_home(root: Path) -> Path | None:
+    """Where evidence and release inputs live, linked from the root; None keeps them in the root.
+
+    AGENTOPS_ARTIFACTS_STORE names it (empty: none). The default applies only to the default
+    root and only while its disk is mounted, so nothing lands on the filesystem beneath it.
+    """
+    named = os.environ.get("AGENTOPS_ARTIFACTS_STORE")
+    if named is not None:
+        return Path(named) if named else None
+    return Path(DEFAULT_STORE) if str(root) == DEFAULT_ROOT and os.path.ismount(STORE_MOUNT) else None
+
+
+def stored(root: Path, path: Path) -> bool:
+    """True when `path` (<root>/<repo>/<set>) is the store's own link: it points at exactly
+    <store>/<repo>/<set>. Any other symlink is not a set."""
+    store = store_home(root)
+    return (store is not None and path.is_symlink() and path.is_dir() and not path.parent.is_symlink()
+            and os.path.realpath(path) == os.path.join(os.path.realpath(store), *path.relative_to(root).parts))
 
 
 def rel(root: Path, path: Path) -> str:
@@ -222,6 +253,25 @@ def sizes(root: Path) -> dict[Path, int]:
     return out
 
 
+def tree_size(path: Path) -> int | None:
+    """Allocated size of one tree, following `path` itself when it is a link."""
+    proc = subprocess.run(["du", "-sD", "--block-size=1", str(path)], capture_output=True, text=True)
+    size = proc.stdout.partition("\t")[0]
+    return int(size) if size.isdigit() else None
+
+
+def caches_in(path: Path) -> int:
+    """Bytes in directories near the top of a set that look rebuildable: by name, or tagged."""
+    names = [arg for name in CACHE_DIRS for arg in ("-o", "-name", name)][1:]
+    dirs = subprocess.run(["find", "-H", str(path), "-mindepth", "1", "-maxdepth", "4", "-type", "d",
+                           "(", *names, ")", "-print0", "-prune"], capture_output=True).stdout
+    tags = subprocess.run(["find", "-H", str(path), "-mindepth", "2", "-maxdepth", "4", "-type", "f",
+                           "-name", CACHEDIR_TAG, "-printf", "%h\\0"], capture_output=True).stdout
+    found = sorted({Path(os.fsdecode(raw)) for raw in (dirs + tags).split(b"\0") if raw})
+    outer = [p for p in found if not any(parent in found for parent in p.parents)]
+    return sum(tree_size(p) or 0 for p in outer)
+
+
 def exclusive_size(path: Path) -> int | None:
     """Bytes only this path holds (not shared with snapshots or reflinks), per btrfs."""
     btrfs = shutil.which("btrfs")
@@ -273,7 +323,9 @@ def worktrees_under(dev_root: Path, base: Path) -> list[dict]:
             if path.is_relative_to(base):
                 found[os.path.realpath(path)] = {"path": str(path), "repo": repo.name,
                                                  "admin": admin_dir(path)}
-    proc = subprocess.run(["find", str(base), "(", "-name", ".git", "-type", "d", "-prune", ")",
+    home = os.path.realpath(base)
+    # -H: a stored set is reached through its link.
+    proc = subprocess.run(["find", "-H", str(base), "(", "-name", ".git", "-type", "d", "-prune", ")",
                            "-o", "(", "-name", ".git", "-type", "f", "-print", ")"],
                           capture_output=True, text=True)
     for line in proc.stdout.splitlines():
@@ -281,6 +333,10 @@ def worktrees_under(dev_root: Path, base: Path) -> list[dict]:
         if os.path.realpath(path) in found:
             continue
         admin = admin_dir(path)
+        # Not a worktree of anything outside the set: uv's empty `.git` markers, and test
+        # fixtures whose repository sits in the artifacts root with them.
+        if admin == str(path) or Path(os.path.realpath(admin)).is_relative_to(home):
+            continue
         parts = Path(admin).parts
         repo = parts[-4] if len(parts) >= 4 and parts[-3:-1] == (".git", "worktrees") else "unknown"
         found[os.path.realpath(path)] = {"path": str(path), "repo": repo, "admin": admin}
@@ -412,7 +468,8 @@ def classify(root: Path, dev_root: Path) -> tuple[list[Path], list[tuple[Path, s
         children = sorted(top.iterdir()) if top.is_dir() and not top.is_symlink() else []
         if top.name in repo_names or any((c / MANIFEST).exists() for c in children if c.is_dir()):
             for child in children:
-                if child.is_dir() and not child.is_symlink() and (child / MANIFEST).exists():
+                if (child.is_dir() and (not child.is_symlink() or stored(root, child))
+                        and (child / MANIFEST).exists()):
                     sets.append(child)
                 else:
                     unmanaged.append((child, "no manifest"))
@@ -427,12 +484,20 @@ def review_status(review_by: str, today: date) -> str:
 
 
 def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: bool,
-                 with_citations: bool, legacy_before: datetime | None = None) -> dict:
+                 with_citations: bool, legacy_before: datetime | None = None,
+                 local_bytes: int = 5 * GIB, cache_bytes: int = GIB) -> dict:
     now = utcnow()
     dev_root = root.parent
     sets, unmanaged = classify(root, dev_root)
     size_of = sizes(root) if root.is_dir() else {}
+    linked = [p for p in sets if p.is_symlink()]
+    size_of.update({p: tree_size(p) for p in linked})
     worktrees = worktrees_under(dev_root, root)
+    known = {os.path.realpath(w["path"]) for w in worktrees}
+    for path in linked:
+        worktrees += [w for w in worktrees_under(dev_root, path)
+                      if os.path.realpath(w["path"]) not in known]
+    has_store = store_home(root) is not None
     cited = citations(dev_root, root) if with_citations else []
     retired = read_path_map(root)
 
@@ -458,9 +523,20 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
             "exclusive_bytes": exclusive_size(path) if exclusive else None,
             "snapshot_exposed": snapshot_exposed(path), "backup_exposed": backup_exposed(path),
             "regenerate": doc.get("regenerate"), "not_regenerable": doc.get("not_regenerable"),
-            "worktrees": wts, "citations": refs,
+            "worktrees": wts, "citations": refs, "stored": path.is_symlink(),
         }
+        row["cache_bytes"] = (caches_in(path) if doc["class"] != "scratch"
+                              and (row["size_bytes"] or 0) >= cache_bytes else 0)
         set_rows.append(row)
+        if (has_store and doc["class"] != "scratch" and not row["stored"]
+                and (row["size_bytes"] or 0) >= local_bytes):
+            attention.append({"code": "large-local-set", "path": row["path"],
+                              "detail": f"{human(row['size_bytes'])} of {doc['class']} outside the store "
+                                        "(`agentops artifacts relocate` moves it)"})
+        if row["cache_bytes"] >= cache_bytes:
+            attention.append({"code": "cache-in-durable-set", "path": row["path"],
+                              "detail": f"{human(row['cache_bytes'])} of caches in {doc['class']}; "
+                                        "rebuildable files belong in a scratch set"})
         if row["review_status"] == "overdue":
             attention.append({"code": "review-overdue", "path": row["path"],
                               "detail": f"review-by {row['review_by']} has passed"})
@@ -527,7 +603,8 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
         "schema": REPORT_SCHEMA, "root": str(root), "generated_at": iso(now),
         "status": "attention" if attention else "healthy",
         "thresholds": {"unmanaged_list_bytes": list_min, "unmanaged_attention_bytes": attention_bytes,
-                       "review_due_soon_days": 3,
+                       "review_due_soon_days": 3, "local_attention_bytes": local_bytes,
+                       "cache_attention_bytes": cache_bytes,
                        "legacy_before": iso(legacy_before) if legacy_before else None},
         "attention": attention, "sets": set_rows, "unmanaged": unmanaged_rows,
         "unmanaged_total_bytes": unmanaged_total, "legacy_total_bytes": legacy_total,
@@ -615,7 +692,22 @@ def cmd_new(args: argparse.Namespace) -> int:
     if (root / args.repo).is_symlink() or os.path.realpath(root / args.repo) != os.path.join(
             os.path.realpath(root), args.repo):
         raise Refused(f"{root / args.repo} is a symlink; sets live in real directories under the root")
-    kind = create_scratch_dir(path) if args.cls == "scratch" else (path.mkdir() or "directory")
+    store = None if args.cls == "scratch" or args.local else store_home(root)
+    if args.cls == "scratch":
+        kind = create_scratch_dir(path)
+    elif store:
+        target = store / args.repo / args.name
+        if target.exists() or target.is_symlink():
+            raise Refused(f"{target} exists in the store; choose another set name")
+        target.mkdir(parents=True)
+        path.symlink_to(target)
+        kind = "stored"
+    else:
+        path.mkdir()
+        kind = "directory"
+        if not args.local and str(root) == DEFAULT_ROOT:
+            print(f"warning: {STORE_MOUNT} is not mounted, so this set is on the root's filesystem; "
+                  "`agentops artifacts relocate` moves it later", file=sys.stderr)
     if args.cls == "scratch":
         write_cachedir_tag(path)
     atomic_write(path / MANIFEST, json.dumps(manifest, indent=2) + "\n")
@@ -635,7 +727,9 @@ def cmd_report(args: argparse.Namespace) -> int:
     doc = build_report(args.root, list_min=int(args.unmanaged_list_mib * MIB),
                        attention_bytes=int(args.unmanaged_attention_gib * GIB),
                        exclusive=not args.no_exclusive, with_citations=not args.no_citations,
-                       legacy_before=parse_cutoff(args.legacy_before) if args.legacy_before else None)
+                       legacy_before=parse_cutoff(args.legacy_before) if args.legacy_before else None,
+                       local_bytes=int(args.local_attention_gib * GIB),
+                       cache_bytes=int(args.cache_attention_gib * GIB))
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(args.output, json.dumps(doc, indent=2) + "\n")
@@ -644,13 +738,14 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def managed(root: Path, text: str) -> tuple[Path, dict]:
-    """A declared set at exactly <root>/<repo>/<set>, reached without symlinks."""
+    """A declared set at exactly <root>/<repo>/<set>: a real directory, or the store's link."""
     path = resolve_set_path(root, text)
     parts = path.relative_to(root).parts
     if len(parts) != 2 or not all(NAME.match(part) for part in parts):
         raise Refused(f"{text} is not an artifact set path (_artifacts/<repo>/<set>)")
-    if any(p.is_symlink() for p in (root / parts[0], path)) or os.path.realpath(path) != os.path.join(
-            os.path.realpath(root), *parts):
+    if not stored(root, path) and (
+            any(p.is_symlink() for p in (root / parts[0], path))
+            or os.path.realpath(path) != os.path.join(os.path.realpath(root), *parts)):
         raise Refused(f"{rel(root, path)} goes through a symlink; refusing to act outside the root")
     if not path.is_dir():
         raise Refused(f"{rel(root, path)} is not a directory")
@@ -677,10 +772,60 @@ def cmd_redate(args: argparse.Namespace) -> int:
     return 0
 
 
-def file_hashes(path: Path) -> dict[str, str]:
+def cmd_relocate(args: argparse.Namespace) -> int:
+    """Move a set in the root to the store: copy, verify every file, then link the old path."""
+    root = args.root
+    path, doc = managed(root, args.path)
+    key, store = rel(root, path), store_home(root)
+    if path.is_symlink():
+        raise Refused(f"{key} is already in the store")
+    if doc["class"] == "scratch":
+        raise Refused(f"{key} is scratch: it stays in the root, outside snapshots, until it is retired")
+    if store is None:
+        raise Refused(f"no store: {STORE_MOUNT} is not mounted, or AGENTOPS_ARTIFACTS_STORE is empty")
+    if wts := worktrees_under(root.parent, path):
+        raise Refused(f"{key} holds registered worktree(s) {', '.join(w['path'] for w in wts)}")
+    target = store.joinpath(*path.relative_to(root).parts)
+    old = path.with_name(f".{path.name}.relocated")
+    for taken in (target, old):
+        if taken.exists() or taken.is_symlink():
+            raise Refused(f"{taken} exists")
+    if not args.apply:
+        print(f"dry run: {key} ({doc['class']}, {human(tree_size(path))}) would move to {target}, "
+              f"with a link at the old path\nnext: rerun with --apply")
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(["cp", "-a", "--", str(path), str(target)], capture_output=True, text=True)
+    if proc.returncode or listing(path) != listing(target):
+        if target.exists():
+            remove_tree(target)
+        raise Refused(f"copy of {key} failed or changed while it ran; nothing moved. {proc.stderr[:300]}")
+    os.rename(path, old)
+    try:
+        path.symlink_to(target)
+    except OSError:
+        os.rename(old, path)
+        raise
+    remove_tree(old)
+    print(f"{key}: moved to {target}")
+    return 0
+
+
+def listing(path: Path) -> dict[str, tuple]:
+    """Every entry of a tree with its type and content (hash, or link target)."""
+    hashes, out = file_hashes(path, everything=True), {}
+    for item in path.rglob("*"):
+        name = item.relative_to(path).as_posix()
+        out[name] = (("link", os.readlink(item)) if item.is_symlink() else
+                     ("file", hashes.get(name)) if item.is_file() else ("other", item.lstat().st_mode))
+    return out
+
+
+def file_hashes(path: Path, everything: bool = False) -> dict[str, str]:
     out = {}
+    path = path.resolve()
     for file in sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink()):
-        if file.name in (MANIFEST, CACHEDIR_TAG) and file.parent == path:
+        if not everything and file.name in (MANIFEST, CACHEDIR_TAG) and file.parent == path:
             continue
         digest = hashlib.sha256()
         with open(file, "rb") as handle:
@@ -716,7 +861,12 @@ def archive_target(root: Path, path: Path, directory: str) -> Path:
 
 
 def remove_tree(path: Path) -> None:
-    """Delete a set as its owner: a nested subvolume goes once it is empty (Linux >= 4.18)."""
+    """Delete a set as its owner: a nested subvolume goes once it is empty (Linux >= 4.18).
+    A stored set goes with its link."""
+    if path.is_symlink():
+        remove_tree(path.resolve())
+        path.unlink()
+        return
     for dirpath, _dirs, _files in os.walk(path):
         if not os.access(dirpath, os.W_OK | os.X_OK | os.R_OK):
             os.chmod(dirpath, 0o700)  # read-only package payloads; the owner may always chmod
@@ -776,7 +926,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
             target = Path(entry["new_location"])
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                os.rename(path, target)
+                os.rename(path.resolve(), target)
             except OSError:
                 try:
                     shutil.copytree(path, target, symlinks=True)
@@ -784,6 +934,9 @@ def cmd_retire(args: argparse.Namespace) -> int:
                     shutil.rmtree(target, ignore_errors=True)  # no partial copy left behind
                     raise
                 remove_tree(path)
+            else:
+                if path.is_symlink():
+                    path.unlink()
             (target / CACHEDIR_TAG).unlink(missing_ok=True)
         else:
             remove_tree(path)
@@ -881,6 +1034,8 @@ def build_parser() -> Parser:
     new.add_argument("--regenerate", help="scratch: the command that regenerates the set")
     new.add_argument("--not-regenerable", metavar="REASON", help="scratch: why it cannot be regenerated")
     new.add_argument("--purpose", help="one line on what the set holds")
+    new.add_argument("--local", action="store_true",
+                     help="keep evidence or a release input in the root instead of the store")
     new.add_argument("--json", action="store_true")
     new.set_defaults(func=cmd_new)
 
@@ -896,6 +1051,10 @@ def build_parser() -> Parser:
                      help="list unmanaged entries at least this large (default 100)")
     rep.add_argument("--unmanaged-attention-gib", type=float, default=10.0,
                      help="attention when unmanaged bytes total at least this (default 10)")
+    rep.add_argument("--local-attention-gib", type=float, default=5.0,
+                     help="evidence or release input this large outside the store needs attention")
+    rep.add_argument("--cache-attention-gib", type=float, default=1.0,
+                     help="this much rebuildable cache in evidence or a release input needs attention")
     rep.add_argument("--legacy-before", metavar="DATE",
                      help="rollout cutoff (YYYY-MM-DD or ISO time, UTC): unmanaged entries born and "
                      "worktrees registered before it are legacy, listed without attention")
@@ -911,6 +1070,15 @@ def build_parser() -> Parser:
     red.add_argument("--review-by", required=True)
     red.add_argument("--reason", required=True)
     red.set_defaults(func=cmd_redate)
+
+    mov = sub.add_parser("relocate", parents=[common], help="move a set in the root to the store (dry run by default)",
+                         formatter_class=fmt, description=
+                         "Copy evidence or a release input to the store, verify every file, and leave a link\n"
+                         "at the old path, so citations still resolve. Refuses scratch and a set holding a\n"
+                         "worktree.\n\nExamples:\n  agentops artifacts relocate _artifacts/r/review --apply")
+    mov.add_argument("path")
+    mov.add_argument("--apply", action="store_true", help="act; without it only the plan is printed")
+    mov.set_defaults(func=cmd_relocate)
 
     ret = sub.add_parser("retire", parents=[common], help="delete scratch or archive evidence (dry run by default)",
                          formatter_class=fmt, description=
