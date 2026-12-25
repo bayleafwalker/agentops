@@ -1445,8 +1445,9 @@ def test_a_cut_does_not_follow_or_wait_for_what_the_session_left(tmp_path) -> No
     (tmp_path / "real").write_text("def dedupe")
     (tmp_path / "link").symlink_to(tmp_path / "real")
     os.mkfifo(tmp_path / "pipe")
-    assert [rehearsal._holds_step_two(tmp_path / name) for name in ("real", "link", "pipe", "none")] == [
-        True, False, False, False]
+    (tmp_path / "directory").mkdir()
+    names = ("real", "link", "pipe", "none", "directory")
+    assert [rehearsal._holds_step_two(tmp_path / name) for name in names] == [True, False, False, False, False]
 
 
 @needs_rig

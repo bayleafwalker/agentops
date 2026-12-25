@@ -1010,14 +1010,16 @@ def _heads(directory: Path) -> dict[str, str]:
 
 
 def _holds_step_two(path: Path) -> bool:
-    """Whether the session has written `dedupe` here. It owns the path, so a link, a pipe or a
-    huge file is possible."""
+    """Whether the session has written `dedupe` here. The session owns the path, so the file can be
+    a link, a pipe, a directory or huge. A link higher up is followed; only this answer leaves."""
     try:
         source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return False
-    with os.fdopen(source, "rb") as text:
-        return stat.S_ISREG(os.fstat(source).st_mode) and b"dedupe" in text.read(1_000_000)
+    try:
+        return stat.S_ISREG(os.fstat(source).st_mode) and b"dedupe" in os.read(source, 1_000_000)
+    finally:
+        os.close(source)
 
 
 def _cut_when(cut: str, tracker: "Tracker", directory: Path, ledger: Path) -> Callable[[], bool]:
