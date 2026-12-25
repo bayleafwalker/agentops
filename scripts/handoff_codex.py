@@ -53,6 +53,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import handoff as handoff_mod  # noqa: E402  (path shim above)
+import launch_skills  # noqa: E402
 
 CLIENT_NAME = "agentops-handoff"
 CLIENT_VERSION = "1"
@@ -546,6 +547,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
     cwd = args.cwd or (data["state"]["repos"][0]["path"] if data["state"]["repos"]
                        else str(Path.cwd()))
     roots = writable_roots_for(data, path)
+    try:
+        launch_skills.check(Path(cwd), base=args.skills_base, accept=args.accept_skill)
+    except launch_skills.SkillsChanged as exc:
+        print(f"handoff launch: {exc}", file=sys.stderr)
+        return 1
 
     transport, client = _connect(args.timeout, quiet=args.quiet)
     try:
@@ -681,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Start the thread, print the id and prompt, send no turn")
     launch.add_argument("--print-prompt", action="store_true")
     launch.add_argument("--quiet", action="store_true")
+    launch_skills.add_arguments(launch)
     launch.set_defaults(func=cmd_launch)
 
     read = sub.add_parser(

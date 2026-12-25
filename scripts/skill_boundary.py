@@ -130,14 +130,15 @@ def _git(repo_root: Path, *args: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def _source(repo_root: Path, skill_rel: str) -> dict[str, Any]:
-    if _git(repo_root, "rev-parse", "--is-inside-work-tree") != "true":
+def _source(repo_root: Path, skill_rel: str, git: Any = None) -> dict[str, Any]:
+    git = git or _git
+    if git(repo_root, "rev-parse", "--is-inside-work-tree") != "true":
         return {"origin": "unknown", "revision": "unknown", "tree_state": "unknown",
                 "repository_tree_state": "unknown", "vcs": "none-observed"}
-    origin = _git(repo_root, "config", "--get", "remote.origin.url") or "unknown"
-    revision = _git(repo_root, "rev-parse", "HEAD") or "unknown"
-    skill_status = _git(repo_root, "status", "--porcelain", "--untracked-files=all", "--", skill_rel)
-    repo_status = _git(repo_root, "status", "--porcelain", "--untracked-files=all")
+    origin = git(repo_root, "config", "--get", "remote.origin.url") or "unknown"
+    revision = git(repo_root, "rev-parse", "HEAD") or "unknown"
+    skill_status = git(repo_root, "status", "--porcelain", "--untracked-files=all", "--", skill_rel)
+    repo_status = git(repo_root, "status", "--porcelain", "--untracked-files=all")
 
     def state(value: str | None) -> str:
         return "unknown" if value is None else ("clean" if value == "" else "modified")
@@ -623,8 +624,11 @@ def _provenance(record: dict[str, Any] | Path | None, name: str | None,
 
 def inventory(skill_dir: Path, *, repo_root: Path | None = None,
               load_paths: list[str] | None = None,
-              owner_record: dict[str, Any] | Path | None = None) -> dict[str, Any]:
-    """Return a deterministic source-side inventory. Raises on unsafe trees."""
+              owner_record: dict[str, Any] | Path | None = None, git: Any = None) -> dict[str, Any]:
+    """Return a deterministic source-side inventory. Raises on unsafe trees.
+
+    `git` replaces the function that runs git, so that a caller with many skills can cache it.
+    """
     _need(not skill_dir.is_symlink(),
           "skill directory is a symlink; inventory the canonical source and pass the link as --load-path")
     skill_dir = skill_dir.resolve()
@@ -670,7 +674,7 @@ def inventory(skill_dir: Path, *, repo_root: Path | None = None,
         "schema_version": INVENTORY_SCHEMA,
         "qualification_status": INVENTORY_STATUS,
         "skill": {"name": name or "unknown", "directory": skill_rel},
-        "source": _source(repo_root, package["directory"] if package else skill_rel),
+        "source": _source(repo_root, package["directory"] if package else skill_rel, git),
         "provenance": _provenance(owner_record, name, [skill_dir, *([package_root] if package_root else [])]),
         "files": files,
         "tree_sha256": _tree_digest(files),

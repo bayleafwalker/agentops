@@ -16,6 +16,12 @@ import sys
 import tempfile
 import time
 
+SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import launch_skills  # noqa: E402  (path line above)
+
 
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -56,8 +62,11 @@ Status file: --status-file receives an agentops-dispatch-run/v1 JSON record, wri
 `running` at launch and replaced atomically with the final record. Fields: schema,
 outcome (running|done|failed|escalated), exit_code, branch, base_sha (HEAD at launch), head_sha and dirty
 (at the end; at launch while running),
-final_message_tail, escalation_reason, started_at, ended_at, model, worker.
-Exit status: the worker's own code (0 done or escalated), 2 usage or unusable worker CLI.
+final_message_tail, escalation_reason, started_at, ended_at, model, worker, skills.
+Skills: a repository skill that was changed, dropped or added since the branch left the remote
+default branch stops the launch. The message names it and the --accept-skill flag that allows it.
+Exit status: the worker's own code (0 done or escalated), 2 usage, changed skills or unusable
+worker CLI.
 --dry-run checks that the worktree is a git worktree, the worker CLI is on PATH and supports the
 flags needed, and the model id is well-formed (not that it exists or is routed); it prints the
 command and starts nothing."""
@@ -74,6 +83,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=3600, help="worker timeout in seconds (default: 3600)")
     p.add_argument("--kill-grace", type=float, default=5, help="seconds to wait after SIGTERM before SIGKILL (default: 5; 0 disables grace; maximum: 300)")
     p.add_argument("--data-boundary-attested", action="store_true", help="attest OpenCode input meets external-provider boundary")
+    launch_skills.add_arguments(p)
     p.add_argument("--dry-run", action="store_true",
                    help="validate worktree, worker CLI and model id syntax; print the resolved command; start nothing")
     p.add_argument("prompt", help="bounded worker outcome and acceptance criteria")
@@ -179,11 +189,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if not re.fullmatch(r"[\w.:/@+-]+", args.model):
         parser().error(f"--model is not a plausible model id: {args.model!r}")
+    try:
+        skills = launch_skills.check(worktree, base=args.skills_base, accept=args.accept_skill)
+    except launch_skills.SkillsChanged as exc:
+        print(f"agentops dispatch run: {exc}", file=sys.stderr)
+        return 2
     if args.dry_run:
         tail = ["--output-last-message", "<temp file>"] if args.worker == "codex" else []
         shown = [*command, args.model, *tail, "--", f"<prompt: {len(args.prompt)} chars>"]
         print(f"dry run: nothing started, no status file written\n  worktree: {worktree} "
               f"(branch {git(worktree, 'branch', '--show-current') or 'detached'})\n"
+              f"  skills:   {skills['compared']} compared with the reviewed version, {len(skills['accepted'])} accepted changes\n"
               f"  status:   {status_path}\n  command:  {' '.join(shown)}\n  timeout:  {args.timeout:g}s")
         print("next: rerun without --dry-run to launch", file=sys.stderr)
         return 0
@@ -192,7 +208,8 @@ def main(argv: list[str] | None = None) -> int:
               "branch": git(worktree, "branch", "--show-current"), "base_sha": git(worktree, "rev-parse", "HEAD"),
               "head_sha": git(worktree, "rev-parse", "HEAD"),
               "dirty": bool(git(worktree, "status", "--porcelain")), "final_message_tail": "",
-              "escalation_reason": None, "started_at": started, "ended_at": None, "model": args.model, "worker": args.worker}
+              "escalation_reason": None, "started_at": started, "ended_at": None, "model": args.model, "worker": args.worker,
+              "skills": skills}
     # Block termination signals while installing the handler. Restore the mask
     # before writing the running record; the handler records delivery only.
     blocked = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}

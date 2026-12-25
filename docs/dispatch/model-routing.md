@@ -40,6 +40,18 @@ the worker process group, waits up to `--kill-grace`, then sends SIGKILL to any
 remainder. It records `failed` with exit code 124 and appends
 `DISPATCH_TIMEOUT` to the stdout transcript. `--kill-grace` defaults to 5
 seconds (0 disables the grace period; values above 300 seconds are rejected).
+
+**Skills are compared before every launch.** The wrapper compares each skill the
+worker could load from the repository with its reviewed version: the commit where
+the branch left the remote default branch. If a skill was changed, dropped or
+added, or a file it refers to changed, nothing starts and the exit code is 2. The
+message names the skill, the reason and the flag that allows it. If the change is
+meant to be loaded, repeat the launch with `--accept-skill NAME`; the record keeps
+that under `skills.accepted`. `--skills-base COMMIT` names another reviewed version
+and is needed where there is no remote default branch. `--dry-run` runs the same
+check. Rules and limits:
+[skill boundaries](skill-supply-chain-boundaries.md#at-launch).
+
 A `running` record
 is written before launch and replaced with a terminal record on completion or
 SIGTERM (failed, exit code 143; SIGINT and SIGHUP use 130 and 129). On a signal,
