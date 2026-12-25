@@ -40,7 +40,7 @@ class ExecutionPlacementTests(unittest.TestCase):
         report = vp.validate(_matrix())
         self.assertTrue(report["valid"])
         self.assertEqual(report["qualification_status"], "source-mapped-not-qualified")
-        self.assertEqual(report["scenarios_run"], 2)
+        self.assertEqual(report["scenarios_run"], 4)
         self.assertEqual(vp.main([]), 0)
 
     def test_placement_level_qualification_or_run_claim_rejected(self):
@@ -96,7 +96,7 @@ class ExecutionPlacementTests(unittest.TestCase):
         doc["qualification_scenarios"][0]["status"] = "not-run"
         self.assertRejected(doc, "evidence_ref needs status")
         del doc["qualification_scenarios"][0]["evidence_ref"]
-        self.assertEqual(vp.validate(doc)["scenarios_run"], 1)
+        self.assertEqual(vp.validate(doc)["scenarios_run"], 3)
 
     def test_missing_required_scenario_rejected(self):
         doc = _matrix()

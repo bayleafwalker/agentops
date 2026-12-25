@@ -166,7 +166,8 @@ listed by hand in the inventory evidence; the tool still records them `unknown`.
 
 Synthetic events in the shapes documented by Anthropic (workflow runs) and OpenAI
 (Agents API sessions) were reported to the real sprintctl Work owner on a
-disposable PostgreSQL, at source `3bccfac` (the revision CI pins) and v0.34.0.
+disposable PostgreSQL, at source `3bccfac` and v0.34.0, and on 25 December at
+v0.37.0 (`3bb58ba`), the revision CI pins.
 
 | Provider ID | Owner record | What it does not establish |
 |---|---|---|
@@ -190,13 +191,22 @@ receipts.
 
 Gaps:
 
-- **The owner trusts its lease holder's checks.** When the reader reports every
-  check as passed because "the workflow completed", the owner settles all twelve
-  gap cases. Checks need a reporter other than the worker. The placement matrix
-  therefore keeps `failed-child` and `missing-child-evidence` at `not-run`.
-  sprintctl is adding a profile, `identity-separated`, in which only another
-  principal's verdict settles the work. It is not released. Until then failed
-  child and missing evidence stay not met.
+- **By default the owner trusts its lease holder's checks.** When the reader
+  reports every check as passed because "the workflow completed", the owner
+  settles all twelve gap cases.
+- **Work that needs more has to ask for it.** sprintctl v0.37.0 has the profile
+  `identity-separated`. With it, on 25 December, the same false report only waits:
+
+  | Case, both providers | Owner state |
+  |---|---|
+  | The worker verifies its own report, also from a second run | Refused, work stays active |
+  | A failed worker is on record, then success is reported | Report rejected (`evidence-contradicts-report`), failure kept |
+  | The failure is recorded after the report | A passing verdict is refused; a failed one frees the work |
+  | A worker result is missing | A verdict without that check, without evidence or on the incomplete events is refused; the report settles once the result arrives |
+
+  The owner does not read provider events. A failure that nobody records, and a
+  verifier who wrongly confirms it, still settle. Two principals are not proof of
+  two people. The served owner did not run this version yet.
 - The owner stores a digest, not bytes. An artifact changed after acceptance
   does not reopen the work.
 - The Work owner has no effect receipts of its own; target-effect cases were not

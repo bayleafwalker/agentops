@@ -1,6 +1,6 @@
 ---
 name: dispatch-readonly
-description: Read-only stage agent for dispatch workflows (route, record, verify, close). Cannot edit or write files; only build, repair, oracle and park agents change repository files.
+description: Read-only stage agent for dispatch workflows (route, record, verify, close). Has no edit tools and is told not to write, but its Bash could; only build, repair, oracle and park agents change repository files.
 tools: Read, Grep, Glob, Bash
 ---
 
