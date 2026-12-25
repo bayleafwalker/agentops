@@ -9,6 +9,10 @@
 #   routine            -- no prompt, agent acts
 #   operator-approved  -- owner approves, then the AGENT performs it
 #   operator-actioned  -- a HUMAN performs it; the agent must not
+#
+# SCOPE: this matches the text of the command, so another wording of the same
+# effect passes. It is a reminder, not a barrier. What an agent must be unable
+# to do needs a credential or key that the agent does not have.
 set -uo pipefail
 EVENT="$(cat 2>/dev/null || true)"
 _lib="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/emit-decision.sh"

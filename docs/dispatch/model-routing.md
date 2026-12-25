@@ -66,8 +66,13 @@ the stdout transcript or timeout marker into this field),
 escalation reason, UTC start/end timestamps, model and worker. Put it outside
 the worktree if the record should not make that worktree dirty. The wrapper
 does not pass extra network/effect grants or credentials, and stores no
-environment dump or secret values. The worker retains only its native sandbox
-and the caller-selected worktree.
+environment dump or secret values.
+
+What contains a worker differs. Codex runs in its `workspace-write` sandbox, which
+the kernel enforces. **OpenCode has no sandbox here:** it can write wherever your
+account can, so give it only work where that is acceptable. A harness's own rules
+about commands do not contain either of them
+([finding](verification/2026-12-25-command-policy-is-not-a-barrier.md)).
 
 At completion the coordinator receives that same bounded, redacted final
 message, not the worker process's full stdout/stderr transcript. Native CLI
