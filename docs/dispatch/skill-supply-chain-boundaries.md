@@ -148,35 +148,55 @@ or whose `qualification_status` was raised.
 
 `scripts/launch_skills.py` runs `compare` before these start a worker:
 `agentops dispatch run`, `handoff_codex.py launch` and the scheduled sessions of
-`session_mechanization_trigger.py`. Nothing else is covered: not a session someone
-opens by hand, a subagent inside a session, or an OpenCode inbox successor (which
-can run two `sprintctl` commands and nothing else).
+`session_mechanization_trigger.py`. The first keeps the result in its record, the
+other two print it.
+
+Nothing else is covered: a session someone opens by hand, a subagent inside a
+session, `handoff_codex.py consult` (it resumes a parked thread read-only), the
+sessions of `resume_rehearsal.py` (invented repositories in a container), and an
+OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
 
 - **Reviewed version:** the merge base of the branch and the remote default
   branch, checked out into a temporary directory. Merging a skill there is what
   grants it. The skill's own references, commands and unknown classes count as
-  accepted in that version.
-- **Compared:** every `SKILL.md` under `.claude/skills`, `.agents/skills`,
-  `.codex/skills` and `.opencode/skills` (or `skill`), from the working directory
-  up to the repository root, and a skill that the prompt names by path.
-- **Stops:** a skill that is new or gone, and every denial of `compare` that the
-  reviewed version does not already have.
-- **Starts, and is recorded as `unverified`:** an unchanged skill that refers to
-  files outside its directory, on a new commit or beside uncommitted work. What
-  those files use in turn is unknown. The grant does not inherit there; the
-  launch passes on no permission because of it. The same goes for a reference
-  that now meets a file git ignores, such as `.envrc`.
-- **Not compared:** skills, plugins and hooks of the host and the user profile.
-  They have no reviewed version in the repository.
+  accepted in that version. `--skills-base` names another one, and the record says
+  so under `base`; with `--skills-base HEAD` every committed change passes.
+- **Compared**, from the working directory up to the repository root: every
+  `SKILL.md` under `.claude/skills`, `.agents/skills`, `.codex/skills` and
+  `.opencode/skills` (or `skill`); single `.md` files directly in those, which
+  OpenCode loads; `.claude/commands` and `.opencode/commands` (or `command`); the
+  `skills` entry of `opencode.json` and the directories it names; and a skill that
+  the prompt names by path.
+- **Stops:** a skill that is new or gone; an edited or removed file in a directory,
+  or behind a link, that a skill refers to; every other denial of `compare` that
+  the reviewed version does not already have; and any failure to compare.
+- **Starts, and is listed as `unverified` with the reason:**
+  - an unchanged skill that refers to files outside its directory, on a new commit
+    or beside uncommitted work. What those files use in turn is unknown. The grant
+    does not inherit there; the launch passes on no permission because of it.
+  - a **new** file in a directory that a skill refers to. Skills also name the
+    directories they write to, and stopping there would stop normal work. So a
+    skill that says "run the scripts in `tools/`" starts beside a new script.
+  - a reference that now meets a file ignored by the reviewed ignore rules or this
+    clone's `.git/info/exclude`, such as `.envrc`.
+  - one more link to a reviewed, unchanged skill of the same name.
+  - a single file, because what it refers to is not followed; and addresses or
+    outside directories in `opencode.json`.
+- **File modes** count unless the repository sets `core.fileMode=false`.
+- **Not compared:** skills, plugins and hooks of the host and the user profile, and
+  skill directories above the repository root, which OpenCode also loads. They
+  have no reviewed version in the repository.
 - **Not a defence against the worker itself:** someone who can move the
-  repository's remote-tracking branch, or change a skill between the check and
-  the start, gets past it.
+  repository's remote-tracking branch, edit its git configuration, or change a
+  skill between the check and the start, gets past it.
 
-Measured on 25 December 2026 over the 226 worktrees of three repositories that
-could be checked, on a busy workstation: 223 would start and 3 would stop, one
+Measured on 25 December 2026 over the 224 worktrees of three repositories that
+could be checked, on a busy workstation: 221 would start and 3 would stop, one
 for edited skills and two for a changed file that a skill refers to. The check
-took 0.4 to 0.7 seconds at the median, by repository, and 2.1 at most; the first
-one after a while takes a second longer. Without skills it takes 0.01 seconds.
+took 0.35 to 0.66 seconds at the median, by repository, and 1.35 at most; the
+first one after a while takes a second longer. Without skills it takes 0.01
+seconds. Of 72 main checkouts one would stop, for a local skill that was never
+merged.
 
 ## 4. Retirement rules
 

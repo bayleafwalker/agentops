@@ -54,14 +54,14 @@ def refusal(tree, **kwargs):
 
 def test_unchanged_skills_start(tree):
     result = launch_skills.check(tree)
-    assert result["compared"] == 2 and result["accepted"] == {} and result["unverified"] == []
+    assert result["compared"] == 2 and result["accepted"] == {} and result["unverified"] == {}
 
 
 def test_a_new_commit_elsewhere_starts_and_is_recorded_as_unverified(tree):
     write(tree / "README.md", "work\n")
     commit(tree)
     write(tree / "notes.txt", "uncommitted\n")
-    assert launch_skills.check(tree)["unverified"] == [".claude/skills/one", ".claude/skills/two"]
+    assert list(launch_skills.check(tree)["unverified"]) == [".claude/skills/one", ".claude/skills/two"]
 
 
 def change_text(tree):
@@ -178,7 +178,172 @@ def test_an_ignored_local_file_is_recorded_and_does_not_stop(tree):
     git(tree, "pull", "-q", "origin", "main")
     launch_skills.check(tree)
     write(tree / ".envrc", "x\n")
-    assert ".claude/skills/one" in launch_skills.check(tree)["unverified"]
+    assert "dependency-added: .envrc" in launch_skills.check(tree)["unverified"][".claude/skills/one"]
+
+
+def test_the_local_exclude_file_of_the_repository_counts(tree):
+    review(tree, {"skills/one/SKILL.md": SKILL.format("one") + "Use .envrc here.\n"})
+    write(tree / ".envrc", "x\n")
+    assert "dependency-added: .envrc" in refusal(tree)
+    write(tree / ".git/info/exclude", ".envrc\n")
+    assert launch_skills.check(tree)["accepted"] == {}
+
+
+def review(tree, files):
+    """Put files on the default branch and bring them here."""
+    for name, text in files.items():
+        write(tree.parent / "origin" / name, text)
+    commit(tree.parent / "origin")
+    git(tree, "pull", "-q", "origin", "main")
+    return launch_skills.check(tree)
+
+
+def test_an_ignore_rule_of_this_branch_does_not_hide_a_file(tree):
+    review(tree, {"skills/one/SKILL.md": SKILL.format("one") + "Use local.sh here.\n"})
+    write(tree / "local.sh", "x\n")
+    write(tree / ".gitignore", "local.sh\n")
+    assert "dependency-added: local.sh" in refusal(tree)
+
+
+# OpenCode loads single files too, and Claude Code and OpenCode load commands.
+@pytest.mark.parametrize("name", [".agents/skills/flat.md", ".claude/skills/flat.md", ".opencode/skills/flat.md",
+                                  ".claude/commands/group/flat.md", ".opencode/commands/flat.md"])
+def test_single_files_that_load_are_compared(tree, name):
+    write(tree / name, "Do it.\n")
+    assert f"{name}: added" in refusal(tree)
+    (tree / name).unlink()
+    assert name in review(tree, {name: "Do it.\n"})["unverified"]
+    write(tree / name, "Do something else.\n")
+    assert f"{name}: file-changed" in refusal(tree)
+    (tree / name).unlink()
+    assert f"{name}: dropped" in refusal(tree)
+
+
+@pytest.mark.parametrize("config", launch_skills.CONFIGS)
+def test_skill_directories_that_opencode_is_told_about_are_compared(tree, config):
+    text = json.dumps({"skills": {"paths": ["more"]}})
+    write(tree / config, text)
+    assert f"{config}:skills: " in refusal(tree)
+    (tree / config).unlink()
+    assert review(tree, {config: text, "more/three/SKILL.md": SKILL.format("three")})["compared"] == 4
+    write(tree / "more/three/SKILL.md", "other\n")
+    assert "more/three: " in refusal(tree)
+    git(tree, "checkout", "-q", "more")
+    write(tree / config, json.dumps({"skills": {"paths": ["more"], "urls": ["https://example.com"]}}))
+    assert f"{config}:skills: " in refusal(tree)
+    write(tree / config, "// note\n" + text)
+    assert f"{config}:skills: " in refusal(tree)
+
+
+def edit_script(tree):
+    write(tree / "tools/d/a.sh", "false\n")
+
+
+def add_script(tree):
+    write(tree / "tools/d/b.sh", "false\n")
+
+
+def drop_script(tree):
+    (tree / "tools/d/a.sh").unlink()
+
+
+def move_link(tree):
+    (tree / "link").unlink()
+    (tree / "link").symlink_to("skills")
+
+
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("reference", ["tools/d/", "link/d/"])
+@pytest.mark.parametrize("change", [edit_script, drop_script, move_link])
+def test_files_in_a_referenced_directory_or_behind_a_link_count(tree, change, reference, committed):
+    if change is move_link and reference == "tools/d/":
+        pytest.skip("no link on the way")
+    (tree.parent / "origin/link").symlink_to("tools")
+    review(tree, {"tools/d/a.sh": "true\n", "skills/one/SKILL.md": SKILL.format("one") + f"Run `{reference}` scripts.\n"})
+    change(tree)
+    if committed:
+        commit(tree)
+    assert "skills/one: " in refusal(tree)
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+@pytest.mark.parametrize("committed", [False, True])
+def test_new_files_in_a_referenced_directory_are_recorded_by_name(tree, ignored, committed):
+    review(tree, {"tools/d/a.sh": "true\n",
+                  "skills/one/SKILL.md": SKILL.format("one") + "Run `tools/d/` scripts.\n"})
+    assert launch_skills.check(tree)["unverified"] == {}
+    add_script(tree)
+    if committed:
+        commit(tree)
+    if ignored:
+        write(tree / ".gitignore", "b.sh\n")
+    recorded = launch_skills.check(tree)["unverified"][".claude/skills/one"]
+    assert "referenced-files-new: tools/d/ (tools/d/b.sh)" in recorded
+
+
+def test_one_more_link_to_a_reviewed_skill_starts(tree):
+    (tree / ".agents/skills").mkdir(parents=True)
+    (tree / ".agents/skills/one").symlink_to("../../skills/one")
+    assert ".agents/skills/one" in launch_skills.check(tree)["unverified"]
+    change_text(tree)
+    assert ".agents/skills/one: added" in refusal(tree)
+    git(tree, "checkout", "-q", "skills")
+    (tree / ".agents/skills/one").rename(tree / ".agents/skills/two")
+    assert ".agents/skills/two: added" in refusal(tree)
+
+
+def test_an_inherited_git_directory_is_not_touched(tree, monkeypatch):
+    other = tree.parent / "origin"
+    before = git(other, "symbolic-ref", "HEAD"), git(other, "status", "--porcelain")
+    change_text(tree)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    message = refusal(tree)
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    assert ".claude/skills/one: " in message
+    assert before == (git(other, "symbolic-ref", "HEAD"), git(other, "status", "--porcelain"))
+
+
+def test_every_repository_variable_of_git_is_dropped():
+    import skill_boundary
+    assert set(git(SCRIPTS, "rev-parse", "--local-env-vars").split()) <= skill_boundary._GIT_REPOSITORY_ENV
+
+
+def test_what_stops_the_comparison_stops_the_launch(tree, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(tree))
+        assert "nothing was started" in refusal(tree)
+    with monkeypatch.context() as patch:
+        patch.setattr(launch_skills.tempfile, "tempdir", str(tree / "absent"))
+        assert "nothing was started" in refusal(tree)
+    closed = tree / ".claude/skills/closed"
+    closed.mkdir(mode=0)
+    try:
+        if os.geteuid():
+            assert "nothing was started" in refusal(tree)
+    finally:
+        closed.chmod(0o755)
+    assert "not a directory" in refusal(tree / "absent")
+
+    def slow(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+    monkeypatch.setattr(launch_skills.subprocess, "run", slow)
+    assert "nothing was started" in refusal(tree)
+
+
+def test_a_directory_outside_git_starts_without_skills_or_with_accepted_ones(tmp_path):
+    assert launch_skills.check(tmp_path)["compared"] == 0
+    write(tmp_path / ".agents/skills/one/SKILL.md", SKILL.format("one"))
+    assert "not a git worktree" in refusal(tmp_path)
+    assert launch_skills.check(tmp_path, accept=["one"])["reviewed"] is None
+
+
+def test_the_record_names_a_base_that_the_caller_chose(tree):
+    change_text(tree)
+    commit(tree)
+    assert launch_skills.check(tree, base="HEAD")["base"] == "HEAD"
+    assert launch_skills.check(tree, accept=["one"])["base"] is None
 
 
 def test_the_check_leaves_the_repository_alone(tree):
@@ -241,6 +406,7 @@ def test_a_codex_successor_does_not_start_with_a_changed_skill(tree, monkeypatch
     arguments = ["launch", str(tree / "h.json"), "--cwd", str(tree)]
     with pytest.raises(ConnectionError):  # reviewed skills: it goes on to start the thread
         handoff_codex.main(arguments)
+    assert "skills: 2 compared with" in capsys.readouterr().err
     change_text(tree)
     assert handoff_codex.main(arguments) == 1 and connected == [1]
     assert ".claude/skills/one: " in capsys.readouterr().err

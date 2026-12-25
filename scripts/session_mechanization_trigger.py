@@ -86,7 +86,8 @@ def _run_skill_session(*, skill: str, instruction: str, add_dirs: list[Path]) ->
         cmd.extend(["--add-dir", str(d)])
     cmd.extend(["--allowedTools", "Bash,Read,Write,Glob,Grep"])
     try:
-        launch_skills.check(REPO_ROOT, named=[str(Path(skill).parent)])
+        skills = launch_skills.check(REPO_ROOT, named=[str(Path(skill).parent)])
+        print(f"session trigger: {launch_skills.report(skills)}", file=sys.stderr)
     except launch_skills.SkillsChanged as exc:
         print(f"session trigger: {exc}", file=sys.stderr)
         return subprocess.CompletedProcess(cmd, 2, "", str(exc))

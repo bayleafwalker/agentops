@@ -10,16 +10,21 @@ Only skills inside the repository are compared. Skills, plugins and hooks of the
 from __future__ import annotations
 
 import functools
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import time
-from typing import Any
+from typing import Any, Iterator
 
 import skill_boundary
 
 ROOTS = (".claude/skills", ".agents/skills", ".codex/skills", ".opencode/skills", ".opencode/skill")
+# Single files that load as a command: every *.md below these.
+COMMANDS = (".claude/commands", ".opencode/commands", ".opencode/command")
+# OpenCode loads more skill directories and addresses from `skills` in these.
+CONFIGS = ("opencode.json", "opencode.jsonc", ".opencode/opencode.json", ".opencode/opencode.jsonc")
 # A new commit alone gives these for a skill that refers to files outside its directory: what those
 # files use in turn is unknown. The skill did not change, so the launch goes on and records them.
 UNVERIFIED = {"revision-changed-with-external-dependencies", "repository-not-clean-with-external-dependencies"}
@@ -30,8 +35,13 @@ class SkillsChanged(ValueError):
     """The launch must not start. The text says which skills and what to do."""
 
 
-def _git(cwd: Path, *args: str) -> str | None:
-    result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, text=True, capture_output=True)
+def _git(cwd: Path, *args: str, stdin: str | None = None) -> str | None:
+    try:
+        result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd,
+                                input=stdin, text=True, capture_output=True, timeout=60,
+                                env=skill_boundary.git_environment())
+    except subprocess.TimeoutExpired as exc:
+        raise SkillsChanged(f"git did not finish within 60 seconds in {cwd}, nothing was started") from exc
     return result.stdout.strip() if result.returncode == 0 else None
 
 
@@ -48,41 +58,97 @@ def reviewed_commit(repo: Path, base: str | None) -> str | None:
     return None
 
 
-def _skills(repo: Path, start: Path, named: list[str]) -> dict[str, Path]:
-    """Load location -> skill directory, for each directory from `start` up to the repository root."""
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _levels(repo: Path, start: Path) -> list[Path]:
+    return [level for level in (start, *start.parents) if level == repo or repo in level.parents]
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _strings(item)
+
+
+def _configured(repo: Path, start: Path) -> tuple[dict[str, str], list[Path], list[str]]:
+    """What OpenCode's own configuration adds: its text by location, directories here, and
+    the locations that also name something that is not a directory here."""
+    texts: dict[str, str] = {}
+    directories: list[Path] = []
+    elsewhere: list[str] = []
+    for level in _levels(repo, start):
+        for config in (level / name for name in CONFIGS):
+            if not config.is_file():
+                continue
+            text, location = config.read_text(errors="replace"), f"{config.relative_to(repo).as_posix()}:skills"
+            try:
+                value = json.loads(text)
+                value = value.get("skills") if isinstance(value, dict) else None
+            except ValueError:  # comments: compare the whole text if it can name skills
+                if '"skills"' in text:
+                    texts[location] = text
+                    elsewhere.append(location)
+                continue
+            if value is None:
+                continue
+            texts[location] = json.dumps(value, sort_keys=True)
+            for entry in _strings(value):
+                places = {Path(os.path.normpath(root / entry)) for root in (config.parent, level, start)}
+                inside = [p for p in places if (p == repo or repo in p.parents) and p.is_dir()]
+                directories += inside
+                if not inside:
+                    elsewhere.append(location)
+    return texts, directories, elsewhere
+
+
+def _skills(repo: Path, start: Path, named: list[str], extra: list[Path]) -> dict[str, Path]:
+    """Load location -> skill directory or single file, from `start` up to the repository root."""
     found = {name: (repo / name).resolve() for name in named if (repo / name / "SKILL.md").is_file()}
-    for level in (start, *start.parents):
-        for root in ROOTS:
-            seen: set[Path] = set()
-            for current, dirs, names in os.walk(level / root, followlinks=True):
-                real = Path(current).resolve()
-                if real in seen:
-                    dirs[:] = []
-                    continue
-                seen.add(real)
-                dirs.sort()
-                if "SKILL.md" in names:
-                    found[Path(current).relative_to(repo).as_posix()] = real
-            if (level / root).is_dir():  # a link that leads nowhere loads nothing, but was a skill once
-                for entry in (level / root).iterdir():
-                    if entry.is_symlink() and not entry.exists():
-                        found.setdefault(entry.relative_to(repo).as_posix(), entry)
-        if level == repo:
-            return found
+    levels = _levels(repo, start)
+    for root in [*(level / name for level in levels for name in ROOTS), *extra]:
+        if not root.is_dir():
+            continue
+        seen: set[Path] = set()
+        for current, dirs, names in os.walk(root, followlinks=True, onerror=_raise):
+            real = Path(current).resolve()
+            if real in seen:
+                dirs[:] = []
+                continue
+            seen.add(real)
+            dirs.sort()
+            if "SKILL.md" in names:
+                found[Path(current).relative_to(repo).as_posix()] = real
+        for entry in root.iterdir():
+            dangling = entry.is_symlink() and not entry.exists()  # loads nothing, but was a skill once
+            if dangling or (entry.suffix == ".md" and entry.name != "SKILL.md" and entry.is_file()):
+                found.setdefault(entry.relative_to(repo).as_posix(), entry if dangling else entry.resolve())
+    for root in (level / name for level in levels for name in COMMANDS):
+        if root.is_dir():
+            for current, _, names in os.walk(root, onerror=_raise):
+                for path in (Path(current) / name for name in names if name.endswith(".md")):
+                    found[path.relative_to(repo).as_posix()] = path.resolve()
     return found
 
 
-def _inventories(repo: Path, skills: dict[str, Path], modes_count: bool) -> dict[str, dict[str, Any] | str]:
+def _inventories(repo: Path, skills: dict[str, Path], before: dict[str, Path],
+                 modes_count: bool) -> dict[str, dict[str, Any] | str]:
     """Load location -> inventory, or why there is none. One inventory for each skill directory."""
     git, by_directory = functools.cache(skill_boundary._git), {}
-    for skill in set(skills.values()):
+    for skill in {path for path in skills.values() if not path.is_file()}:
         links = [k for k, v in skills.items() if v == skill and repo / k != skill]
         try:
             found = skill_boundary.inventory(skill, repo_root=repo, load_paths=links, git=git)
+            # A link that the reviewed version does not have is judged on its own, as an added location.
+            found["load_paths"] = [link for link in found["load_paths"]
+                                   if link["path"] in before or link["path"] not in skills]
             by_directory[skill] = found if modes_count else _without_modes(found)
         except (OSError, ValueError) as exc:
             by_directory[skill] = f"cannot be read: {exc}"
-    return {location: by_directory[skill] for location, skill in skills.items()}
+    return {location: by_directory[skill] for location, skill in skills.items() if skill in by_directory}
 
 
 def _without_modes(inventory: dict[str, Any]) -> dict[str, Any]:
@@ -112,11 +178,72 @@ def _reasons(reviewed: dict[str, Any], current: dict[str, Any]) -> set[tuple[str
     return {(r["code"], r["detail"]) for r in skill_boundary.compare(grant, current)["reasons"]}
 
 
+def _trail(repo: Path, path: str) -> tuple[list[str], bool]:
+    """The links on the way to `path` and where it ends; False when that is outside the repository."""
+    links: list[str] = []
+    rest, current = list(Path(path).parts), repo
+    while rest:
+        current = current / rest.pop(0)
+        if current.is_symlink():
+            links.append(current.relative_to(repo).as_posix())
+            target = Path(os.path.normpath(current.parent / os.readlink(current)))
+            if len(links) > 20 or repo not in target.parents:
+                return links, False
+            rest, current = [*target.relative_to(repo).parts, *rest], repo
+    return [*links, current.relative_to(repo).as_posix()], True
+
+
+def _undigested(repo: Path, commit: str, reviewed: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Referenced directories and links have no digest in the inventory: ask git what changed there.
+
+    Returns what stops the launch, and what is only recorded. An edited or removed file stops it. A
+    new one does not: skills also name the directories they write to, and those grow with normal work.
+    """
+    changes: list[str] = []
+    recorded: list[str] = []
+    for dep in reviewed["dependencies"]:
+        if dep["status"] not in ("directory-not-digested", "refused-symlink"):
+            continue
+        reference = dep["reference"]
+        if dep["path"] is None:
+            recorded.append(f"pattern-matches-directory-or-link: {reference}")
+            continue
+        paths, whole = _trail(repo, dep["path"])
+        if not whole:
+            recorded.append(f"link-leaves-repository: {reference}")
+        differs = _git(repo, "--literal-pathspecs", "diff", "--name-status", "--no-renames", "--no-ext-diff",
+                       "--ignore-submodules=none", commit, "--", *paths)
+        untracked = _git(repo, "--literal-pathspecs", "ls-files", "--others", "--directory",
+                         "--no-empty-directory", "--", *paths)
+        tracked = _git(repo, "--literal-pathspecs", "ls-files", "-s", "--", *paths)
+        if differs is None or untracked is None or tracked is None:
+            changes.append(f"referenced-files-not-comparable: {reference}")
+            continue
+        states = [line.split("\t", 1) for line in differs.splitlines()]
+        inner = [line.split("\t", 1)[1] for line in tracked.splitlines() if line.startswith(("120000", "160000"))]
+        for found, code, target in (
+                ([name for state, name in states if state != "A"], "referenced-files-changed", changes),
+                ([name for state, name in states if state == "A"] + untracked.splitlines(),
+                 "referenced-files-new", recorded),
+                ([name for name in inner if name not in paths], "links-inside-not-followed", recorded)):
+            if found:
+                more = f" and {len(found) - 1} more" if len(found) > 1 else ""
+                target.append(f"{code}: {reference} ({found[0]}{more})")
+    return changes, recorded
+
+
 def add_arguments(parser: Any) -> None:
     parser.add_argument("--accept-skill", action="append", default=[], metavar="NAME",
                         help="start although this skill differs from its reviewed version (repeatable)")
     parser.add_argument("--skills-base", metavar="COMMIT",
                         help="reviewed version of the skills (default: where the branch left the remote default branch)")
+
+
+def report(result: dict[str, Any]) -> str:
+    """One line for launchers that keep no record of their own."""
+    parts = [f"skills: {result['compared']} compared with {(result['reviewed'] or 'nothing')[:12]}"]
+    parts += [f"{key}: {', '.join(result[key])}" for key in ("accepted", "unverified") if result[key]]
+    return "; ".join(parts)
 
 
 def check(worktree: Path, *, base: str | None = None, accept: list[str] | None = None,
@@ -126,69 +253,113 @@ def check(worktree: Path, *, base: str | None = None, accept: list[str] | None =
     `named` are skill directories, relative to the repository, that the prompt itself points at.
     """
     started = time.monotonic()
+    try:
+        result = _check(worktree, base, set(accept or ()), named or [])
+    except OSError as exc:
+        raise SkillsChanged(f"the skills cannot be compared, nothing was started: {exc}") from exc
+    return {**result, "base": base, "seconds": round(time.monotonic() - started, 2)}
+
+
+def _check(worktree: Path, base: str | None, accept: set[str], named: list[str]) -> dict[str, Any]:
+    if not worktree.is_dir():
+        raise SkillsChanged(f"not a directory: {worktree}")
     top = _git(worktree, "rev-parse", "--show-toplevel")
-    if not top:
-        raise SkillsChanged(f"not a git worktree: {worktree}")
-    repo, start = Path(top).resolve(), worktree.resolve()
-    named = named or []
-    now = _skills(repo, start, named)
-    commit = reviewed_commit(repo, base)
-    if commit is None:
-        if now:
-            raise SkillsChanged(f"no reviewed version of {len(now)} skills to compare with: the repository has no "
-                                "remote default branch. Name one with --skills-base COMMIT")
-        return {"reviewed": None, "compared": 0, "accepted": {}, "unverified": [], "seconds": 0.0}
+    start = worktree.resolve()
+    repo = Path(top).resolve() if top else start
+    texts, extra, elsewhere = _configured(repo, start)
+    now = _skills(repo, start, named, extra)
+    commit = reviewed_commit(repo, base) if top else None
     changed: dict[str, list[str]] = {}
-    unverified: list[str] = []
-    levels = ["", *(f"{p.relative_to(repo).as_posix()}/" for p in (start, *start.parents)
-                    if p != repo and repo in p.parents)]
-    before: dict[str, Path] = {}
-    if now or _git(repo, "ls-tree", "--name-only", commit, "--", *named, *(level + root for level in levels for root in ROOTS)):
+    unverified = {location: ["names-something-outside-the-repository"] for location in elsewhere}
+    everything = now.keys() | texts.keys()
+    if commit is None:
+        why = "the repository has no remote default branch" if top else "this is not a git worktree"
+        changed = {location: [f"no reviewed version: {why}"] for location in everything}
+    elif everything or _git(repo, "ls-tree", "--name-only", commit, "--", *named, *(
+            (level / name).relative_to(repo).as_posix() for level in _levels(repo, start)
+            for name in (*ROOTS, *COMMANDS, *CONFIGS))):
         with tempfile.TemporaryDirectory(prefix="agentops-reviewed-skills-") as temp:
             old = Path(temp).resolve() / "repo"
             if (_git(repo, "clone", "-q", "--shared", "--no-checkout", str(repo), str(old)) is None
                     or _git(old, "checkout", "-q", "--detach", commit) is None):
                 raise SkillsChanged(f"cannot check out the reviewed version {commit[:12]} to compare the skills")
-            before = _skills(old, old / start.relative_to(repo), named)
-            modes_count = _git(repo, "config", "--get", "--type=bool", "core.fileMode") != "false"
-            reviewed_all = _inventories(old, before, modes_count)
-            current_all = _inventories(repo, now, modes_count)
-            for location in sorted(before.keys() | now.keys()):
-                if location not in now:
-                    changed[location] = ["dropped"]
-                    continue
-                if location not in before:
-                    changed[location] = ["added"]
-                    continue
-                reviewed, current = reviewed_all[location], current_all[location]
-                if isinstance(current, str) or isinstance(reviewed, str):
-                    changed[location] = [current if isinstance(current, str) else f"reviewed version {reviewed}"]
-                    continue
-                # What compare already says about the reviewed version itself is not a change.
-                try:
-                    new = _reasons(reviewed, current) - _reasons(reviewed, reviewed)
-                except ValueError as exc:
-                    changed[location] = [f"cannot be compared: {exc}"]
-                    continue
-                # A reference that now meets a file git ignores, such as .envrc: local setup, not a change.
-                loose = {(code, detail) for code, detail in new if code in UNVERIFIED or (
-                    code == "dependency-added" and _git(repo, "check-ignore", "-q", "--", detail) is not None)}
-                if loose:
-                    unverified.append(location)
-                stops = sorted(f"{code}: {detail}" for code, detail in new - loose)
-                if stops:
-                    changed[location] = stops
-    names = set(accept or ())
-    accepted = {k: v for k, v in changed.items() if Path(k).name in names or k in names}
-    unused = names - {n for k in accepted for n in (k, Path(k).name)}
+            _keep_local_excludes(repo, old)
+            changed, loose, everything = _compare(repo, old, start, commit, named, now, texts)
+            unverified.update(loose)
+    accepted = {k: v for k, v in changed.items() if Path(k).name in accept or k in accept}
+    unused = accept - {n for k in accepted for n in (k, Path(k).name)}
     refused = {k: v for k, v in changed.items() if k not in accepted}
     if refused:
-        lines = [f"  {k}: {'; '.join(v[:3])}{f' (and {len(v) - 3} more)' if len(v) > 3 else ''}" for k, v in refused.items()]
+        lines = [f"  {k}: {'; '.join(v[:3])}{f' (and {len(v) - 3} more)' if len(v) > 3 else ''}"
+                 for k, v in sorted(refused.items())]
         flags = " ".join(f"--accept-skill {name}" for name in sorted({Path(k).name for k in refused}))
-        raise SkillsChanged(f"{len(refused)} of {len(before.keys() | now.keys())} skills differ from the reviewed version "
-                            f"{commit[:12]}; nothing was started\n" + "\n".join(lines)
-                            + f"\nIf these changes are meant to be loaded, add: {flags}")
+        state = f"differ from the reviewed version {commit[:12]}" if commit else "have no reviewed version"
+        other = ". Or name a reviewed version with --skills-base COMMIT" if top and not commit else ""
+        raise SkillsChanged(f"{len(refused)} of {len(everything)} skills {state}; nothing was started\n"
+                            + "\n".join(lines) + f"\nIf these changes are meant to be loaded, add: {flags}{other}")
     if unused:
         raise SkillsChanged(f"--accept-skill names no changed skill: {', '.join(sorted(unused))}")
-    return {"reviewed": commit, "compared": len(before.keys() | now.keys()), "accepted": accepted,
-            "unverified": unverified, "seconds": round(time.monotonic() - started, 2)}
+    return {"reviewed": commit, "compared": len(everything), "accepted": accepted,
+            "unverified": {k: v for k, v in sorted(unverified.items()) if k not in accepted}}
+
+
+def _keep_local_excludes(repo: Path, old: Path) -> None:
+    """.git/info/exclude is setup of this host and not part of any branch."""
+    path = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+    if path and Path(path).is_file():
+        (old / ".git/info").mkdir(exist_ok=True)
+        (old / ".git/info/exclude").write_bytes(Path(path).read_bytes())
+
+
+def _compare(repo: Path, old: Path, start: Path, commit: str, named: list[str], now: dict[str, Path],
+             texts: dict[str, str]) -> tuple[dict[str, list[str]], dict[str, list[str]], set[str]]:
+    """What changed, what could not be verified, and every location on either side."""
+    changed: dict[str, list[str]] = {}
+    unverified: dict[str, list[str]] = {}
+    old_start = old / start.relative_to(repo)
+    old_texts, extra, _ = _configured(old, old_start)
+    before = _skills(old, old_start, named, extra)
+    for location in old_texts.keys() | texts.keys():
+        if old_texts.get(location) != texts.get(location):
+            changed[location] = ["the skill directories or addresses in this file changed"]
+    modes_count = _git(repo, "config", "--get", "--type=bool", "core.fileMode") != "false"
+    reviewed_all = _inventories(old, before, before, modes_count)
+    current_all = _inventories(repo, now, before, modes_count)
+    for location in before.keys() - now.keys():
+        changed[location] = ["dropped"]
+    for location in sorted(before.keys() & now.keys()):
+        if before[location].is_file() or now[location].is_file():
+            # A single file has no inventory, so what it refers to is not followed.
+            if (before[location].is_file() and now[location].is_file()
+                    and before[location].read_bytes() == now[location].read_bytes()):
+                unverified[location] = ["references-not-followed"]
+            else:
+                changed[location] = ["file-changed"]
+            continue
+        reviewed, current = reviewed_all[location], current_all[location]
+        if isinstance(current, str) or isinstance(reviewed, str):
+            changed[location] = [current if isinstance(current, str) else f"reviewed version {reviewed}"]
+            continue
+        # What compare already says about the reviewed version itself is not a change. It says it of
+        # a directory or link whatever is in there, so git compares those.
+        try:
+            new = _reasons(reviewed, current) - _reasons(reviewed, reviewed)
+        except ValueError as exc:
+            changed[location] = [f"cannot be compared: {exc}"]
+            continue
+        stops, recorded = _undigested(repo, commit, reviewed)
+        # A reference that now meets a file git ignores by the reviewed rules, such as .envrc, is local
+        # setup and not a change.
+        loose = {(code, detail) for code, detail in new if code in UNVERIFIED or (
+            code == "dependency-added" and _git(old, "check-ignore", "-q", "--", detail) is not None)}
+        if recorded := [*recorded, *sorted(f"{code}: {detail}" for code, detail in loose)]:
+            unverified[location] = recorded
+        if stops := [*stops, *sorted(f"{code}: {detail}" for code, detail in new - loose)]:
+            changed[location] = stops
+    same = {(Path(k).name, now[k]) for k in before.keys() & now.keys() if k not in changed}
+    for location in now.keys() - before.keys():
+        if (Path(location).name, now[location]) in same:  # one more link to a skill that did not change
+            unverified[location] = ["one-more-link-to-a-reviewed-skill"]
+        else:
+            changed[location] = ["added"]
+    return changed, unverified, before.keys() | now.keys() | old_texts.keys() | texts.keys()

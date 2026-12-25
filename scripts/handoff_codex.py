@@ -548,7 +548,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
                        else str(Path.cwd()))
     roots = writable_roots_for(data, path)
     try:
-        launch_skills.check(Path(cwd), base=args.skills_base, accept=args.accept_skill)
+        skills = launch_skills.check(Path(cwd), base=args.skills_base, accept=args.accept_skill)
+        print(f"handoff launch: {launch_skills.report(skills)}", file=sys.stderr)
     except launch_skills.SkillsChanged as exc:
         print(f"handoff launch: {exc}", file=sys.stderr)
         return 1
