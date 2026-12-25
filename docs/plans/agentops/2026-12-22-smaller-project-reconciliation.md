@@ -6,7 +6,8 @@ directed that small projects be retained, not closed. Outctl was closed, and its
 concepts later proved useful elsewhere. That direction replaces the estate
 evolution plan's requirement (EE-22, EE-22f, EE-22i) to close idle projects
 explicitly. Revised 25 December 2026: owners, source states and field evidence
-were checked again, and each successor now has an owner plan or a tracker item.
+were checked again, and each row now leads to an owner plan, a tracker item or,
+for FlowLab, the owner's decision ADR-0001.
 This is not a work tracker, and nothing was closed or archived.
 
 It covers EE-19 and EE-22a..j of the
@@ -27,7 +28,11 @@ activities in the roadmap.
   another owner's activity; *retain* keeps an idle project, its history and its
   open items as they are, with no work expected and nothing revived by it.
   The Decision column holds what was decided on 23 December; *retain* is the
-  operator's direction. No row is decided as *adopt*, which would need field evidence.
+  operator's direction. Two decisions changed on 25 December:
+  `datacluster-template` has its own plan, because the Datacluster owner plan
+  does not mention it, and `cluster-rebootstrap` goes through appservice#2935,
+  because the AS-K02 plan does not mention it. No row is decided as *adopt*,
+  which would need field evidence.
 
 ## Resolution by row
 
@@ -42,7 +47,7 @@ activities in the roadmap.
 | EE-22f FlowLab | Owner decision: [ADR-0001][fl], 2026-08-20; register: `frozen` | `d18ef63`, 2026-09-17. Two measurable recorded sessions against a gate of ten: **unmeasurable** | None: neither adopted nor rejected | **Retain** ADR-0001, the event model and the ten-session gate; S4 keeps the question |
 | EE-22g Box, templates, fleet composition | Box: [owner plan][box], 14 open tracker items. Others: table below | Box `f205fe7`, 2026-09-17; services are README files only | None: no consumer or reconciliation shown for Box or the two cluster templates | Split; see below |
 | EE-22h Rack-parts | Owner plan: `PLAN.md` in the private `rack-parts` repository | Design unchanged since 2026-10-17 | None: no print, fit or load result recorded | **Maintain** the design unchanged |
-| EE-22i q-spec, unused pilots | Successors by member: table below | The q-spec remote is empty | None | **Retain** |
+| EE-22i q-spec, unused pilots | q-spec's successors are in the table below. The other pilots need none: they are retained under their register entries | The q-spec remote is empty | None | **Retain** |
 | EE-22j Retired lineage | Callers and residue: agentops#2752 (EC-19), open. References: [dispatcher runbook][disp], [Outctl decision][out] | `42649f1`, 2026-10-17; `0a32bb8`, 2026-11-17. Register: cockpit, dispatcher and Outctl all `retired` | None: running hosts were not surveyed | **Retain** the runbooks, decisions and concepts as reference; nothing is revived |
 
 ### EE-22g and EE-22i members
