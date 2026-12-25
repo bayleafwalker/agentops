@@ -91,7 +91,9 @@ be the baseline for later inheritance.
   or a copy diverges, the harness would load different bytes under the
   granted name.
 - **Package:** anything beside a packaged skill that changes after the grant
-  denies. Moving from a plain directory into a package is step 5 below.
+  denies. Moving from a plain directory into a package is step 5 below. A
+  symlink in the package always denies unless it resolves to the skill, because
+  the inventory records only the link text and not what it points at.
 - **Permission metadata:** any added, removed or changed non-inert
   frontmatter key, including keys this tool does not recognise. The tool
   cannot tell widening from narrowing, so every change counts as possible
@@ -189,7 +191,9 @@ a project directory, and a different fixture skill from a plugin package.
 
 The reader of the skill text is a heuristic. What it does not recognise leaves
 no entry, so `unrecognised-references` is always `unknown` and a grant inherits
-only if its owner accepts that class. Examples of what it covers:
+only if its owner accepts that class. Accepting it means a later change to a file
+the reader missed will not deny, and the result will not name that file. Examples
+of what it covers:
 
 - a file named without a slash outside the repository root, or a directory
   named without a slash;

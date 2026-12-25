@@ -628,6 +628,21 @@ class PackageTests(Base):
         self.repo.write("pkg/hooks/hooks.json", "{}")
         self.assertTrue({"package-changed"} <= self.codes(grant, self.current()))
 
+    def test_link_in_a_package_never_hides_what_it_points_at(self):
+        self.repo.write("shared/hooks.json", "{}")
+        self.repo.write("shared/other/SKILL.md", "x")
+        for rel, target in {"hooks/hooks.json": "../../shared/hooks.json", "commands": "../shared",
+                            "skills/other": "../../shared/other"}.items():
+            with self.subTest(rel):
+                shutil.rmtree(self.repo.root / "pkg")
+                self.package()
+                link = self.repo.root / "pkg" / rel
+                link.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(target, link)
+                grant = _grant(self.current())
+                self.repo.write("shared/hooks.json", f'{{"changed": "{rel}"}}')
+                self.assertIn("package-link-not-resolving-to-skill", self.codes(grant, self.current()))
+
     def test_committed_example_matches_the_canonical_skill(self):
         example = PACKAGE / "skills" / "workflow-artifact-capture"
         self.assertEqual((example / "SKILL.md").read_bytes(), (CANONICAL / "SKILL.md").read_bytes())
@@ -751,6 +766,15 @@ class DroppedReferenceTests(Base):
                               ("Compare bin/tool:main.", "bin/tool"), ("Pin bin/tool@v1.", "bin/tool"),
                               ("Run a+bin/tool now.", "bin/tool"), ("Run \u2192bin/tool now.", "bin/tool"),
                               ("\u2022bin/tool", "bin/tool")])
+
+    def test_tag_attributes_keep_their_values(self):
+        self.assert_followed([('Run <a href="bin/tool">this</a>.', "bin/tool"),
+                              ("Run <a class='x' href='bin/tool'>this</a>.", "bin/tool"),
+                              ("Run <a href=bin/tool>this</a>.", "bin/tool"),
+                              ('<file path="bin/x.sh">text</file>', "bin/x.sh"),
+                              ('<file path="bin/x.sh">', "bin/x.sh"),
+                              ('<include path="lib/guide"/>', "lib/guide"),
+                              ('<include path = "lib/guide" />', "lib/guide")])
 
     def test_markup_and_redirection_are_not_references(self):
         base = self.skill("<note>keep</note> and <br/>; run `x 2>/dev/null >&2`, a < b > c, *and/or*, **pass/fail**.")

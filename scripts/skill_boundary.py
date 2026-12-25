@@ -375,7 +375,7 @@ def _references(text: str, prefix: str, repo_root: Path, skill_dir: Path) -> set
             refs.add((os.path.normpath(os.path.join(prefix, target)) if prefix else target, "skill-relative"))
     text = _LINK_REF.sub("] ", text)
     for tag in set(re.findall(r"</([A-Za-z][\w-]*)>", text)):  # markup, not a placeholder
-        text = re.sub(rf"</?{tag}(?:\s[^<>]*)?>", " ", text)
+        text = re.sub(rf"</?{tag}(\s[^<>]*)?>", lambda m: f" {m[1] or ''} ", text)  # attributes may name files
     text = _PLACEHOLDER_NAME.sub(lambda m: m[0].replace(" ", "-"), text)
 
     def words(chunk: str) -> list[str]:
@@ -539,6 +539,8 @@ def _package(root: Path, repo_root: Path, skill_dir: Path) -> dict[str, Any]:
     additions: list[str] = []
     for item in files:
         path = item["path"]
+        if item.get("symlink"):
+            item["resolves_to_skill"] = (root / path).resolve() == skill_dir
         if item["executable"] or item.get("symlink"):
             additions.append(path)
         elif path in PLUGIN_MANIFESTS:
@@ -786,6 +788,11 @@ def compare(grant: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
         deny("revision-unknown", "current source revision is unknown")
     if src.get("tree_state") != "clean":
         deny("tree-not-clean", f"skill tree state is {src.get('tree_state')}; bytes are not attested by a revision")
+
+    for item in (package or {}).get("files", []):
+        # Only the link text is recorded, so what it points at could change unseen.
+        if item.get("symlink") and not item.get("resolves_to_skill"):
+            deny("package-link-not-resolving-to-skill", item["path"])
 
     prior_files = {f["path"]: f for f in prior["files"]}
     current_files = {f["path"]: f for f in current["files"]}
