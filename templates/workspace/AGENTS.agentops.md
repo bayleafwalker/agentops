@@ -140,7 +140,9 @@ Artifact sets (`agentops artifacts --help`):
   scratch|evidence|release-input --outcome <id>`. Scratch also needs `--regenerate CMD` or
   `--not-regenerable REASON`. It is created as a Btrfs subvolume with a `CACHEDIR.TAG`, so it
   stays out of the `/projects` snapshots and the restic backup, and its owner can delete it
-  without sudo. A directory created without the command is reported as unmanaged.
+  without sudo. Evidence and release inputs are created on `/media` and linked at the set path;
+  `agentops artifacts relocate <set> --apply` moves an older one there. Keep caches and
+  downloaded tools out of them: those go in a scratch set. A directory created without the command is reported as unmanaged.
 - A rig that needs a checkout is a registered worktree under `<repo>.worktrees/`, never
   inside `_artifacts/`. Retire it with `git worktree remove`, never `mv` or `rm`.
 - At closeout, deal with every set the outcome created. Retire it with `agentops artifacts

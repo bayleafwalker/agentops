@@ -419,3 +419,125 @@ def test_citation_scan_needs_a_left_boundary(dev: Path):
     git(repo, "commit", "-qm", "more")
     targets = {c["target"] for c in artifacts.citations(dev.parent, dev)}
     assert "_artifacts/demo/real" in targets and "_artifacts/demo/ghost" not in targets
+
+
+# ------------------------------------------------------------- the durable store
+
+@pytest.fixture
+def store(dev: Path, tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setenv("AGENTOPS_ARTIFACTS_STORE", str(tmp_path / "store"))
+    return tmp_path / "store"
+
+
+def evidence(dev: Path, name: str, *extra: str) -> Path:
+    run(dev, "new", "demo", name, "--class", "evidence", "--outcome", "T1", *extra, check=True)
+    return dev / "demo" / name
+
+
+def test_durable_sets_are_created_in_the_store_and_scratch_is_not(dev: Path, store: Path):
+    path = evidence(dev, "review")
+    run(dev, "new", "demo", "frames", "--class", "scratch", "--outcome", "T1", "--regenerate", "x", check=True)
+    assert path.is_symlink() and path.resolve() == store / "demo" / "review"
+    assert not (dev / "demo" / "frames").is_symlink()
+    assert not evidence(dev, "here", "--local").is_symlink()
+    (path / "f.bin").write_bytes(os.urandom(300_000))
+    doc = report(dev)
+    rows = {r["path"]: r for r in doc["sets"]}
+    assert rows["_artifacts/demo/review"]["stored"] and rows["_artifacts/demo/review"]["size_bytes"] > 290_000
+    assert len(rows) == 3 and doc["unmanaged"] == [] and doc["status"] == "healthy"
+    run(dev, "redate", "_artifacts/demo/review", "--review-by", "2027-04-01", "--reason", "r", check=True)
+    assert path.is_symlink()
+
+
+def test_the_default_store_never_applies_to_another_root(dev: Path, monkeypatch):
+    monkeypatch.delenv("AGENTOPS_ARTIFACTS_STORE", raising=False)
+    assert artifacts.store_home(dev) is None
+    monkeypatch.setattr(artifacts.os.path, "ismount", lambda p: False)
+    assert artifacts.store_home(Path(artifacts.DEFAULT_ROOT)) is None
+    monkeypatch.setattr(artifacts.os.path, "ismount", lambda p: True)
+    assert artifacts.store_home(Path(artifacts.DEFAULT_ROOT)) == Path(artifacts.DEFAULT_STORE)
+
+
+def test_only_the_stores_own_link_counts_as_a_set(dev: Path, store: Path):
+    evidence(dev, "review")
+    (dev / "demo" / "alias").symlink_to(store / "demo" / "review")
+    assert [r["path"] for r in report(dev)["sets"]] == ["_artifacts/demo/review"]
+    run(dev, "retire", "_artifacts/demo/alias", "--archive-to", str(dev.parent), "--apply", check=False)
+    assert (store / "demo" / "review" / "artifact-set.json").exists()
+
+
+def test_relocate_moves_a_verified_copy_and_links_the_old_path(dev: Path, store: Path):
+    path = evidence(dev, "review", "--local")
+    (path / "sub").mkdir()
+    (path / "sub" / "f.txt").write_text("content")
+    (path / "sub" / "l").symlink_to("f.txt")
+    (path / "sub").chmod(0o500)
+    assert "dry run" in run(dev, "relocate", "_artifacts/demo/review", check=True).stdout
+    assert not path.is_symlink() and not store.exists()
+    run(dev, "relocate", "_artifacts/demo/review", "--apply", check=True)
+    assert path.is_symlink() and (path / "sub" / "l").read_text() == "content"
+    assert sorted(p.name for p in path.parent.iterdir()) == ["review"]
+    assert "already in the store" in run(dev, "relocate", "_artifacts/demo/review", check=False).stderr
+
+
+def test_relocate_leaves_the_original_when_the_copy_differs(dev: Path, store: Path, monkeypatch):
+    path = evidence(dev, "review", "--local")
+    (path / "f.txt").write_text("content")
+    real = artifacts.listing
+    monkeypatch.setattr(artifacts, "listing", lambda p: {} if store in p.parents else real(p))
+    assert artifacts.main(["--root", str(dev), "relocate", "_artifacts/demo/review", "--apply"]) == 1
+    assert not path.is_symlink() and (path / "f.txt").read_text() == "content"
+    assert not (store / "demo" / "review").exists()
+
+
+def test_relocate_refuses_scratch_and_worktrees(dev: Path, store: Path):
+    run(dev, "new", "demo", "frames", "--class", "scratch", "--outcome", "T1", "--regenerate", "x", check=True)
+    assert "scratch" in run(dev, "relocate", "_artifacts/demo/frames", "--apply", check=False).stderr
+    path = evidence(dev, "review", "--local")
+    git(dev.parent / "demo", "worktree", "add", "-q", str(path / "rig"))
+    assert "worktree" in run(dev, "relocate", "_artifacts/demo/review", "--apply", check=False).stderr
+    assert not path.is_symlink()
+
+
+def test_a_worktree_in_a_stored_set_is_reported_once_and_blocks_retire(dev: Path, store: Path, tmp_path: Path):
+    path = evidence(dev, "review")
+    git(dev.parent / "demo", "worktree", "add", "-q", str(path / "rig"))
+    codes = [(a["code"], a["path"]) for a in report(dev)["attention"]]
+    assert codes == [("worktree-under-artifacts", "_artifacts/demo/review/rig")]
+    run(dev, "retire", "_artifacts/demo/review", "--archive-to", str(tmp_path / "home"), "--apply", check=False)
+    assert (path / "rig" / "notes.md").exists()
+
+
+def test_retiring_a_stored_set_moves_its_content_and_removes_the_link(dev: Path, store: Path, tmp_path: Path):
+    path = evidence(dev, "review")
+    (path / "f.txt").write_text("content")
+    run(dev, "retire", "_artifacts/demo/review", "--archive-to", str(tmp_path / "home"), "--apply", check=True)
+    assert (tmp_path / "home" / "review" / "f.txt").read_text() == "content"
+    assert not path.is_symlink() and not (store / "demo" / "review").exists()
+    run(dev, "new", "demo", "pin", "--class", "release-input", "--outcome", "T1", check=True)
+    run(dev, "retire", "_artifacts/demo/pin", "--delete", "--apply", check=True)
+    assert not (dev / "demo" / "pin").is_symlink() and not (store / "demo" / "pin").exists()
+
+
+def test_large_local_sets_and_caches_need_attention(dev: Path, store: Path):
+    local, kept = evidence(dev, "local", "--local"), evidence(dev, "kept")
+    limits = ("--local-attention-gib", "0.0002", "--cache-attention-gib", "0.0002")
+    for path, sub in ((local, "data"), (kept, "trivy-cache/deep/node_modules")):
+        (path / sub).mkdir(parents=True)
+        (path / sub / "f.bin").write_bytes(os.urandom(300_000))
+    doc = report(dev, *limits)
+    assert {(a["code"], a["path"]) for a in doc["attention"]} == {
+        ("large-local-set", "_artifacts/demo/local"), ("cache-in-durable-set", "_artifacts/demo/kept")}
+    cached = next(r for r in doc["sets"] if r["path"].endswith("kept"))["cache_bytes"]
+    assert 290_000 < cached < 500_000  # the nested match is not counted twice
+    assert report(dev)["status"] == "healthy"
+
+
+def test_git_markers_and_self_contained_fixtures_are_not_worktrees(dev: Path):
+    path = evidence(dev, "review")
+    (path / "sdists-v9").mkdir()
+    (path / "sdists-v9" / ".git").touch()
+    git(path, "init", "-q", "primary")
+    git(path / "primary", "commit", "-q", "--allow-empty", "-m", "i")
+    git(path / "primary", "worktree", "add", "-q", str(path / "linked"))
+    assert report(dev)["worktrees_under_root"] == []
