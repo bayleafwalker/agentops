@@ -21,6 +21,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import launch_skills  # noqa: E402  (path line above)
+import skill_boundary  # noqa: E402
 
 
 def now() -> str:
@@ -168,6 +169,10 @@ def escalation(final: str) -> tuple[bool, str | None]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Inherited from a git hook or alias, these would point the worker's git at the caller's repository.
+    for name in skill_boundary.GIT_REPOSITORY_ENV:
+        if not name.startswith("GIT_CONFIG"):  # settings, such as a credential helper, stay
+            os.environ.pop(name, None)
     script_mode = argv is None
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["run"]:

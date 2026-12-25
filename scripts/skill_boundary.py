@@ -120,7 +120,7 @@ _VERIFIED = frozenset({"observed", "within-skill-tree", "observed-pattern"})
 
 # Git exports these to hooks and aliases. Inherited, they point every git call at the caller's
 # repository, whatever directory it runs in (`git rev-parse --local-env-vars`).
-_GIT_REPOSITORY_ENV = frozenset({
+GIT_REPOSITORY_ENV = frozenset({
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
     "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
@@ -129,7 +129,7 @@ _GIT_REPOSITORY_ENV = frozenset({
 
 
 def git_environment() -> dict[str, str]:
-    kept = {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
+    kept = {k: v for k, v in os.environ.items() if k not in GIT_REPOSITORY_ENV}
     return {**kept, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
 
 

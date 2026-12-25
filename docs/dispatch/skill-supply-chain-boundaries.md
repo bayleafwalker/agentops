@@ -187,6 +187,9 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
 - **Not compared:** skills, plugins and hooks of the host and the user profile, and
   skill directories above the repository root, which OpenCode also loads. They
   have no reviewed version in the repository.
+- **Two edits it can miss**, both through a link: a file under a pattern that goes on
+  after the star (`t/*/x.sh`, where one match is a link), and a command linked by an
+  absolute path into the checkout.
 - **Not a defence against the worker itself:** someone who can move the
   repository's remote-tracking branch, edit its git configuration, or change a
   skill between the check and the start, gets past it.

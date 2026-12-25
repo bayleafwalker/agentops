@@ -356,7 +356,7 @@ def test_an_inherited_git_directory_is_not_touched(tree, monkeypatch):
 
 def test_every_repository_variable_of_git_is_dropped():
     import skill_boundary
-    assert set(git(SCRIPTS, "rev-parse", "--local-env-vars").split()) <= skill_boundary._GIT_REPOSITORY_ENV
+    assert set(git(SCRIPTS, "rev-parse", "--local-env-vars").split()) <= skill_boundary.GIT_REPOSITORY_ENV
 
 
 def test_what_stops_the_comparison_stops_the_launch(tree, monkeypatch):
@@ -439,6 +439,18 @@ def test_dispatch_does_not_start_with_a_changed_or_dropped_skill(tree, worker, c
     result, record = dispatch(tree, "--accept-skill", "one")
     assert result.returncode == 0 and worker.exists()
     assert list(record["skills"]["accepted"]) == [".claude/skills/one"]
+
+
+def test_a_dispatched_worker_uses_git_in_its_own_worktree(tree, worker, monkeypatch):
+    seen = tree.parent / "seen"
+    program = Path(os.environ["PATH"].split(":")[0]) / "codex"
+    program.write_text(program.read_text() + f"git rev-parse --show-toplevel > '{seen}'; git config a.b >> '{seen}'\n")
+    for name, value in {"GIT_DIR": tree.parent / "origin/.git", "GIT_WORK_TREE": tree.parent / "origin",
+                        "GIT_CONFIG_COUNT": 1, "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "kept"}.items():
+        monkeypatch.setenv(name, str(value))
+    result, record = dispatch(tree)
+    assert result.returncode == 0 and record["branch"] == "work"
+    assert seen.read_text().split() == [str(tree), "kept"]
 
 
 def test_a_codex_successor_does_not_start_with_a_changed_skill(tree, monkeypatch, capsys):
