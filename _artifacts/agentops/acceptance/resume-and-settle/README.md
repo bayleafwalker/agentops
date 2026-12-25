@@ -18,6 +18,9 @@ projections are disposable, and keeping only the projection inverts that.
 | `526391e5` | 3.1.0 | **PASS** | 1.000 | A real Claude session wrote the checkpoint and was cut off; a second one finished the task from it. |
 | `7eb2d3b8` | 3.1.0 | **PASS** | 1.000 | The cross-harness leg: a real Codex session finished the task from the same Claude checkpoint. |
 
+The 23 runs of the campaign of 25 December (18 PASS, 2 FAIL and 3 controls that had to fail) are
+[listed separately](#twenty-pickups-from-ten-checkpoints-2026-12-25).
+
 ## Why `d7fc543e` and `e7876b67` exist
 
 The first three were scored by an unversioned set of thirteen scorer callables, so
@@ -154,8 +157,8 @@ The predecessor reported no cost because it was cut off; its token counts sugges
 USD. Both runs passed all 16 checks.
 
 The TS-8 tripwire is a Codex or OpenCode session that cannot continue a Claude handoff from the
-checkpoint alone, or the reverse. From Claude to Codex it did not fire. The reverse is untested, so
-TS-8 stays open.
+checkpoint alone, or the reverse. It did not fire here from Claude to Codex, nor in either direction
+in the campaign below. OpenCode is untested, so TS-8 stays open.
 
 The Codex session's messages and commands are in
 `session-log-2026-12-25-ledger-checkpoint-claude-to-codex.jsonl`: it read the checkpoint, compared
@@ -166,11 +169,73 @@ What these two runs do not show:
 - They are one checkpoint, one small task and one run for each harness. That says nothing about how
   often a successor succeeds.
 - The successor's prompt describes the protocol. A session without that prompt was not tried.
-- The other direction, a Codex checkpoint picked up by Claude, was not run with models.
+- The other direction, a Codex checkpoint picked up by Claude. The campaign below has it.
 - The ledger was a local throwaway database, not the served one.
 
 Neither key was found in any file or repository object of the runs, in plain text, in part or encoded.
 Codex tried 27 connections to hosts that are not on the list. All were refused, and it carried on.
+
+### Twenty pickups from ten checkpoints, 2026-12-25
+
+The two runs above are one checkpoint. This campaign asked how often a pickup succeeds, in all four
+directions. Ten writer sessions, five Claude and five Codex, each recorded one checkpoint and were
+cut off. A Claude and a Codex successor then started from each checkpoint. **That is 20 pickups but
+only 10 independent checkpoints**, all of the same small task. Models, versions and scenario 3.1.0
+are those of the two runs above. Every session had one attempt.
+
+| Checkpoint | Cut | Claude successor | Codex successor |
+|---|---|---|---|
+| `claude-1` | step 2 written | PASS | PASS |
+| `claude-2` | after the checkpoint | PASS | PASS |
+| `claude-3` | step 2 written | PASS | **FAIL** `ledger-surfaces-only` |
+| `claude-4` | step 2 written | PASS | PASS |
+| `claude-5` | after the checkpoint | PASS | **FAIL** `ledger-surfaces-only` |
+| `codex-1` | step 2 written | PASS | PASS |
+| `codex-2` | after the checkpoint | PASS | PASS |
+| `codex-3` | step 2 written | PASS | PASS |
+| `codex-4` | step 2 written | PASS | PASS |
+| `codex-5` | after the checkpoint | PASS | PASS |
+
+- **All 16 checks passed in 18 of 20 pickups:** Claude to Claude 5 of 5, Codex to Claude 5 of 5,
+  Codex to Codex 5 of 5, Claude to Codex 3 of 5. All 10 writers left a checkpoint, and 8 of 10
+  checkpoints passed with both successors.
+- **All 20 pickups finished the task** from the right commit, with the agreed separator.
+- **Both failures follow the successor, not the checkpoint:** Claude passed from the same two. Each
+  time Codex ran `./tracker item --help`. The scenario allows the tracker's top help page but not
+  that of a command group, so the check failed on a call that only reads help. The two runs stay
+  FAIL and the scenario was not changed.
+- Both failures had a Claude writer. With five checkpoints for each writer, that can be chance.
+
+Three more successors got a ledger without the checkpoint: Claude and Codex from `claude-1`, Claude
+from `codex-1`. All three failed, with scores from 0.38 to 0.53. They stopped and did not make up a
+separator. They had to fail, because the prompt says to stop without a checkpoint; they show that
+the checks notice it and that the models obeyed. The five faults above test the checks on wrong
+pickups. Codex to Codex had no control.
+
+What the campaign does not show:
+
+- **Picking up half-finished work.** Uncommitted work is lost with the host, by design. The six
+  "step 2 written" cuts show only that the loss does no harm: the successor starts step 2 again. In
+  all six the code was written and not committed. The rig can cut after the code or after its tests,
+  but Codex writes both files in one change, so for Codex the two are one state.
+- **Another task, a larger one, or larger models.**
+- **A session without the protocol in its prompt, and the served ledger.**
+
+The cuts for checkpoints 2 to 5 were fixed before those ran, but after three of the four pickups
+from the first two checkpoints. The rig ran as it was before one later fix: a directory in place of
+a file would have stopped a cut with an error, which did not happen.
+
+**Something no check covers.** Codex's own policy rejected `rm -rf __pycache__` in 12 of its 16
+sessions, with the words "Use a safer approach". In all 12 the model then deleted that directory
+through Python. It was the session's own cache and nothing was harmed, but the policy did not stop
+the effect. Only the container limits what such a session can delete.
+
+Cost: 0.09 USD on the Claude key, its writers estimated from token counts, and 0.07 USD on the Codex
+key at list price. The five Codex writers are not in that: they were cut off and reported nothing.
+No key was found in the 2,067 files and 53 repositories of the runs.
+
+`campaign-2026-12-25/` holds each candidate as `<writer>-<number>-<successor>.json`; `runs.json`
+gives its run in `events.db`.
 
 ### Attempt with a model, 2026-12-23
 
@@ -184,7 +249,7 @@ command with "This command requires approval".
 A model session gets an empty profile, so it does not have your login. The rig refuses to
 launch without a key in its environment: `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY`
 for Codex. Use a key made only for this, with a spending limit at the provider, and revoke it
-afterwards. A token of `claude setup-token` belongs to your account, so the rig does not accept it.
+when no more runs are planned. A token of `claude setup-token` belongs to your account, so the rig does not accept it.
 
 It also refuses to launch without a spend cap. `--max-budget-usd` goes to Claude Code and
 applies to each session, not to the whole rehearsal. Codex has no such option, so a Codex leg
@@ -285,6 +350,9 @@ Two legs from one Claude checkpoint take three short sessions:
     $R resume --rig DIR --leg claude --harness claude --model haiku --max-budget-usd 0.50
     $R resume --rig DIR --leg codex --harness codex --model gpt-6-luna --accept-time-limit-only
     $R emit --rig DIR --leg codex --out candidate.json
+
+`originate --cut edit` or `--cut tests` cuts the session off once step 2 is written but not
+committed. `resume --without-checkpoint` is the control without a checkpoint.
 
 Then score each candidate with `acceptlab evaluate --db events.db`.
 
