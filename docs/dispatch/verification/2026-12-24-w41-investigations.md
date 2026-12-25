@@ -149,7 +149,9 @@ Observed on Claude Code 2.1.353 and 2.1.357, with the same results on both:
 
 So metadata does grant authority inside the harness. Run
 `skill_boundary.py compare` before launch, and put tools a session must never use
-in `deny`, not merely outside `allow`. Nothing calls `compare` automatically yet.
+in `deny`, not merely outside `allow`. Nothing called `compare`
+automatically then; since 25 December the
+[launch check](../skill-supply-chain-boundaries.md#at-launch) does.
 
 Changed after these runs, the same day, in source and tests only: `compare` now
 denies embedded commands and unknown dependency classes unless the grant lists

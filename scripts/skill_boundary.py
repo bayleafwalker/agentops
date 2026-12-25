@@ -118,26 +118,42 @@ _VERIFIED = frozenset({"observed", "within-skill-tree", "observed-pattern"})
 # --------------------------------------------------------------------------- source
 
 
+# Git exports these to hooks and aliases. Inherited, they point every git call at the caller's
+# repository, whatever directory it runs in (`git rev-parse --local-env-vars`).
+_GIT_REPOSITORY_ENV = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+})
+
+
+def git_environment() -> dict[str, str]:
+    kept = {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
+    return {**kept, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+
+
 def _git(repo_root: Path, *args: str) -> str | None:
     try:
         result = subprocess.run(
             ["git", "-C", str(repo_root), *args],
             capture_output=True, text=True, check=False, timeout=20,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+            env=git_environment(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def _source(repo_root: Path, skill_rel: str) -> dict[str, Any]:
-    if _git(repo_root, "rev-parse", "--is-inside-work-tree") != "true":
+def _source(repo_root: Path, skill_rel: str, git: Any = None) -> dict[str, Any]:
+    git = git or _git
+    if git(repo_root, "rev-parse", "--is-inside-work-tree") != "true":
         return {"origin": "unknown", "revision": "unknown", "tree_state": "unknown",
                 "repository_tree_state": "unknown", "vcs": "none-observed"}
-    origin = _git(repo_root, "config", "--get", "remote.origin.url") or "unknown"
-    revision = _git(repo_root, "rev-parse", "HEAD") or "unknown"
-    skill_status = _git(repo_root, "status", "--porcelain", "--untracked-files=all", "--", skill_rel)
-    repo_status = _git(repo_root, "status", "--porcelain", "--untracked-files=all")
+    origin = git(repo_root, "config", "--get", "remote.origin.url") or "unknown"
+    revision = git(repo_root, "rev-parse", "HEAD") or "unknown"
+    skill_status = git(repo_root, "status", "--porcelain", "--untracked-files=all", "--", skill_rel)
+    repo_status = git(repo_root, "status", "--porcelain", "--untracked-files=all")
 
     def state(value: str | None) -> str:
         return "unknown" if value is None else ("clean" if value == "" else "modified")
@@ -623,8 +639,11 @@ def _provenance(record: dict[str, Any] | Path | None, name: str | None,
 
 def inventory(skill_dir: Path, *, repo_root: Path | None = None,
               load_paths: list[str] | None = None,
-              owner_record: dict[str, Any] | Path | None = None) -> dict[str, Any]:
-    """Return a deterministic source-side inventory. Raises on unsafe trees."""
+              owner_record: dict[str, Any] | Path | None = None, git: Any = None) -> dict[str, Any]:
+    """Return a deterministic source-side inventory. Raises on unsafe trees.
+
+    `git` replaces the function that runs git, so that a caller with many skills can cache it.
+    """
     _need(not skill_dir.is_symlink(),
           "skill directory is a symlink; inventory the canonical source and pass the link as --load-path")
     skill_dir = skill_dir.resolve()
@@ -670,7 +689,7 @@ def inventory(skill_dir: Path, *, repo_root: Path | None = None,
         "schema_version": INVENTORY_SCHEMA,
         "qualification_status": INVENTORY_STATUS,
         "skill": {"name": name or "unknown", "directory": skill_rel},
-        "source": _source(repo_root, package["directory"] if package else skill_rel),
+        "source": _source(repo_root, package["directory"] if package else skill_rel, git),
         "provenance": _provenance(owner_record, name, [skill_dir, *([package_root] if package_root else [])]),
         "files": files,
         "tree_sha256": _tree_digest(files),

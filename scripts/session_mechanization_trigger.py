@@ -32,6 +32,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import launch_skills  # noqa: E402  (path line above)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIBE_SCRIPT = Path(__file__).with_name("session_scribe.py")
 STATE_DIR = Path("~/.local/state/actionq/session-mechanization-trigger").expanduser()
@@ -79,6 +85,12 @@ def _run_skill_session(*, skill: str, instruction: str, add_dirs: list[Path]) ->
     for d in add_dirs:
         cmd.extend(["--add-dir", str(d)])
     cmd.extend(["--allowedTools", "Bash,Read,Write,Glob,Grep"])
+    try:
+        skills = launch_skills.check(REPO_ROOT, named=[str(Path(skill).parent)])
+        print(f"session trigger: {launch_skills.report(skills)}", file=sys.stderr)
+    except launch_skills.SkillsChanged as exc:
+        print(f"session trigger: {exc}", file=sys.stderr)
+        return subprocess.CompletedProcess(cmd, 2, "", str(exc))
     return subprocess.run(
         cmd,
         cwd=REPO_ROOT,
