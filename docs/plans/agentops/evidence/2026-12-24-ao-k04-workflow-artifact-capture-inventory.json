@@ -7,7 +7,7 @@
     "Missing here: .agents/handoffs/ and docs/README.md. References resolve against the consuming repository, so coverage is repository-specific.",
     ".agents/sessions/ and docs/training/ are directories and are not digested. No grant can be inherited while missing or directory dependencies remain.",
     "docs/notes/*.md is a pattern that matches nothing here; a grant may list it, as unverified.",
-    "The skill embeds no load-time command. The four unknown dependency classes, provider load coverage, publisher and trust class stay unknown."
+    "The skill embeds no load-time command. The five unknown dependency classes, provider load coverage, publisher and trust class stay unknown."
   ],
   "inventory": {
     "adapter_files": [],
@@ -69,7 +69,8 @@
         "environment-variables-and-credentials": "unknown",
         "executables-invoked-by-instructions": "unknown",
         "network-and-mcp-endpoints": "unknown",
-        "transitive-imports-of-referenced-scripts": "unknown"
+        "transitive-imports-of-referenced-scripts": "unknown",
+        "unrecognised-references": "unknown"
       },
       "unresolved_statuses": [
         "directory-not-digested",

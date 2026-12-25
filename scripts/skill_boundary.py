@@ -50,6 +50,8 @@ UNDISCOVERED_DEPENDENCY_CLASSES = (
     "transitive-imports-of-referenced-scripts",
     "environment-variables-and-credentials",
     "network-and-mcp-endpoints",
+    # The reader of the skill text is a heuristic; a reference it misses leaves no entry.
+    "unrecognised-references",
 )
 
 # References are any path-like word in the skill's Markdown. A word with a slash is a

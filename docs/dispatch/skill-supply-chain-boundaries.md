@@ -22,7 +22,7 @@ every run.
 | `dependencies[]` | files the skill's Markdown refers to, in any directory, and Markdown links: `observed` (digested), `within-skill-tree`, `observed-pattern` (every glob match digested), `missing`, `dynamic` (a placeholder such as `<name>` or `$VAR`), `pattern-without-match`, `outside-repository` (absolute or home path, never digested), `directory-not-digested`, `refused-path-escape`, `refused-symlink`. A word with a slash and a placeholder or glob is always recorded, as is a bare glob such as `*.sh`. `$CLAUDE_PROJECT_DIR` and `$CLAUDE_SKILL_DIR`, with or without braces, resolve like any path. | Anything not observed stays non-observed and is never treated as unused. |
 | `embedded_commands[]` | commands Claude Code runs while it loads the skill: `` !`cmd` `` and ```` ```! ```` blocks | Recorded as written; what they do is not analysed. |
 | `package` | for a skill under a directory with a `.claude-plugin` or `.codex-plugin` `plugin.json`: every other file in it except git data, the marketplace entries that name it, and `additions`. Additions are everything except `README.md`, `LICENSE` and a manifest holding only descriptive keys, none executable or a link, plus what a marketplace entry adds (below). | `null` when no manifest is found. |
-| `dependency_coverage` | whether every declared path reference resolved, plus the dependency classes this tool cannot discover (executables, transitive imports, environment and credentials, network/MCP endpoints) | Classes it cannot discover are always `unknown`. |
+| `dependency_coverage` | whether every declared path reference resolved, plus the dependency classes this tool cannot discover (executables, transitive imports, environment and credentials, network/MCP endpoints, references the text reader does not recognise) | Classes it cannot discover are always `unknown`. |
 | `load_paths[]` | repository links or copies such as `.claude/skills/<name>`: kind, symlink target, `resolves_to_skill`, and a `tree_sha256` for a directory copy | `observation: source-link-only`. A link that escapes the repository is refused. A copy that contains a symlink or a non-regular file is `refused-unsafe-copy`. A copy resolves to the skill only when its digest equals the canonical tree. |
 | `provider_load_coverage` | `skill-tool`, `native-slash`, `preloaded`, `codex` (the #2488 coverage design) | Always `unknown` here. Only native observations, such as the session binding's `skill_coverage`, can change it. |
 | `provenance` | publisher, trust class | `unknown` unless the caller passes `--owner-record` (`agentops-skill-boundary-owner-record/v1`: `skill`, `publisher`, `trust_class`, `recorded_by`), a file outside the skill and its package. Information only; it never changes a decision. |
@@ -76,7 +76,7 @@ be the baseline for later inheritance.
   `accepted_unverified_references`. A pattern with matches needs no listing:
   a changed, added or removed match denies, listed or not.
 - **Embedded commands:** denied unless the grant lists the exact command.
-- **Unknown dependency classes:** each of the four is denied unless the grant
+- **Unknown dependency classes:** each of the five is denied unless the grant
   names it in `accepted_unknown_classes`. An accepted class stays `unknown` in
   the result. A grant written without this list inherits nothing.
 - **Missing or changed origin:** the origin or revision is unknown, the
@@ -187,15 +187,22 @@ directories, and `docs/notes/*.md` matches nothing.
 The 2026-12-24 fixture observed Claude Code's Skill tool loading this skill from
 a project directory, and a different fixture skill from a plugin package.
 
+The reader of the skill text is a heuristic. What it does not recognise leaves
+no entry, so `unrecognised-references` is always `unknown` and a grant inherits
+only if its owner accepts that class. Examples of what it covers:
+
+- a file named without a slash outside the repository root, or a directory
+  named without a slash;
+- names with spaces, `%VAR%` and backslash paths;
+- a path glued to an option (`-Ibin/x`) or to a symbol the reader does not split
+  on;
+- a bare glob in prose unless it starts with `*.`, and a bare placeholder such as
+  `<name>.sh`.
+
 Still unverified or unproven:
 
 - What an accepted outside path, runtime reference, unmatched pattern or
   embedded command holds or does at run time.
-- Not recorded at all: a file named without a slash outside the repository root
-  or a directory named without a slash; names with spaces; `%VAR%` and backslash
-  paths; a path glued to an option (`-Ibin/x`) or to a symbol the reader does not
-  split on; a bare glob in prose unless it starts with `*.`; a bare placeholder
-  such as `<name>.sh`.
 - In a joined form such as `$PATH:bin/x`, only the parts that name an existing
   file are digested. `?` and `[…]` globs are not expanded.
 - Files a referenced script or a skill-directory script uses.

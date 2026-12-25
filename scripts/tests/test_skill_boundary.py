@@ -550,6 +550,18 @@ class UnknownClassTests(Base):
         self.assertTrue(result["inherit"], result["reasons"])
         self.assertEqual(result["accepted_unknown_dependency_classes"], {c: "unknown" for c in ALL_CLASSES})
 
+    def test_references_the_reader_missed_are_their_own_unknown_class(self):
+        base = self.skill("Self-contained.")
+        four = ["executables-invoked-by-instructions", "transitive-imports-of-referenced-scripts",
+                "environment-variables-and-credentials", "network-and-mcp-endpoints"]
+        self.assertEqual(base["dependency_coverage"]["undiscovered_classes"].get("unrecognised-references"), "unknown")
+        result = sb.compare(_grant(base, accepted_unknown_classes=four), base)
+        self.assertEqual(result["reasons"],
+                         [{"code": "unknown-class-not-accepted", "detail": "unrecognised-references"}])
+        result = sb.compare(_grant(base, accepted_unknown_classes=[*four, "unrecognised-references"]), base)
+        self.assertTrue(result["inherit"], result["reasons"])
+        self.assertEqual(result["accepted_unknown_dependency_classes"]["unrecognised-references"], "unknown")
+
     def test_current_inventory_cannot_drop_a_class(self):
         base = self.skill("Self-contained.")
         current = copy.deepcopy(base)
