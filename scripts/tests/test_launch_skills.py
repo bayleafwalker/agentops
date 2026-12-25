@@ -231,8 +231,57 @@ def test_skill_directories_that_opencode_is_told_about_are_compared(tree, config
     git(tree, "checkout", "-q", "more")
     write(tree / config, json.dumps({"skills": {"paths": ["more"], "urls": ["https://example.com"]}}))
     assert f"{config}:skills: " in refusal(tree)
-    write(tree / config, "// note\n" + text)
-    assert f"{config}:skills: " in refusal(tree)
+    write(tree / config, "// note\n" + text)  # the same entry
+    assert launch_skills.check(tree)["accepted"] == {}
+
+
+@pytest.mark.parametrize("text", ['{ // note\n "skills": ["./more"], }', '{ /* "a */ "\\u0073kills": ["./more"] }',
+                                  '{"skills": ["TREE/more"]}'])
+def test_opencode_configuration_is_read_as_opencode_reads_it(tree, text):
+    text = text.replace("TREE", str(tree))
+    review(tree, {"opencode.jsonc": text, "more/three/SKILL.md": SKILL.format("three")})
+    write(tree / "more/three/SKILL.md", "other\n")
+    write(tree / "more/four/SKILL.md", SKILL.format("four"))
+    message = refusal(tree)
+    assert "more/three: " in message and "more/four: added" in message
+
+
+def test_opencode_configuration_that_can_not_be_read_stops(tree):
+    with pytest.raises(launch_skills.SkillsChanged, match="opencode.jsonc:skills: cannot be read as JSON"):
+        review(tree, {"opencode.jsonc": "{ what"})
+    assert launch_skills.check(tree, accept=["opencode.jsonc:skills"])["accepted"]
+
+
+def test_a_command_behind_a_linked_directory_is_compared(tree):
+    (tree.parent / "origin/.opencode/commands").mkdir(parents=True)
+    (tree.parent / "origin/.opencode/commands/group").symlink_to("../../cmds")
+    review(tree, {"cmds/linked.md": "Do it.\n"})
+    write(tree / "cmds/linked.md", "Do something else.\n")
+    assert ".opencode/commands/group/linked.md: file-changed" in refusal(tree)
+
+
+@pytest.mark.parametrize("name", ["tools/a.sh", "tools/d/b.sh", "far/c.sh"])
+@pytest.mark.parametrize("reference", ["tools/*", "way/*", "tools/"])
+def test_a_reference_covers_directories_and_links_inside_it(tree, reference, name):
+    origin = tree.parent / "origin"
+    (origin / "way").symlink_to("tools")
+    (origin / "tools/far").symlink_to("../far")
+    review(tree, {"tools/a.sh": "true\n", "tools/d/b.sh": "true\n", "far/c.sh": "true\n",
+                  "skills/one/SKILL.md": SKILL.format("one") + f"Run `{reference}` in order.\n"})
+    write(tree / name, "false\n")
+    assert f"referenced-files-changed: {reference} ({name})" in refusal(tree)
+
+
+def test_a_pattern_inside_the_skill_directory(tree):
+    review(tree, {"docs/x/deep.md": "a\n", "skills/one/SKILL.md": SKILL.format("one") + "Read `../../docs/*` first.\n"})
+    write(tree / "docs/x/deep.md", "b\n")
+    assert "skills/one: " in refusal(tree)
+
+
+def test_a_directory_made_after_the_review_is_recorded(tree):
+    review(tree, {"skills/one/SKILL.md": SKILL.format("one") + "Write to `out/new/`.\n"})
+    write(tree / "out/new/result.md", "x\n")
+    assert any("out/new/" in reason for reason in launch_skills.check(tree)["unverified"][".claude/skills/one"])
 
 
 def edit_script(tree):

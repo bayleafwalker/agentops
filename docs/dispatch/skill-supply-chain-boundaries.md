@@ -165,23 +165,24 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
   `SKILL.md` under `.claude/skills`, `.agents/skills`, `.codex/skills` and
   `.opencode/skills` (or `skill`); single `.md` files directly in those, which
   OpenCode loads; `.claude/commands` and `.opencode/commands` (or `command`); the
-  `skills` entry of `opencode.json` and the directories it names; and a skill that
-  the prompt names by path.
+  `skills` entry of `opencode.json` or `.jsonc` and the directories it names; and a
+  skill that the prompt names by path. Links are followed.
 - **Stops:** a skill that is new or gone; an edited or removed file in a directory,
-  or behind a link, that a skill refers to; every other denial of `compare` that
+  behind a link or under a pattern (`tools/*`) that a skill refers to; an
+  `opencode.json` that is not JSON; every other denial of `compare` that
   the reviewed version does not already have; and any failure to compare.
 - **Starts, and is listed as `unverified` with the reason:**
   - an unchanged skill that refers to files outside its directory, on a new commit
     or beside uncommitted work. What those files use in turn is unknown. The grant
     does not inherit there; the launch passes on no permission because of it.
-  - a **new** file in a directory that a skill refers to. Skills also name the
+  - a **new** file in a directory that a skill refers to, or that whole directory. Skills also name the
     directories they write to, and stopping there would stop normal work. So a
     skill that says "run the scripts in `tools/`" starts beside a new script.
   - a reference that now meets a file ignored by the reviewed ignore rules or this
     clone's `.git/info/exclude`, such as `.envrc`.
   - one more link to a reviewed, unchanged skill of the same name.
   - a single file, because what it refers to is not followed; and addresses or
-    outside directories in `opencode.json`.
+    outside directories in `opencode.json`, and links that leave the repository.
 - **File modes** count unless the repository sets `core.fileMode=false`.
 - **Not compared:** skills, plugins and hooks of the host and the user profile, and
   skill directories above the repository root, which OpenCode also loads. They
@@ -193,8 +194,8 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
 Measured on 25 December 2026 over the 224 worktrees of three repositories that
 could be checked, on a busy workstation: 221 would start and 3 would stop, one
 for edited skills and two for a changed file that a skill refers to. The check
-took 0.35 to 0.66 seconds at the median, by repository, and 1.35 at most; the
-first one after a while takes a second longer. Without skills it takes 0.01
+took 0.4 to 0.7 seconds at the median, by repository, and 1.4 at most; the first
+one after a while took up to 2.9. Without skills it takes 0.01
 seconds. Of 72 main checkouts one would stop, for a local skill that was never
 merged.
 

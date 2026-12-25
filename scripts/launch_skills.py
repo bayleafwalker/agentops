@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -24,6 +25,7 @@ ROOTS = (".claude/skills", ".agents/skills", ".codex/skills", ".opencode/skills"
 # Single files that load as a command: every *.md below these.
 COMMANDS = (".claude/commands", ".opencode/commands", ".opencode/command")
 # OpenCode loads more skill directories and addresses from `skills` in these.
+UNREADABLE = "not JSON"
 CONFIGS = ("opencode.json", "opencode.jsonc", ".opencode/opencode.json", ".opencode/opencode.jsonc")
 # A new commit alone gives these for a skill that refers to files outside its directory: what those
 # files use in turn is unknown. The skill did not change, so the launch goes on and records them.
@@ -37,8 +39,8 @@ class SkillsChanged(ValueError):
 
 def _git(cwd: Path, *args: str, stdin: str | None = None) -> str | None:
     try:
-        result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd,
-                                input=stdin, text=True, capture_output=True, timeout=60,
+        result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", *args], cwd=cwd,
+                                input=stdin, text=True, errors="surrogateescape", capture_output=True, timeout=60,
                                 env=skill_boundary.git_environment())
     except subprocess.TimeoutExpired as exc:
         raise SkillsChanged(f"git did not finish within 60 seconds in {cwd}, nothing was started") from exc
@@ -74,9 +76,31 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _configured(repo: Path, start: Path) -> tuple[dict[str, str], list[Path], list[str]]:
+def _json(text: str) -> Any:
+    """JSON, also with the comments and trailing commas that OpenCode allows."""
+    string = r'("(?:\\.|[^"\\])*")'
+    text = re.sub(string + r"|//[^\n]*|/\*.*?\*/", lambda m: m[1] or " ", text, flags=re.DOTALL)
+    return json.loads(re.sub(string + r"|,(?=\s*[}\]])", lambda m: m[1] or "", text))
+
+
+def _walk(root: Path) -> Iterator[tuple[Path, list[str]]]:
+    """Every directory below `root` with its file names, through links, each real directory once."""
+    seen: set[Path] = set()
+    for current, dirs, names in os.walk(root, followlinks=True, onerror=_raise) if root.is_dir() else ():
+        real = Path(current).resolve()
+        if real in seen:
+            dirs[:] = []
+            continue
+        seen.add(real)
+        dirs.sort()
+        yield Path(current), names
+
+
+def _configured(repo: Path, start: Path, home: Path) -> tuple[dict[str, str], list[Path], list[str]]:
     """What OpenCode's own configuration adds: its text by location, directories here, and
-    the locations that also name something that is not a directory here."""
+    the locations that also name something that is not a directory here.
+
+    `home` is the worktree that absolute paths mean, also when `repo` is its reviewed version."""
     texts: dict[str, str] = {}
     directories: list[Path] = []
     elsewhere: list[str] = []
@@ -84,19 +108,19 @@ def _configured(repo: Path, start: Path) -> tuple[dict[str, str], list[Path], li
         for config in (level / name for name in CONFIGS):
             if not config.is_file():
                 continue
-            text, location = config.read_text(errors="replace"), f"{config.relative_to(repo).as_posix()}:skills"
+            location = f"{config.relative_to(repo).as_posix()}:skills"
             try:
-                value = json.loads(text)
+                value = _json(config.read_text())
                 value = value.get("skills") if isinstance(value, dict) else None
-            except ValueError:  # comments: compare the whole text if it can name skills
-                if '"skills"' in text:
-                    texts[location] = text
-                    elsewhere.append(location)
+            except ValueError:
+                texts[location] = UNREADABLE
                 continue
             if value is None:
                 continue
             texts[location] = json.dumps(value, sort_keys=True)
             for entry in _strings(value):
+                if home in Path(os.path.normpath(entry)).parents:
+                    entry = repo / Path(os.path.normpath(entry)).relative_to(home)
                 places = {Path(os.path.normpath(root / entry)) for root in (config.parent, level, start)}
                 inside = [p for p in places if (p == repo or repo in p.parents) and p.is_dir()]
                 directories += inside
@@ -110,27 +134,17 @@ def _skills(repo: Path, start: Path, named: list[str], extra: list[Path]) -> dic
     found = {name: (repo / name).resolve() for name in named if (repo / name / "SKILL.md").is_file()}
     levels = _levels(repo, start)
     for root in [*(level / name for level in levels for name in ROOTS), *extra]:
-        if not root.is_dir():
-            continue
-        seen: set[Path] = set()
-        for current, dirs, names in os.walk(root, followlinks=True, onerror=_raise):
-            real = Path(current).resolve()
-            if real in seen:
-                dirs[:] = []
-                continue
-            seen.add(real)
-            dirs.sort()
+        for current, names in _walk(root):
             if "SKILL.md" in names:
-                found[Path(current).relative_to(repo).as_posix()] = real
-        for entry in root.iterdir():
+                found[current.relative_to(repo).as_posix()] = current.resolve()
+        for entry in root.iterdir() if root.is_dir() else ():
             dangling = entry.is_symlink() and not entry.exists()  # loads nothing, but was a skill once
             if dangling or (entry.suffix == ".md" and entry.name != "SKILL.md" and entry.is_file()):
                 found.setdefault(entry.relative_to(repo).as_posix(), entry if dangling else entry.resolve())
     for root in (level / name for level in levels for name in COMMANDS):
-        if root.is_dir():
-            for current, _, names in os.walk(root, onerror=_raise):
-                for path in (Path(current) / name for name in names if name.endswith(".md")):
-                    found[path.relative_to(repo).as_posix()] = path.resolve()
+        for current, names in _walk(root):
+            for path in (current / name for name in names if name.endswith(".md")):
+                found[path.relative_to(repo).as_posix()] = path.resolve()
     return found
 
 
@@ -193,7 +207,25 @@ def _trail(repo: Path, path: str) -> tuple[list[str], bool]:
     return [*links, current.relative_to(repo).as_posix()], True
 
 
-def _undigested(repo: Path, commit: str, reviewed: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _pathspecs(repo: Path, skill: Path, dep: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Where git finds what a reference names, and the links that lead out of the repository."""
+    if dep["path"] is not None:
+        fixed, pattern = dep["path"], ""
+    else:  # git's `*` also matches `/`, so this covers what is below a matched directory
+        anchor = skill if dep["resolved_from"] == "skill-relative" else repo
+        whole = os.path.normpath(anchor / skill_boundary._unprefixed(dep["reference"])[0])
+        fixed, _, pattern = os.path.relpath(whole[:whole.index("*")] + "x", repo).rpartition("/")
+        pattern = pattern[:-1] + whole[whole.index("*"):]
+    paths, inside = _trail(repo, fixed)
+    if not inside:
+        return [f":(literal){path}" for path in paths], [fixed]
+    if pattern:
+        prefix = "" if paths[-1] == "." else re.sub(r"([*?\[\\])", r"\\\1", paths[-1]) + "/"
+        return [*(f":(literal){path}" for path in paths[:-1]), f":(top){prefix}{pattern}"], []
+    return [f":(literal){path}" for path in paths], []
+
+
+def _undigested(repo: Path, skill: Path, commit: str, reviewed: dict[str, Any]) -> tuple[list[str], list[str]]:
     """Referenced directories and links have no digest in the inventory: ask git what changed there.
 
     Returns what stops the launch, and what is only recorded. An edited or removed file stops it. A
@@ -205,28 +237,31 @@ def _undigested(repo: Path, commit: str, reviewed: dict[str, Any]) -> tuple[list
         if dep["status"] not in ("directory-not-digested", "refused-symlink"):
             continue
         reference = dep["reference"]
-        if dep["path"] is None:
-            recorded.append(f"pattern-matches-directory-or-link: {reference}")
-            continue
-        paths, whole = _trail(repo, dep["path"])
-        if not whole:
-            recorded.append(f"link-leaves-repository: {reference}")
-        differs = _git(repo, "--literal-pathspecs", "diff", "--name-status", "--no-renames", "--no-ext-diff",
-                       "--ignore-submodules=none", commit, "--", *paths)
-        untracked = _git(repo, "--literal-pathspecs", "ls-files", "--others", "--directory",
-                         "--no-empty-directory", "--", *paths)
-        tracked = _git(repo, "--literal-pathspecs", "ls-files", "-s", "--", *paths)
-        if differs is None or untracked is None or tracked is None:
-            changes.append(f"referenced-files-not-comparable: {reference}")
-            continue
-        states = [line.split("\t", 1) for line in differs.splitlines()]
-        inner = [line.split("\t", 1)[1] for line in tracked.splitlines() if line.startswith(("120000", "160000"))]
-        for found, code, target in (
-                ([name for state, name in states if state != "A"], "referenced-files-changed", changes),
-                ([name for state, name in states if state == "A"] + untracked.splitlines(),
-                 "referenced-files-new", recorded),
-                ([name for name in inner if name not in paths], "links-inside-not-followed", recorded)):
-            if found:
+        edited: list[str] = []
+        new: list[str] = []
+        todo, outside = _pathspecs(repo, skill, dep)
+        done: set[str] = set()
+        while todo := [path for path in todo if path not in done]:
+            done.update(todo)
+            differs = _git(repo, "diff", "--name-status", "--no-renames", "--no-ext-diff",
+                           "--ignore-submodules=none", commit, "--", *todo)
+            untracked = _git(repo, "ls-files", "--others", "--directory", "--no-empty-directory", "--", *todo)
+            tracked = _git(repo, "ls-files", "-s", "--", *todo)
+            if differs is None or untracked is None or tracked is None:
+                edited.append("not comparable")
+                break
+            states = [line.split("\t", 1) for line in differs.splitlines()]
+            edited += [name for state, name in states if state != "A"]
+            new += [name for state, name in states if state == "A"] + untracked.splitlines()
+            todo = []
+            for link in (line.split("\t", 1)[1] for line in tracked.splitlines() if line.startswith("120000")):
+                paths, inside = _trail(repo, link)
+                todo += [f":(literal){path}" for path in paths]
+                outside += [] if inside else [link]
+        for found, code, target in ((edited, "referenced-files-changed", changes),
+                                    (new, "referenced-files-new", recorded),
+                                    (outside, "link-leaves-repository", recorded)):
+            if found := sorted(set(found)):
                 more = f" and {len(found) - 1} more" if len(found) > 1 else ""
                 target.append(f"{code}: {reference} ({found[0]}{more})")
     return changes, recorded
@@ -266,7 +301,7 @@ def _check(worktree: Path, base: str | None, accept: set[str], named: list[str])
     top = _git(worktree, "rev-parse", "--show-toplevel")
     start = worktree.resolve()
     repo = Path(top).resolve() if top else start
-    texts, extra, elsewhere = _configured(repo, start)
+    texts, extra, elsewhere = _configured(repo, start, repo)
     now = _skills(repo, start, named, extra)
     commit = reviewed_commit(repo, base) if top else None
     changed: dict[str, list[str]] = {}
@@ -317,10 +352,12 @@ def _compare(repo: Path, old: Path, start: Path, commit: str, named: list[str], 
     changed: dict[str, list[str]] = {}
     unverified: dict[str, list[str]] = {}
     old_start = old / start.relative_to(repo)
-    old_texts, extra, _ = _configured(old, old_start)
+    old_texts, extra, _ = _configured(old, old_start, repo)
     before = _skills(old, old_start, named, extra)
     for location in old_texts.keys() | texts.keys():
-        if old_texts.get(location) != texts.get(location):
+        if texts.get(location) == UNREADABLE:
+            changed[location] = ["cannot be read as JSON, so it may name skills"]
+        elif old_texts.get(location) != texts.get(location):
             changed[location] = ["the skill directories or addresses in this file changed"]
     modes_count = _git(repo, "config", "--get", "--type=bool", "core.fileMode") != "false"
     reviewed_all = _inventories(old, before, before, modes_count)
@@ -347,10 +384,13 @@ def _compare(repo: Path, old: Path, start: Path, commit: str, named: list[str], 
         except ValueError as exc:
             changed[location] = [f"cannot be compared: {exc}"]
             continue
-        stops, recorded = _undigested(repo, commit, reviewed)
+        stops, recorded = _undigested(repo, now[location], commit, reviewed)
         # A reference that now meets a file git ignores by the reviewed rules, such as .envrc, is local
         # setup and not a change.
+        # A directory that was not there at review is new, like a file in it.
+        present = {d["reference"] for d in reviewed["dependencies"] if d["status"] != "missing"}
         loose = {(code, detail) for code, detail in new if code in UNVERIFIED or (
+            code == "dependency-directory-not-digested" and detail not in present) or (
             code == "dependency-added" and _git(old, "check-ignore", "-q", "--", detail) is not None)}
         if recorded := [*recorded, *sorted(f"{code}: {detail}" for code, detail in loose)]:
             unverified[location] = recorded
