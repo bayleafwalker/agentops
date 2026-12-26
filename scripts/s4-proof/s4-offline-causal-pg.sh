@@ -84,20 +84,25 @@ echo "pg-disposable-tests: PostgreSQL server version $server_version (server_ver
 
 audit_migration_pw="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 audit_runtime_pw="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+knowledge_migration_pw="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+knowledge_runtime_pw="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 admin >/dev/null <<SQL
 CREATE ROLE s4_work_migration LOGIN PASSWORD '$test_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE s4_work_runtime LOGIN PASSWORD '$probe_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE s4_audit_migration LOGIN PASSWORD '$audit_migration_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE s4_audit_runtime LOGIN PASSWORD '$audit_runtime_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE s4_knowledge_migration LOGIN PASSWORD '$knowledge_migration_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE s4_knowledge_runtime LOGIN PASSWORD '$knowledge_runtime_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE DATABASE s4_seed_disposable;
 COMMENT ON DATABASE s4_seed_disposable IS 'sprintctl:disposable-integration-test';
-GRANT CONNECT, CREATE ON DATABASE s4_seed_disposable TO s4_work_migration, s4_audit_migration;
-GRANT CONNECT ON DATABASE s4_seed_disposable TO s4_work_runtime, s4_audit_runtime;
+GRANT CONNECT, CREATE ON DATABASE s4_seed_disposable TO s4_work_migration, s4_audit_migration, s4_knowledge_migration;
+GRANT CONNECT ON DATABASE s4_seed_disposable TO s4_work_runtime, s4_audit_runtime, s4_knowledge_runtime;
 SQL
 export S4_DISPOSABLE_ADMIN_DSN="postgresql://pgadmin_disposable@/postgres?host=$sock&port=$port"
 export S4_DISPOSABLE_PORT="$port"
 export S4_WORK_MIGRATION_PASSWORD="$test_pw" S4_WORK_RUNTIME_PASSWORD="$probe_pw"
 export S4_AUDIT_MIGRATION_PASSWORD="$audit_migration_pw" S4_AUDIT_RUNTIME_PASSWORD="$audit_runtime_pw"
+export S4_KNOWLEDGE_MIGRATION_PASSWORD="$knowledge_migration_pw" S4_KNOWLEDGE_RUNTIME_PASSWORD="$knowledge_runtime_pw"
 cd "$repo_root"
 unset PYTHONPATH PYTHONHOME PYTHONUSERBASE PYTHONSTARTUP
 "$proof_python" -I "$script_dir/s4-offline-causal-proof.py"

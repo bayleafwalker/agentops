@@ -122,15 +122,70 @@ Tests with invented records cover interruption, late lines, index rows, a wrong
 target and every stored column. Each new property was broken on purpose once, and a
 test failed each time.
 
+## The absorb test
+
+The gate in the [preparation note](2026-10-03-s4-evidence-home-preparation.md) asks
+that work done through an outage ends in the same effective state as the same work
+done without one, derived results included, and that anything else is refused. The
+[October proof](../evidence/2026-10-09-s4-causal-proof/README.md) covered offline
+intake, replay and three refusals. It did not compare evaluations, let evidence
+expire or an input change during the outage, crash the service, or leave an accepted
+effect unresolved.
+
+`scripts/s4-proof/s4_absorb_gate.py` adds those. It runs the released service image
+and CLI against disposable databases, before the October checks:
+
+- The same request bytes go through three histories: always online; killed before the
+  first request and back after the evidence expired and an input changed; and killed
+  after each of the four commits, before the reply.
+- In each, one accepted effect is used by a harness that is then killed, and one is
+  accepted with no use on record. Then a Decision accepts the item.
+- Every row of the `work` schema is compared field by field, with the evaluation at
+  seven fixed cases and the client's cursors. Only the fields listed in the script may
+  differ: receipt times, and digests over those times or over generated ids. Each of
+  those digests, event-chain links included, is recomputed from its content. A copied
+  time must equal its source; any other must fall inside its history. The run then
+  puts a false value into each listed field in turn and must find it.
+- An altered request, a changed digest under a used key, a trailer naming an unknown
+  Release, an item edited during the outage and a head taken by a concurrent writer
+  must be refused or kept unlinked, without changing the owner's state.
+
+```bash
+scripts/s4-proof/prepare-env.sh NEW_DIRECTORY    # pinned releases, checked by digest
+S4_PROOF_PYTHON=NEW_DIRECTORY/venv/bin/python S4_PROOF_PACKET_ROOT=RECEIPTS \
+  timeout --foreground -k 30s 1200s scripts/s4-proof/s4-offline-causal-pg.sh
+```
+
+It needs Docker, OpenSSL, uv and PostgreSQL 16 or Nix, and takes about four minutes.
+No workflow runs it: rerun it by hand when the proof or its pins change. The
+[recorded result](../evidence/2026-12-26-s4-absorb-gate.json) has the versions, row
+counts and receipt digests.
+
+What a pass does not say:
+
+- The evaluation answers `unknown` and `reconcile` for both unresolved effects and
+  grants nothing, as the gate requires. It does not tell them apart and does not
+  derive `effect_uncertain`. The attempt records do: `redeemed` and `accepted`.
+  Deriving it is still open and comes before the live import.
+- The Decision is recorded directly at the service, after the outage. No carrier
+  queues Decisions offline.
+- A false time inside the history's few minutes is found only where the same time is
+  stored twice.
+- The `audit` and `knowledge` schemas are not compared.
+- PostgreSQL itself is not crashed, and real logins and networks are not exercised.
+
 ## The live step
 
 In this order. The import does not start until step 1 has passed.
 
-1. Finish the absorb test in the
-   [preparation note](2026-10-03-s4-evidence-home-preparation.md): the same work done
-   with and without an outage must end in the same state. The
-   [October proof](../evidence/2026-10-09-s4-causal-proof/README.md) covers offline
-   intake and replay, not derived evaluation or authenticated execution facts.
+1. Close two things about the absorb test above:
+   - The served evaluation derives `effect_uncertain`, as the
+     [preparation note](2026-10-03-s4-evidence-home-preparation.md) requires, and the
+     test expects it. This is not built yet.
+   - The test passes against the service release that is live that day. It passes for
+     service 0.1.121 with Sprintctl 0.37.0, with limits: `effect_uncertain` not
+     derived, the Decision not made offline, the `audit` and `knowledge` schemas not
+     compared. Another release needs new pins and a new pass.
 2. The storage and importer login must be provisioned first. auditctl 0.4.0 must
    judge the lines.
 3. Freeze every repository at a full commit id. Lines that were never committed are
@@ -159,7 +214,7 @@ Needed from the operator:
 | Design note on main: schema, gate procedure, authority direction | met when this merges |
 | Soak start and end dates in the note | waits for the live step |
 | Digest comparison prints no differences | met for the rehearsal; the live import waits |
-| Absorb test repeated, effective state compared | not met: only offline intake and replay are proven |
+| Absorb test repeated, effective state compared | met with limits, on disposable databases for service 0.1.121: `effect_uncertain` not derived, the Decision not made offline, `audit` and `knowledge` schemas not compared ([result](../evidence/2026-12-26-s4-absorb-gate.json)); repeat for the release that is live at the import |
 | No new shard commits after the hook change | waits for the live step |
 | Shard check and auditctl release line still in place | met |
 | Dated item for their retirement | waits for the soak start |
