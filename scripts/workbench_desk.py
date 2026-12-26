@@ -25,7 +25,8 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping
 
 TERMINAL = "kitty"
-AGENTS = {"claude": "claude", "codex": "codex", "opencode": "opencode", ".opencode-wrapp": "opencode"}
+AGENTS = {"claude": "claude", "codex": "codex", "opencode": "opencode", ".opencode-wrapp": "opencode",
+          "opencode-unsand": "opencode"}
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
