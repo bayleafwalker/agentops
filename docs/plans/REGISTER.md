@@ -12,7 +12,7 @@ document did not name. Read this before treating any plan as direction;
 `python3 scripts/plan_register.py --check` fails when a plan file is
 missing from it.
 
-Counts: proposed 21, accepted 30, active 22, superseded 9, rejected 1, archived 17, reference 18.
+Counts: proposed 22, accepted 30, active 22, superseded 9, rejected 1, archived 17, reference 18.
 
 | Plan | Status | Declared | Owner | Work ref | Successor | Last verified | Justification |
 |---|---|---|---|---|---|---|---|
@@ -46,6 +46,7 @@ Counts: proposed 21, accepted 30, active 22, superseded 9, rejected 1, archived 
 | [docs/plans/2026-11-08-vuoro-cloud-record-family-cutover.md](2026-11-08-vuoro-cloud-record-family-cutover.md) | proposed | Proposed plan for agentops#2536; no actions authorized. | agentops (default-assigned 2026-11-08) | agentops#2536 | - | 2026-11-08 | - |
 | [docs/plans/2026-11-16-resident-memory-and-session.md](2026-11-16-resident-memory-and-session.md) | active | implementation branch, 2026-11-16. Host activation is gated separately. | agentops | - | - | 2026-11-16 | User-authorized implementation; served-work linkage pending workspace binding; host activation remains gated. |
 | [docs/plans/2026-12-06-artifact-lifecycle.md](2026-12-06-artifact-lifecycle.md) | active | - | agentops | - | - | 2026-12-06 | Operator direction 2026-12-06; implementation on feat/artifact-lifecycle, gitops-nixos switch pending. |
+| [docs/plans/2026-12-26-s4-auditctl-import-design.md](2026-12-26-s4-auditctl-import-design.md) | proposed | proposed, 2026-12-26, for agentops#2485 (AU-K01). Everything here is rehearsed on disposab… | agentops | agentops#2485 | - | 2026-12-26 | - |
 | [docs/plans/Vuoro-Clean-Room-Comparison-Plan.md](Vuoro-Clean-Room-Comparison-Plan.md) | archived | READY — reduced-spec baseline frozen 2026-07-23. | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | declared READY 2026-07-23; the clean-room migration-safety gate closed 2026-07-24 with no migration (next-session-dispatch.md) |
 | [docs/plans/Vuoro-Pre-Clean-Room-Assessment-Plan.md](Vuoro-Pre-Clean-Room-Assessment-Plan.md) | archived | - | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | pre-assessment for the clean-room gate, which closed 2026-07-24 (next-session-dispatch.md) |
 | [docs/plans/agentops/2026-08-23-handoff-loop-and-telemetry.md](agentops/2026-08-23-handoff-loop-and-telemetry.md) | archived | draft hand-off (2026-08-23). Pathway: vuoro docs/plans/2026-08-23-requirements-pathway-v5-… | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | draft hand-off dated 2026-08-23 for the v5 pathway; historical |
