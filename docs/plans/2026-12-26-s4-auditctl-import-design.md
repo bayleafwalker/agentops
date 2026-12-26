@@ -89,8 +89,12 @@ Limits:
 - The storage refuses deletions, so only its owner can undo. The script suspends the
   guards inside its own transaction and checks the storage definition before it
   commits.
-- It refuses while other work names an imported record, because accepted evidence
-  must not lose its reference.
+- It refuses while a row in Sprintctl's `work` schema names the import, one of its
+  records or one of its events, because accepted evidence must not lose its
+  reference. Rows that named an event before the import can be accepted by their
+  count. References outside that schema are not found.
+- It holds back every write to Sprintctl's work tables while it runs, so that no new
+  reference can slip in. On a busy database it refuses and changes nothing.
 - The empty import run stays as an ordinary row. It is registered before the
   approval.
 - The database keeps no trace of an undone import. The printed results are kept with
@@ -127,8 +131,8 @@ In this order. The import does not start until step 1 has passed.
    with and without an outage must end in the same state. The
    [October proof](../evidence/2026-10-09-s4-causal-proof/README.md) covers offline
    intake and replay, not derived evaluation or authenticated execution facts.
-2. Check that the live database is at schema 36 or later with the import storage
-   installed, and that auditctl 0.4.0 judges the lines.
+2. The storage and importer login must be provisioned first. auditctl 0.4.0 must
+   judge the lines.
 3. Freeze every repository at a full commit id. Lines that were never committed are
    not covered: commit them first or list them as left out.
 4. Someone other than the preparer reads and accepts each review.
