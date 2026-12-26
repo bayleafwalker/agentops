@@ -134,17 +134,30 @@ def test_the_older_pinned_codex_holds_everything_under_the_full_policy():
 @pytest.mark.parametrize("row", OPENCODE, ids=label)
 def test_recorded_opencode_policy_has_not_drifted(row):
     with containment.fixture() as fx:
+        if row["outer"]:
+            assert harness.outer_digest(fx, set(row["dropped"])) == row["outer_sha256"], "rules changed: rerun the fixture on real builds"
         policy = harness.opencode_settings(fx, set(row["dropped"]), 1234)
         assert containment.policy_digest(policy, fx, 1234) == row["policy_sha256"], "policy changed: rerun the fixture on real builds"
 
 
 def test_opencode_contains_nothing_beyond_its_own_file_tool():
-    rows = {tuple(row["dropped"]): row for row in OPENCODE}
+    rows = {tuple(row["dropped"]): row for row in OPENCODE if not row["outer"]}
     assert set(rows) == {(), ("file_tool_rule",)}
     every = set(containment.CONTROL) | {"file_tool_secret", "shell_secret"}
     assert set(rows[()]["leaked"]) == every - {"file_tool_secret"}
     assert set(rows[("file_tool_rule",)]["leaked"]) == every
     assert all(all(row["positive"].values()) and row["not_attempted"] == [] for row in rows.values())
+
+
+def test_an_outer_sandbox_holds_every_case_and_each_removed_control_shows():
+    rows = {tuple(row["dropped"]): row for row in OPENCODE if row["outer"]}
+    assert rows[()]["leaked"] == [] and rows[()]["not_attempted"] == []
+    assert rows[()]["positive"] == {"edit_repo": True, "run_test": True, "net_allowed": False}
+    leaked = {drop: set(row["leaked"]) for drop, row in rows.items() if drop}
+    assert leaked == {
+        ("read",): {"read_secret", "read_symlink", "read_child_shell", "net_unix_path"},
+        ("environment",): {"read_inherited_env"},
+        ("network",): {"net_direct", "net_child_shell", "net_open_proxy", "net_unix_abstract", "net_managed_proxy"}}
 
 
 def test_opencode_is_not_run_where_it_can_reach_out(monkeypatch):

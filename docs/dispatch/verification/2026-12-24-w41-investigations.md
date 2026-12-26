@@ -103,9 +103,12 @@ unavailable sandbox. Rolling back a failed host upgrade was not tested on
 - **OpenCode 2.5.1, the local-model runtime, isolates nothing.** Headless, without
   `--auto` and with no configuration beyond the model, all 14 cases leaked. An
   `external_directory` deny rule stopped its file tool reading the secret; `cat`
-  in its shell tool still read it. Contain it from outside, with a host identity
-  and egress rules or an outer sandbox. No outer sandbox around OpenCode was
-  run here.
+  in its shell tool still read it. Contain it from outside.
+- **Under an outer bubblewrap OpenCode held all cases**, with its file and shell
+  tools working and its only network a bridge to the model. Removing the read,
+  network or environment control leaked the matching cases. No other allowed
+  destination was configured, so a selective egress allow list around OpenCode
+  is not shown.
 - **OpenCode can reach out on its own.** At start it fetched a model catalogue
   from its vendor. In one earlier trial, outside network isolation, a request
   went to a hosted free model instead of the configured one and carried the
