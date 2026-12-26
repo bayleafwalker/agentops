@@ -173,7 +173,10 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
 - **Stops:** a skill that is new or gone; an edited or removed file in a directory,
   behind a link or under a pattern (`tools/*`) that a skill refers to; an
   `opencode.json` that is not JSON; every other denial of `compare` that
-  the reviewed version does not already have; and any failure to compare.
+  the reviewed version does not already have; and a failure to compare. Where git
+  finds no repository, broken or refused repositories included, there is nothing to
+  compare with: skill directories stop as having no reviewed version, and plugin
+  packages are not seen.
 - **Starts, and is listed as `unverified` with the reason:**
   - an unchanged skill that refers to files outside its directory, on a new commit
     or beside uncommitted work. What those files use in turn is unknown. The grant

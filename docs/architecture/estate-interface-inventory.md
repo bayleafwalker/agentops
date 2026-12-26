@@ -11,21 +11,21 @@ The records are in [estate-interface-inventory.json](estate-interface-inventory.
 | What | Count |
 |---|---:|
 | Public repositories listed | 44 |
-| Boundaries | 95 |
-| Repository memberships in shared families | 82 |
+| Boundaries | 96 |
+| Repository memberships in shared families | 83 |
 | Disposition: migrate | 21 |
 | Disposition: adapt | 38 |
-| Disposition: retain | 36 |
+| Disposition: retain | 37 |
 | Disposition: retire | 0 |
 | Consumers known | 2 |
-| Consumers searched for in source only | 42 |
+| Consumers searched for in source only | 43 |
 | Consumers unknown | 51 |
 | Retirement wanted but blocked | 9 |
 | Boundaries whose owner task EC-19 must commission | 9 |
 | Consumer groups whose owner task EC-19 must commission | 18 |
 | Withheld: private repositories | 30 |
 | Withheld: boundaries of private repositories | 53 |
-| Withheld: consumer groups seen live or in private source | 33 |
+| Withheld: consumer groups seen live or in private source | 43 |
 | Withheld: October records claimed by those boundaries | 8 |
 
 ## What this does not establish
@@ -34,7 +34,7 @@ The records are in [estate-interface-inventory.json](estate-interface-inventory.
 - Source search finds callers in source, not local copies or people. Only a boundary marked `known` has a complete consumer population.
 - Consumers found anywhere else than in public source are counted, not listed.
 - No owner has signed a disposition. EC-01 assigns them from the plan and the EC-00 decision.
-- EC-16 (frontier-weave#2749), EC-17 (aligned-equity#2750) and EC-20 (acceptance-lab#2753) could not be read in the tracker from their repositories.
+- Interfaces added after 23 December were covered on 26 December; the repositories that had gained any are pinned at that day's revision. A consumer search is from 23 December unless its record gives another date.
 
 ## One writer and rollback
 
@@ -77,6 +77,7 @@ Each migrating or adapted boundary names its one authoritative writer, the rule 
 | `vuoro:python-client`: vuoro-client Python transport | migrate | vuoro#2737 | unknown |
 | `vuoro:adapter-kit`: Adapter kit and schema runtime for domain owners | migrate | vuoro#2737 | source-search-only |
 | `vuoro:contracts`: Canonical TypeSpec contracts and generated formats | retain | none needed: retained | source-search-only |
+| `vuoro:commitment-budget`: Commitment budget owner operations and its operator command | retain | none needed: retained | source-search-only |
 | `vuoro:operator-requests`: Operator request contract | migrate | vuoro#2735 | unknown |
 | `vuoro:worker-mcp`: Internal MCP server of the Managed Agents poller | adapt | agentops#2742 | unknown |
 | `vuoro:reconciler`: Protected reconciler for accepted effect intents | migrate | cred-broker#2739 | unknown |
