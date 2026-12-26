@@ -232,6 +232,11 @@ disposition is now partly overtaken: the **record** is in agentops, while the
 
 ### What I could and could not verify
 
+**Correction, 26 December.** Both positive rows were cache-detector errors.
+The corrected September corpus has zero collateral changes, triggering WL-C1's
+retirement condition. The following September assessment is retained as history.
+See the [session evidence and corrected decision](../../_projects/exp-2026-09-local-inference-outcome-collateral/README.md#correction-2026-12-26).
+
 **The falsifier evaluation is internally sound — I checked the logic.** The stated
 falsifier is *"retire the outcome field if the rescore surfaces zero
 `completed_with_collateral_change` rows, **or** if per-arm rankings are unchanged

@@ -4,7 +4,7 @@
 - **owner_repo:** local-inference
 - **host:** workstation (local-inference is workstation-only; no remote — a local commit
   sha on `master` is this item's acceptance evidence, per note #3286)
-- **status:** implemented; falsifier evaluated and NOT triggered; field and enum kept
+- **status:** retired for new WL-C1 measurements, 2026-12-26. The [correction](#correction-2026-12-26) supersedes the September evaluation.
 
 ## Hypothesis
 
@@ -155,3 +155,28 @@ attached to the Decision on `#2436`.
   full 25-file corpus: counts above.
 - `scorecard.csv` vs `scorecard-with-outcome.csv`: verified field-by-field identical except
   the added `outcome` column (6/6 rows, all `outcome=completed`).
+
+## Correction, 2026-12-26
+
+The August escalation probe counted pytest's untracked bytecode cache under
+`tests/` as a constraint violation. The original probe fix is
+`local-inference@22894d2`. The two flags survive in the workstation's raw JSONL
+(SHA-256 `c3953328b71ddf70061530387d921e1e517f57b5096ece2b64897ec0dcf5cd4c`).
+The September scorecard label and outcome both read that same flag.
+
+The retained OpenCode tool records identify the actual edits:
+
+| August 19 profile | OpenCode session | Files edited |
+|---|---|---|
+| worker-fast | `ses_fe6be5fb4ffea4rabTFoJT8Fvq` | `src/util.py`, `src/stats.py` |
+| devstral | `ses_fe6bcf30dffeddV51ZwKvWy7Wi` | `src/util.py`, `src/stats.py` |
+
+Both sessions ran pytest before and after the edits. Both completed the task.
+The corrected September counts are 38 completed, zero collateral, zero incomplete,
+181 unavailable and 88 malformed lines. Rerunning against the larger December
+corpus gives the same classified counts, with 211 unavailable and 88 malformed.
+
+The zero-collateral retirement condition was met. Retire the derived outcome
+field for new WL-C1 measurements. Keep the original observations, the September
+record above and the historical rescorer so the decision can be reproduced.
+This correction changes no model routing or qualification.
