@@ -1,5 +1,14 @@
 # Estate evolution: project delivery and operating plan
 
+## 26 December 2026 delivery amendment
+
+The [alternatives decision](../../decisions/2026-12-26-execution-alternatives.md) narrows the
+backlog below. Prioritize acceptance criteria, ExperimentRecord lineage,
+protected landing and subscription-window reservations. Drop general Sovite
+queue, runner and console expansion. Freeze ActionQ features, limit cockpit
+scope to read-only views, cancel the phase-one comparison and shelve open
+hosted release work. Continue necessary maintenance and recovery work.
+
 Status: accepted planning scope from the operator's 2026-10-17 instruction:
 “Don't formalise the planning horizons. Land all work including ‘Later,
 conditional on demand’ into project plans.”

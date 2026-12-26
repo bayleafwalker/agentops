@@ -1,5 +1,15 @@
 # Target state: agent tooling and dispatch estate (2026-09-17)
 
+## 26 December 2026 sourcing amendment
+
+The [alternatives decision](../decisions/2026-12-26-execution-alternatives.md) takes precedence
+over earlier build and comparison goals. Preserve the whole design. Lanectl
+routes and reserves expiring capacity. Sovite admits requests to permitted
+execution providers and enforces private placement even on failure. Target
+a thin Kubernetes pod adapter. Keep work and evidence independent of runtime
+loss and recheck effect authority at the resource owner. Older tripwires
+prompt reconsideration only. No provider trials are scheduled.
+
 **This is a target-state record, not a description of current behaviour.** Every claim
 below is where the estate is meant to end up. Current behaviour lives in `AGENTS.md`,
 runbooks and specs.

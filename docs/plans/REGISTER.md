@@ -12,7 +12,7 @@ document did not name. Read this before treating any plan as direction;
 `python3 scripts/plan_register.py --check` fails when a plan file is
 missing from it.
 
-Counts: proposed 22, accepted 30, active 22, superseded 9, rejected 1, archived 16, reference 18.
+Counts: proposed 21, accepted 30, active 22, superseded 9, rejected 1, archived 17, reference 18.
 
 | Plan | Status | Declared | Owner | Work ref | Successor | Last verified | Justification |
 |---|---|---|---|---|---|---|---|
@@ -116,7 +116,7 @@ Counts: proposed 22, accepted 30, active 22, superseded 9, rejected 1, archived 
 | [docs/plans/agentops/vuoro-backlog-enablement-2026-07-21.md](agentops/vuoro-backlog-enablement-2026-07-21.md) | accepted | approved | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/vuoro-claim-proof-transport-clarification-2026-07-23.md](agentops/vuoro-claim-proof-transport-clarification-2026-07-23.md) | accepted | approved-implementation-clarification | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/vuoro-continuation-blockers-2026-07-22.md](agentops/vuoro-continuation-blockers-2026-07-22.md) | reference | current-observation | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
-| [docs/plans/agentops/vuoro-phase1-study-backlog.md](agentops/vuoro-phase1-study-backlog.md) | proposed | draft | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
+| [docs/plans/agentops/vuoro-phase1-study-backlog.md](agentops/vuoro-phase1-study-backlog.md) | archived | archived | agentops (default-assigned 2026-11-07) | - | - | 2026-12-26 | - |
 | [docs/plans/agentops/vuoro-phase1-study-corpus.md](agentops/vuoro-phase1-study-corpus.md) | reference | source-material | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/vuoro-phase1-study-prompt-template.md](agentops/vuoro-phase1-study-prompt-template.md) | reference | source-material | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |
 | [docs/plans/agentops/vuoro-served-substrate-plan.md](agentops/vuoro-served-substrate-plan.md) | accepted | ratified | agentops (default-assigned 2026-11-07) | - | - | 2026-11-07 | - |

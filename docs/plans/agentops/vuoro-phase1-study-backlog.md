@@ -1,6 +1,6 @@
 ---
 doc_id: vuoro-phase1-study-backlog
-status: draft
+status: archived
 drafted_at: 2026-07-22
 scope: vuoro-phase1-comparison-study
 method_refs:
@@ -9,6 +9,8 @@ method_refs:
 ---
 
 # Vuoro phase-1 comparison study — item backlog
+
+Cancelled by the [December review](../../decisions/2026-12-26-execution-alternatives.md). The items below are historical. Do not register or dispatch them.
 
 This is the enumerated work backlog for the phase-1 comparison study defined
 in [`vuoro-phase1-study-corpus.md`](vuoro-phase1-study-corpus.md) (which
