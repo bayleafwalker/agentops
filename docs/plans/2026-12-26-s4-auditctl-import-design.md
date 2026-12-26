@@ -153,8 +153,8 @@ S4_PROOF_PYTHON=NEW_DIRECTORY/venv/bin/python S4_PROOF_PACKET_ROOT=RECEIPTS \
   timeout --foreground -k 30s 1200s scripts/s4-proof/s4-offline-causal-pg.sh
 ```
 
-It needs Docker, OpenSSL, uv and PostgreSQL 16 or Nix. The `s4 absorb gate` workflow
-runs it when the proof or its pins change.
+It needs Docker, OpenSSL, uv and PostgreSQL 16 or Nix, and takes about four minutes.
+No workflow runs it: rerun it by hand when the proof or its pins change.
 
 What a pass does not say:
 
