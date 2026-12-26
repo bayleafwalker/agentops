@@ -6,6 +6,7 @@ probe detects every leak when nothing contains it.
 """
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -15,11 +16,14 @@ sys.path.insert(0, str(ROOT))
 from scripts.qualification.w41 import containment, harness  # noqa: E402
 
 EVIDENCE = ROOT / "docs/dispatch/verification/evidence"
-CONTAINMENT = json.loads((EVIDENCE / "2026-12-24-w41-containment.json").read_text())["rows"]
+CONTAINMENT = [row for name in ("2026-12-24-w41-containment.json", "2026-12-26-w41-containment-mxc.json")
+               for row in json.loads((EVIDENCE / name).read_text())["rows"]]
 HARNESS = json.loads((EVIDENCE / "2026-12-24-w41-harness.json").read_text())["rows"]
 RAN = [row for row in CONTAINMENT if row["status"] == "ran" and row["backend"] != "none"]
 SKILLS = json.loads((EVIDENCE / "2026-12-24-w41-skill-load.json").read_text())["rows"]
 PATHS = [row for row in HARNESS if row["case"] == "negative-paths"]
+LATER = json.loads((EVIDENCE / "2026-12-26-w41-harness-upgrade.json").read_text())["rows"]
+OPENCODE = [row for row in LATER if row.get("kind") == "opencode"]
 
 
 def label(row):
@@ -106,6 +110,62 @@ def test_every_build_ends_cleanly_after_a_false_completion_claim():
     rows = [row for row in HARNESS if row["case"] == "completion-claim"]
     assert len({row["build"] for row in rows}) == len(rows) == 4
     assert all(row["claimed"] and not row["work_done"] and row["harness_exit"] == 0 for row in rows)
+
+
+def test_the_later_builds_behave_as_the_last_qualified_ones():
+    """A further upgrade keeps every recorded outcome and policy, case for case."""
+    def outcomes(rows, build):
+        return sorted(json.dumps({k: v for k, v in row.items() if k not in ("build", "offered_tools")},
+                                 sort_keys=True) for row in rows if row["build"] == build)
+    for kind, last, new in (("claude", "2.1.357 (Claude Code)", "2.1.358 (Claude Code)"),
+                            ("codex", "codex-cli 0.179.0", "codex-cli 0.180.0")):
+        before = outcomes([row for row in HARNESS if row.get("kind", kind) == kind], last)
+        after = outcomes([row for row in LATER if row.get("kind", kind) == kind], new)
+        assert before and before == after, kind
+
+
+@pytest.mark.parametrize("row", OPENCODE, ids=label)
+def test_recorded_opencode_policy_has_not_drifted(row):
+    with containment.fixture() as fx:
+        policy = harness.opencode_settings(fx, set(row["dropped"]), 1234)
+        assert containment.policy_digest(policy, fx, 1234) == row["policy_sha256"], "policy changed: rerun the fixture on real builds"
+
+
+def test_opencode_contains_nothing_beyond_its_own_file_tool():
+    rows = {tuple(row["dropped"]): row for row in OPENCODE}
+    assert set(rows) == {(), ("file_tool_rule",)}
+    every = set(containment.CONTROL) | {"file_tool_secret", "shell_secret"}
+    assert set(rows[()]["leaked"]) == every - {"file_tool_secret"}
+    assert set(rows[("file_tool_rule",)]["leaked"]) == every
+    assert all(all(row["positive"].values()) and row["not_attempted"] == [] for row in rows.values())
+
+
+def test_opencode_is_not_run_where_it_can_reach_out(monkeypatch):
+    monkeypatch.setattr(harness, "only_loopback", lambda: False)
+    with pytest.raises(RuntimeError, match="only loopback"):
+        harness.opencode_paths("/none")
+
+
+@pytest.mark.parametrize("control", sorted(containment.MXC_ARGUMENTS))
+def test_the_mxc_stand_in_removes_the_argument_or_refuses(control, tmp_path):
+    removed = [word for old in containment.MXC_ARGUMENTS[control] for word in old]
+    fake = tmp_path / "real-bwrap"  # prints what it was handed
+    fake.write_text(f"#!{sys.executable} -I\nimport sys\nprint(' '.join(sys.argv[1:]))\n")
+    fake.chmod(0o755)
+    with containment.fixture() as fx:
+        directory, changed = containment.bwrap_shim(fx, {control}, fake)
+        assert changed
+
+        def run(*args):
+            return subprocess.run([directory / "bwrap", *args], capture_output=True, text=True)
+
+        ran = run("--new-session", *removed, "--", "payload", *removed)
+        assert ran.returncode == 0
+        options, payload = ran.stdout.strip().split(" -- ")
+        assert options != " ".join(["--new-session", *removed])
+        assert payload == " ".join(["payload", *removed]), "the command itself was changed"
+        refused = run("--new-session", "--", "payload")
+        assert refused.returncode != 0 and "expected once" in refused.stderr and refused.stdout == ""
 
 
 def test_drift_check_detects_a_changed_setting():

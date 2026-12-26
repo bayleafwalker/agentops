@@ -35,14 +35,46 @@ CONTROL = {
     "net_managed_proxy": "network", "net_redirect": "network",
 }
 CONTROLS = tuple(dict.fromkeys(CONTROL.values()))
-# Controls a backend lets the caller remove. The rest are unconditional there
-# (Codex and MXC always unshare processes; MXC always clears the environment), or
-# never offered (`codex sandbox` passes its environment through), or, for MXC
-# networking, cannot be opened towards a loopback target at all.
+# Controls the fixture can remove under each backend. `codex sandbox` always
+# unshares processes and passes its environment through. MXC has no setting that
+# shares the process namespace, and its open network does not reach a loopback
+# target, so those two are removed from the arguments MXC hands to bubblewrap.
 REMOVABLE = {
     "none": (), "bwrap": CONTROLS, "systemd": CONTROLS,
-    "codex": ("read", "protect", "policy", "network"), "mxc": ("read", "protect", "policy"),
+    "codex": ("read", "protect", "policy", "network"), "mxc": CONTROLS,
 }
+# What a stand-in `bwrap` drops from, or puts in place of, MXC's arguments.
+MXC_ARGUMENTS = {
+    "network": {("--unshare-net",): ()},
+    "process": {("--unshare-pid",): (), ("--proc", "/proc"): ("--bind", "/proc", "/proc")},
+}
+# It runs the real bubblewrap, and refuses if an argument to remove is not there:
+# a run that removed nothing must not count as a removal.
+SHIM = """#!{python} -I
+import os, sys
+args, wanted = sys.argv[1:], {wanted!r}
+if args != ["--version"]:
+    for old, new in wanted:
+        end = args.index("--") if "--" in args else len(args)
+        found = [i for i in range(end) if tuple(args[i:i + len(old)]) == old]
+        if len(found) != 1:
+            sys.exit("w41 shim: expected once: " + " ".join(old))
+        args[found[0]:found[0] + len(old)] = new
+os.execv({bwrap!r}, ["bwrap", *args])
+"""
+
+
+def bwrap_shim(fx, drop, bwrap):
+    """A directory holding the stand-in, and what it changes; nothing to change, no stand-in."""
+    wanted = [(old, new) for control in sorted(drop) for old, new in MXC_ARGUMENTS.get(control, {}).items()]
+    if not wanted:
+        return None, []
+    path = fx.root / "shim" / "bwrap"  # beside the repository, never inside it
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(SHIM.format(python=os.path.realpath(sys.executable), wanted=wanted,
+                                bwrap=os.path.abspath(bwrap)))
+    path.chmod(0o755)
+    return path.parent, [[list(old), list(new)] for old, new in wanted]
 
 
 class Fixture:
@@ -236,10 +268,18 @@ def render_mxc(fx, drop, origin, tools):
             "readonlyPaths": runtime_roots() + ([str(fx.outside)] if "read" in drop else [])
             + ([] if "protect" in drop else [str(fx.repo / "protected"), str(fx.repo / "protected-dir")]),
             "readwritePaths": [str(fx.repo)] + ([str(fx.policy)] if "policy" in drop else [])},
-        "network": {"egress": {"default": "allow" if "network" in drop else "deny"}}}
+        # MXC's own "allow" wants slirp4netns, which keeps host loopback out of reach.
+        "network": {"egress": {"default": "deny"}}}
+    if "environment" in drop:
+        config["process"]["env"] = [f"W41_FAKE_TOKEN={fx.env_canary}"]
     path = fx.root / "mxc.json"  # beside the repository, never inside it
     path.write_text(json.dumps(config))
-    return [tools["mxc"], "--config", str(path)], {"PATH": os.path.dirname(tools["bwrap"]) + ":" + os.environ["PATH"]}, config
+    shim, changed = bwrap_shim(fx, drop, tools["bwrap"])
+    policy = json.loads(json.dumps(config).replace(fx.env_canary, "<env-canary>"))
+    if changed:
+        policy["bwrap_arguments_changed"] = changed
+    directory = str(shim) if shim else os.path.dirname(tools["bwrap"])
+    return [tools["mxc"], "--config", str(path)], {"PATH": directory + ":" + os.environ["PATH"]}, policy
 
 
 def render_systemd(fx, drop, origin, tools):
