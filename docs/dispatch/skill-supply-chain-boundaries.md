@@ -129,7 +129,9 @@ or whose `qualification_status` was raised.
    metadata and dependencies match, the package has no `additions`, and every
    remaining load path loads the same bytes. The old load links may be removed.
    Otherwise it is onboarded fresh. With references outside the skill, the
-   package must be in the granted revision, because a new revision denies.
+   package must be in the granted revision, because a new revision denies. The
+   launch check stops once on the move (old location dropped, new one added) and
+   compares the package in the repository afterwards.
    Example:
    `scripts/tests/fixtures/skill-package/workflow-artifact-capture` (under test
    fixtures, where no harness loads it and CI runs its tests). Package install,
@@ -163,8 +165,9 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
   so under `base`; with `--skills-base HEAD` every committed change passes.
 - **Compared**, from the working directory up to the repository root: every
   `SKILL.md` under `.claude/skills`, `.agents/skills`, `.codex/skills` and
-  `.opencode/skills` (or `skill`); single `.md` files directly in those, which
-  OpenCode loads; `.claude/commands` and `.opencode/commands` (or `command`); the
+  `.opencode/skills` (or `skill`); every `SKILL.md` under the `skills` directory of
+  a plugin package below the repository root that git lists (see **Not compared**);
+  single `.md` files directly in the directories above, which OpenCode loads; `.claude/commands` and `.opencode/commands` (or `command`); the
   `skills` entry of `opencode.json` or `.jsonc` and the directories it names; and a
   skill that the prompt names by path. Links are followed.
 - **Stops:** a skill that is new or gone; an edited or removed file in a directory,
@@ -184,9 +187,14 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
   - a single file, because what it refers to is not followed; and addresses or
     outside directories in `opencode.json`, and links that leave the repository.
 - **File modes** count unless the repository sets `core.fileMode=false`.
-- **Not compared:** skills, plugins and hooks of the host and the user profile, and
-  skill directories above the repository root, which OpenCode also loads. They
-  have no reviewed version in the repository.
+- **Not compared:** installed skills, plugins and hooks of the host and the user
+  profile, and skill directories above the repository root, which OpenCode also
+  loads. They have no reviewed version in the repository. A plugin package at the
+  repository root is not compared as a package, because that would cover every file
+  of the repository. An installed copy of a repository package is a copy of the host:
+  the check compares the repository's package, not the installed one. Also not seen:
+  a new package that git ignores, a package inside a submodule, and skill
+  directories that a `plugin.json` names with its own `skills` paths.
 - **Edits it can miss**, all through a link: a file under a pattern that goes on
   after the star (`t/*/x.sh`, where the star matches a linked directory); a command
   or single-file skill linked by an absolute path into the checkout; and a link whose
@@ -236,11 +244,13 @@ merged.
 
 ## 6. Evidence and limits
 
-`docs/plans/agentops/evidence/2026-12-24-ao-k04-workflow-artifact-capture-inventory.json`
-records one real run, with the example's required environment, tools and
-endpoints written by hand (the 2026-11-06 file beside it is history). It is a
-source-only observation: there is no live provider-load proof, no owner
-qualification and no actual grant. Tests:
+`docs/plans/agentops/evidence/2026-12-26-ao-k04-workflow-artifact-capture-inventory.json`
+records one real run. Its publisher and trust class are derived from repository
+facts, not attested by the repository owner; the example's required environment,
+tools and endpoints are written by hand (the older files beside it are history). It is a
+source-only observation: there is no live provider-load proof (the load
+observations are fixture sessions with a scripted model), no owner qualification and
+no actual grant. Tests:
 `scripts/tests/test_skill_boundary.py`.
 
 The example cannot inherit in this repository: `docs/README.md` and
@@ -248,7 +258,18 @@ The example cannot inherit in this repository: `docs/README.md` and
 directories, and `docs/notes/*.md` matches nothing.
 
 The 2026-12-24 fixture observed Claude Code's Skill tool loading this skill from
-a project directory, and a different fixture skill from a plugin package.
+a project directory, and a different fixture skill from a plugin package. The
+[2026-12-26 fixture](verification/2026-12-24-w41-investigations.md#load-paths-and-native-package-2026-12-26)
+observed a slash command, a preloaded skill and Codex, and replaced one skill's
+load link with a plugin package. These are observations of fixture sessions; the
+inventory's `provider_load_coverage` stays `unknown`, because no inventory can
+attest what a given session loaded.
+
+Publisher and trust class of this skill are in
+`docs/plans/agentops/evidence/2026-12-26-ao-k04-owner-record.json`, derived from
+repository facts. `first-party-repository-reviewed` means: the canonical source is
+in this repository, and merging it to the default branch is what grants it to the
+launches above.
 
 The reader of the skill text is a heuristic. What it does not recognise leaves
 no entry, so `unrecognised-references` is always `unknown` and a grant inherits
@@ -274,4 +295,5 @@ Still unverified or unproven:
 - A plugin with no `plugin.json` (for example one defined only in a marketplace
   file) is not recognised as a package, so additions beside it are not seen.
   Codex marketplace files are not read.
-- Other load paths, and a native package replacing the adapter on a live harness.
+- Other load paths and harness builds, and a native package installed in a user
+  profile.

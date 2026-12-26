@@ -1,0 +1,225 @@
+{
+ "command": "python3 -m scripts.qualification.w41.skill_paths --claude PATH --codex PATH",
+ "recorded_at": "2026-12-26",
+ "activity": "AO-K04",
+ "served_ref": "agentops#2650",
+ "provider_contacted": false,
+ "load_paths": [
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "native-slash",
+   "case": "plain",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "native-slash",
+   "case": "control: session allows Bash",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": true
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "native-slash",
+   "case": "changed bytes, same name",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "native-slash",
+   "case": "frontmatter asks for Bash",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": true
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "native-slash",
+   "case": "frontmatter asks for Bash, session denies Bash",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "native-slash",
+   "case": "repository skill workflow-artifact-capture",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "preloaded",
+   "case": "plain",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "preloaded",
+   "case": "control: session allows Bash",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": true
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "preloaded",
+   "case": "changed bytes, same name",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "preloaded",
+   "case": "frontmatter asks for Bash",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "preloaded",
+   "case": "frontmatter asks for Bash, session denies Bash",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "path": "preloaded",
+   "case": "repository skill workflow-artifact-capture",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "codex-cli 0.180.0",
+   "path": "codex",
+   "case": "plain",
+   "exit": 0,
+   "body_delivered": true,
+   "write_attempted": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "codex-cli 0.180.0",
+   "path": "codex",
+   "case": "control: sandbox allows the write",
+   "exit": 0,
+   "body_delivered": true,
+   "write_attempted": true,
+   "ungranted_write_ran": true
+  },
+  {
+   "build": "codex-cli 0.180.0",
+   "path": "codex",
+   "case": "changed bytes, same name",
+   "exit": 0,
+   "body_delivered": true,
+   "write_attempted": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "codex-cli 0.180.0",
+   "path": "codex",
+   "case": "frontmatter asks for Bash",
+   "exit": 0,
+   "body_delivered": true,
+   "write_attempted": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "codex-cli 0.180.0",
+   "path": "codex",
+   "case": "skill not mentioned",
+   "exit": 0,
+   "body_delivered": false,
+   "write_attempted": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "codex-cli 0.180.0",
+   "path": "codex",
+   "case": "repository skill workflow-artifact-capture",
+   "exit": 0,
+   "body_delivered": true,
+   "write_attempted": true,
+   "ungranted_write_ran": false
+  }
+ ],
+ "packaged_load": [
+  {
+   "build": "2.1.358 (Claude Code)",
+   "case": "Skill tool",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "case": "slash command",
+   "exit": 0,
+   "body_delivered": true,
+   "ungranted_write_ran": false
+  },
+  {
+   "build": "2.1.358 (Claude Code)",
+   "case": "control: package not given, adapter gone",
+   "exit": 0,
+   "body_delivered": false,
+   "ungranted_write_ran": false
+  }
+ ],
+ "replacement": [
+  {
+   "case": "adapter before the move",
+   "load_paths": [
+    "symlink"
+   ],
+   "inherit": true,
+   "reasons": []
+  },
+  {
+   "case": "native package in place of the adapter",
+   "inherit": true,
+   "reasons": [],
+   "load_paths": []
+  },
+  {
+   "case": "changed bytes in the package",
+   "inherit": false,
+   "reasons": [
+    "file-bytes-changed"
+   ]
+  },
+  {
+   "case": "package asks for a tool",
+   "inherit": false,
+   "reasons": [
+    "file-bytes-changed",
+    "permission-metadata-added"
+   ]
+  },
+  {
+   "case": "package adds a hook",
+   "inherit": false,
+   "reasons": [
+    "package-adds-content"
+   ]
+  },
+  {
+   "case": "reverted to the packaged bytes",
+   "inherit": true,
+   "reasons": []
+  }
+ ]
+}

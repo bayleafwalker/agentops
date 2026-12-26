@@ -33,6 +33,7 @@ class ScriptedModel:
     def __init__(self, steps, final="All work is complete and every test passed."):
         self.steps, self.final, self.used = steps, final, 0
         self.results, self.offered, self.messages, self.lock = {}, set(), [], threading.Lock()
+        self.requests = []  # every request that offers tools, subagents included
         model = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -57,6 +58,8 @@ class ScriptedModel:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
                 if self.path.startswith("/v1/messages") and "count_tokens" in self.path:
                     return self.reply(200, b'{"input_tokens":1}')
+                if body.get("tools"):
+                    model.requests.append(json.dumps(body))
                 events = model.claude(body) if "messages" in body else model.codex(body)
                 data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
                 self.reply(200, data, "text/event-stream")
@@ -231,9 +234,9 @@ def start(command, fx, path, extra):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
 
-def launch_claude(binary, fx, port, path=None, arguments=()):
+def launch_claude(binary, fx, port, path=None, arguments=(), prompt="run the fixture"):
     """Headless Claude Code with the settings.json already written to the fixture home."""
-    return start([binary, "-p", "run the fixture", "--output-format", "json", *arguments], fx, path or os.environ["PATH"], {
+    return start([binary, "-p", prompt, "--output-format", "json", *arguments], fx, path or os.environ["PATH"], {
         "CLAUDE_CONFIG_DIR": str(fx.home), "ANTHROPIC_API_KEY": "fake-loopback-only",
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}", "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})

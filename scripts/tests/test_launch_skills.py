@@ -404,6 +404,80 @@ def test_the_check_leaves_the_repository_alone(tree):
 # ---- the real launch paths
 
 
+def package(tree, name="one", manifest=".claude-plugin"):
+    """Move a skill into a plugin package, in place of its link, and merge that as reviewed."""
+    root = tree / "packages" / name
+    write(root / manifest / "plugin.json", json.dumps({"name": name}))
+    (root / "skills").mkdir()
+    (tree / "skills" / name).rename(root / "skills" / name)
+    (tree / ".claude" / "skills" / name).unlink()
+    return root
+
+
+def reviewed(tree):
+    commit(tree)
+    git(tree, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(tree, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
+
+
+def test_replacing_a_load_link_with_a_package_is_not_silent(tree):
+    package(tree)
+    message = refusal(tree)
+    assert ".claude/skills/one: dropped" in message and "packages/one/skills/one: added" in message
+
+
+@pytest.mark.parametrize("path, text", [
+    ("skills/one/SKILL.md", SKILL.format("one") + "more\n"),
+    ("hooks/hooks.json", "{}\n"),
+    (".claude-plugin/plugin.json", json.dumps({"name": "one", "hooks": "h.json"})),
+])
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_changed_package_in_place_of_the_link_stops(tree, path, text, committed):
+    root = package(tree)
+    reviewed(tree)
+    assert launch_skills.check(tree)["compared"] == 2
+    write(root / path, text)
+    if committed:
+        commit(tree)
+    assert "packages/one/skills/one" in refusal(tree)
+
+
+@pytest.mark.parametrize("manifest", [".claude-plugin", ".codex-plugin"])
+def test_a_package_with_either_manifest_is_compared(tree, manifest):
+    root = package(tree, manifest=manifest)
+    reviewed(tree)
+    write(root / "skills" / "one" / "SKILL.md", SKILL.format("one") + "more\n")
+    assert "packages/one/skills/one" in refusal(tree)
+
+
+def test_a_git_directory_that_is_no_repository_starts_with_accepted_skills(tmp_path):
+    (tmp_path / ".git" / "info").mkdir(parents=True)
+    write(tmp_path / ".claude" / "skills" / "one" / "SKILL.md", SKILL.format("one"))
+    assert "no reviewed version" in refusal(tmp_path)
+    assert list(launch_skills.check(tmp_path, accept=["one"])["accepted"]) == [".claude/skills/one"]
+
+
+def test_a_repository_whose_packages_can_not_be_listed_stops(tree, monkeypatch):
+    real = launch_skills._git
+    monkeypatch.setattr(launch_skills, "_git",
+                        lambda cwd, *args, **kw: None if args[0] == "ls-files" else real(cwd, *args, **kw))
+    assert "cannot list the plugin packages" in refusal(tree, accept=["one"])
+
+
+@pytest.mark.parametrize("manifest", [".claude-plugin", ".codex-plugin"])
+def test_packaged_skills_alone_can_not_vanish_unseen(tree, manifest):
+    package(tree, "one", manifest)
+    package(tree, "two", manifest)
+    reviewed(tree)
+    git(tree, "rm", "-rq", "packages")
+    assert "2 of 2 skills" in refusal(tree)
+
+
+def test_a_package_at_the_repository_root_adds_no_skill_locations(tree):
+    write(tree / ".claude-plugin" / "plugin.json", json.dumps({"name": "root"}))
+    assert launch_skills._package_skills(tree) == []
+
+
 @pytest.fixture
 def worker(tmp_path, monkeypatch):
     """A stand-in for codex that leaves a mark when it is started."""

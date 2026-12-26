@@ -1,0 +1,169 @@
+{
+  "activity": "AO-K04",
+  "command": "python3 scripts/skill_boundary.py inventory skills/workflow-artifact-capture --owner-record docs/plans/agentops/evidence/2026-12-26-ao-k04-owner-record.json",
+  "evidence_kind": "source-only-observation",
+  "findings": [
+    "Taken on a clean checkout of 4b14414da97d906f65047aafb543742c3def78f4.",
+    "Publisher and trust class are derived from repository facts and are not attested by the repository owner.",
+    "Missing here: .agents/handoffs/ and docs/README.md; .agents/sessions/ and docs/training/ are directories and are not digested; docs/notes/*.md matches nothing. No grant can be inherited for this skill in this repository.",
+    "The five unknown dependency classes and provider_load_coverage stay unknown."
+  ],
+  "inventory": {
+    "adapter_files": [],
+    "dependencies": [
+      {
+        "path": ".agents/handoffs",
+        "reference": ".agents/handoffs/",
+        "resolved_from": "repository",
+        "sha256": null,
+        "status": "missing"
+      },
+      {
+        "path": ".agents/sessions",
+        "reference": ".agents/sessions/",
+        "resolved_from": "repository",
+        "sha256": null,
+        "status": "directory-not-digested"
+      },
+      {
+        "path": "docs/README.md",
+        "reference": "docs/README.md",
+        "resolved_from": "repository",
+        "sha256": null,
+        "status": "missing"
+      },
+      {
+        "matches": [],
+        "path": null,
+        "reference": "docs/notes/*.md",
+        "resolved_from": "repository",
+        "sha256": null,
+        "status": "pattern-without-match"
+      },
+      {
+        "path": "docs/plans/agentops/2026-10-17-estate-evolution-plan.md",
+        "reference": "docs/plans/agentops/2026-10-17-estate-evolution-plan.md",
+        "resolved_from": "repository",
+        "sha256": "9f38e75ffa7551d7ce54fa28e7efed2ae2e20bf267073fe3fa6da283d03148ff",
+        "status": "observed"
+      },
+      {
+        "path": "docs/training",
+        "reference": "docs/training/",
+        "resolved_from": "repository",
+        "sha256": null,
+        "status": "directory-not-digested"
+      },
+      {
+        "path": "docs/training/workflow-artifact-TEMPLATE.md",
+        "reference": "docs/training/workflow-artifact-TEMPLATE.md",
+        "resolved_from": "repository",
+        "sha256": "2eacc4c56d9faa30914e7efda00aca180950706b420ba3345c2a0ed5c3b0fb3f",
+        "status": "observed"
+      }
+    ],
+    "dependency_coverage": {
+      "declared_path_references": "incomplete",
+      "undiscovered_classes": {
+        "environment-variables-and-credentials": "unknown",
+        "executables-invoked-by-instructions": "unknown",
+        "network-and-mcp-endpoints": "unknown",
+        "transitive-imports-of-referenced-scripts": "unknown",
+        "unrecognised-references": "unknown"
+      },
+      "unresolved_statuses": [
+        "directory-not-digested",
+        "missing",
+        "pattern-without-match"
+      ]
+    },
+    "embedded_commands": [],
+    "files": [
+      {
+        "executable": false,
+        "path": "SKILL.md",
+        "sha256": "1f44dbc8a35a09ac03df7789268b49c934bff93ca0e555cbbb4ced0e656cd3a8",
+        "size": 4824
+      }
+    ],
+    "frontmatter": {
+      "authority": "none: metadata is recorded, never granted",
+      "permission_metadata": {},
+      "permission_metadata_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "sha256": "460fe928397b6618d0e6e2a26bee679b19a61360a6e2feea4e76d71c1b69b8b6",
+      "status": "parsed",
+      "values": {
+        "description": "Use at the end of a workflow or session to classify session outputs, promote reusable examples into committed training artifacts, and record sprint-scoped durable lessons as structured sprintctl events when appropriate.",
+        "name": "workflow-artifact-capture"
+      }
+    },
+    "host_execution_policy": {
+      "note": "host execution policy and its revision live in the grant, not in distribution metadata",
+      "recorded": false
+    },
+    "load_paths": [
+      {
+        "kind": "symlink",
+        "observation": "source-link-only",
+        "path": ".claude/skills/workflow-artifact-capture",
+        "resolves_to_skill": true,
+        "target": "../../skills/workflow-artifact-capture",
+        "tree_sha256": null
+      }
+    ],
+    "package": null,
+    "provenance": {
+      "note": "supplied by an owner record; information only",
+      "publisher": "bayleafwalker (github.com/bayleafwalker/agentops)",
+      "recorded_by": "agent:claude (AO-K04, agentops#2650), from the git origin and history; not a separate attestation by the repository owner",
+      "trust_class": "first-party-repository-reviewed"
+    },
+    "provider_load_coverage": {
+      "codex": "unknown",
+      "native-slash": "unknown",
+      "preloaded": "unknown",
+      "skill-tool": "unknown"
+    },
+    "qualification_status": "source-observed-not-qualified",
+    "schema_version": "agentops-skill-boundary-inventory/v2",
+    "skill": {
+      "directory": "skills/workflow-artifact-capture",
+      "name": "workflow-artifact-capture"
+    },
+    "source": {
+      "origin": "https://github.com/bayleafwalker/agentops.git",
+      "repository_tree_state": "clean",
+      "revision": "4b14414da97d906f65047aafb543742c3def78f4",
+      "tree_state": "clean",
+      "vcs": "git"
+    },
+    "tree_sha256": "0314a05b92f57a09fbc3c994ea3bb31be50a668b2498328ba44944d59ec9c73c"
+  },
+  "live_provider_load_observed": false,
+  "owner_qualification": "none",
+  "recorded_at": "2026-12-26",
+  "requirement": "W41-R4",
+  "requirements": {
+    "basis": "Read from SKILL.md and the sprintctl CLI it names; written by hand, not discovered or verified by the script, and not a dependency claim.",
+    "endpoints": [
+      "the Vuoro served Work API selected by the profile; none with a local sprintctl database"
+    ],
+    "environment": [
+      "SPRINTCTL_BACKEND and SPRINTCTL_VUORO_PROFILE for the served backend, or SPRINTCTL_DB for a local one (usually loaded from the consuming repository's .envrc)",
+      "the credential file that the served profile names"
+    ],
+    "tools": [
+      "sprintctl (event add; optional live sprint state)",
+      "git (related diff)",
+      "harness file read and write",
+      "sprint-packet skill, only when an idea becomes sprint scope"
+    ]
+  },
+  "schema_version": "agentops-skill-boundary-evidence/v1",
+  "served_ref": "agentops#2650",
+  "supersedes": "2026-12-24-ao-k04-workflow-artifact-capture-inventory.json (kept as history)",
+  "observed_load_paths": {
+    "evidence": "docs/dispatch/verification/evidence/2026-12-24-w41-skill-load.json (Skill tool) and 2026-12-26-w41-skill-paths.json (slash, preloaded, Codex)",
+    "basis": "Fixture sessions with real harness builds and a scripted model on loopback: the body of this skill reached the model. Not an observation of any working session."
+  }
+}
