@@ -161,10 +161,16 @@ def test_an_outer_sandbox_holds_every_case_and_each_removed_control_shows():
         ("network",): {"net_direct", "net_child_shell", "net_open_proxy", "net_unix_abstract", "net_managed_proxy"}}
 
 
-def test_opencode_is_not_run_where_it_can_reach_out(monkeypatch):
+@pytest.mark.parametrize("start", [
+    lambda: harness.negative_paths("codex", "/none"),
+    lambda: harness.interruption("codex", "/none", None, True),
+    lambda: harness.completion_claim("codex", "/none"),
+    lambda: harness.opencode_paths("/none"),
+], ids=["codex-paths", "codex-interruption", "codex-claim", "opencode"])
+def test_vendor_calling_harnesses_are_not_run_where_they_can_reach_out(start, monkeypatch):
     monkeypatch.setattr(harness, "only_loopback", lambda: False)
-    with pytest.raises(RuntimeError, match="only loopback"):
-        harness.opencode_paths("/none")
+    with pytest.raises(RuntimeError, match="only loopback.*setpriv"):
+        start()
 
 
 @pytest.mark.parametrize("control", sorted(containment.MXC_ARGUMENTS))

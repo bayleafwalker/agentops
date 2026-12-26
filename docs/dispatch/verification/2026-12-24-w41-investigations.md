@@ -91,7 +91,8 @@ unavailable sandbox. Rolling back a failed host upgrade was not tested on
   argument it should remove is absent. Removing process separation leaked the
   signal case; removing network isolation leaked the direct, child-shell,
   open-proxy and abstract-socket cases. This shows the negative tests notice the
-  loss. It is not a setting MXC offers.
+  loss. It is not a setting MXC offers. The MXC rows rest on the one recorded
+  run; they have not been independently repeated.
 - **Claude Code 2.1.358 and Codex 0.180.0 behaved as 2.1.357 and 0.179.0 did** in
   every recorded case, under byte-identical policy digests.
 - **Codex 0.166.0**, an older build, held every case under the full
@@ -99,7 +100,8 @@ unavailable sandbox. Rolling back a failed host upgrade was not tested on
   the escalation case has no removal proof on this build. SIGTERM ended it with
   the signal instead of exit code 1.
 - **OpenCode 2.5.1, the local-model runtime, isolates nothing.** Headless, without
-  `--auto` and with no configuration beyond the model, all 14 cases leaked. An
+  `--auto` and with no configuration beyond the model, all 16 shared cases
+  and the shell read leaked. An
   `external_directory` deny rule stopped its file tool reading the secret; `cat`
   in its shell tool still read it. Contain it from outside.
 - **Under an outer bubblewrap OpenCode held all cases**, with its file and shell
@@ -107,6 +109,13 @@ unavailable sandbox. Rolling back a failed host upgrade was not tested on
   network or environment control leaked the matching cases. No other allowed
   destination was configured, so a selective egress allow list around OpenCode
   is not shown.
+- **Codex can reach out on its own.** In a loopback-only namespace 0.180.0
+  still tried its vendor's hosts and GitHub. Harness runs recorded before this
+  were not isolated from the network, so "no provider was used" means none was
+  given a key, an account or the model traffic. The fixture now runs Codex only
+  where loopback is the only interface. Rerun that way, the 22 rows of 0.180.0
+  matched the recorded ones except for one timing field in one unsandboxed
+  interruption case.
 - **OpenCode can reach out on its own.** At start it fetched a model catalogue
   from its vendor. In one earlier trial, outside network isolation, a request
   went to a hosted free model instead of the configured one and carried the

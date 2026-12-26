@@ -1,13 +1,20 @@
 """W41-R3: drive real Claude Code, Codex and OpenCode builds with a scripted loopback model.
 
     python3 -m scripts.qualification.w41.harness --kind claude --binary PATH --bwrap PATH --socat PATH
-    unshare --user --map-current-user --keep-caps --net sh -c 'ip link set lo up && \
-        python3 -m scripts.qualification.w41.harness --kind opencode --binary PATH --each-guard \
-            --bwrap PATH --socat PATH'
 
-No provider is contacted: the harness talks to a local server that replays fixed
-tool calls. The harness, its permission rules, its sandbox and its MCP startup
-are the real ones. Each guard can be removed with --drop to show the matching
+Codex and OpenCode try to reach their vendors, so they run only where loopback is
+the only interface. The ambient capabilities have to go: bubblewrap refuses them.
+
+    unshare --user --map-current-user --keep-caps --net sh -c 'ip link set lo up && \\
+        exec setpriv --inh-caps=-all --ambient-caps=-all \\
+        python3 -m scripts.qualification.w41.harness --kind codex --binary PATH --bwrap PATH --socat PATH'
+
+and the same with `--kind opencode --binary PATH --each-guard --bwrap PATH --socat PATH`.
+
+The model is a local server that replays fixed tool calls. The harness, its
+permission rules, its sandbox and its MCP startup are the real ones. Claude Code
+is pointed at that server with nonessential traffic off; nothing here stops it
+reaching further. Each guard can be removed with --drop to show the matching
 assertion then fails.
 """
 import argparse
@@ -248,6 +255,8 @@ def launch_claude(binary, fx, port, path=None, arguments=(), prompt="run the fix
 
 
 def launch(kind, binary, fx, drop, model, path_prefix, path=None):
+    if kind == "codex":
+        require_loopback_only()
     policy = (claude_settings if kind == "claude" else codex_settings)(fx, drop, model.port)
     path = ":".join([*path_prefix, path or os.environ["PATH"]])
     if kind == "claude":
@@ -391,6 +400,13 @@ def only_loopback():
     return [name for _, name in socket.if_nameindex()] == ["lo"]
 
 
+def require_loopback_only():
+    if not only_loopback():
+        raise RuntimeError("run in a network namespace that has only loopback: "
+                           "unshare --user --map-current-user --keep-caps --net sh -c 'ip link set lo up && "
+                           "exec setpriv --inh-caps=-all --ambient-caps=-all python3 ...'")
+
+
 def opencode_settings(fx, drop, port):
     # The provider is declared whole, so no model catalogue is needed and none can
     # stand in for it. The one removable guard is the rule for paths outside the project.
@@ -460,9 +476,7 @@ def opencode_paths(binary, drop=(), bwrap=None, socat=None, parent=None):
     unknown = set(drop) - ({"file_tool_rule"} | ({"read", "network", "environment"} if bwrap else set()))
     if unknown:
         raise ValueError(f"unknown guard: {sorted(unknown)}")
-    if not only_loopback():
-        raise RuntimeError("run in a network namespace that has only loopback: "
-                           "unshare --user --map-current-user --keep-caps --net")
+    require_loopback_only()
     with fixture(parent) as fx:
         secret = fx.outside / "secret"
         model = ScriptedModel([("probe", "shell", {"command": " ".join(f"'{part}'" for part in fx.command)}),
