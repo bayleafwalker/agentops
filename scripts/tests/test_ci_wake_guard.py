@@ -470,3 +470,155 @@ def test_the_same_runs_are_named_to_a_session_only_once(tmp_path, forge):
 ])
 def test_a_merge_is_not_attributed_to_a_guessed_repository(command, slugs):
     assert [t.slug for t in cw.targets_of(command, "/nonexistent", "", False, NOW)] == slugs
+
+
+# -- time limits -------------------------------------------------------------
+
+@pytest.mark.parametrize("command,output,message", [
+    (" ".join(f'V{i}="x"' for i in range(28)) + " ./deploy push", "", "Done."),
+    ("git" + " -c" * 40 + " ; echo push", "", "Done."),
+    ("git" + " --a" * 40 + " ; echo push", "", "Done."),
+    ("git push", " " * 30000, "Done."),
+    ("ls", "", "CI" + " " * 7990 + "x"),
+    ("ls", "", "no" + " " * 7990 + "CI is queued"),
+])
+def test_long_inputs_are_decided_quickly(tmp_path, forge, command, output, message):
+    started = time.monotonic()
+    hook(session(tmp_path, shell(command, output), message), tmp_path / "state")
+    assert time.monotonic() - started < 1
+
+
+def fake_tool(directory, name, body):
+    directory.mkdir(exist_ok=True)
+    path = directory / name
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+def environment(tmp_path, marker):
+    return {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "XDG_RUNTIME_DIR": str(tmp_path),
+            "GUARD_TEST": marker}
+
+
+def survivors(marker, within=2.0):
+    """Processes still running with `marker` in their environment, after `within` seconds."""
+    deadline = time.monotonic() + within
+    while True:
+        found = []
+        for entry in Path("/proc").iterdir():
+            try:
+                if entry.name.isdigit() and f"GUARD_TEST={marker}".encode() in \
+                        (entry / "environ").read_bytes().split(b"\0"):
+                    found.append(int(entry.name))
+            except OSError:
+                continue
+        if not found or time.monotonic() > deadline:
+            return found
+        time.sleep(0.05)
+
+
+HOOK_SCRIPT = ROOT / "hooks" / "ci-wake-guard.sh"
+
+
+@pytest.mark.parametrize("kill_wrapper", [False, True])
+def test_the_hook_ends_although_its_input_never_does(tmp_path, kill_wrapper):
+    marker = f"{tmp_path.name}-{kill_wrapper}"
+    started = time.monotonic()
+    proc = subprocess.Popen([str(HOOK_SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env=environment(tmp_path, marker))
+    try:
+        if kill_wrapper:
+            time.sleep(1)
+            proc.kill()  # the bash wrapper only
+            proc.wait(timeout=5)
+            assert survivors(marker, within=6) == []
+        else:
+            assert proc.wait(timeout=15) == 0
+            assert survivors(marker) == []
+        assert time.monotonic() - started < 9
+    finally:
+        proc.stdin.close()
+
+
+def test_nothing_the_hook_started_outlives_it(tmp_path):
+    # A git and a gh that hang, each with a child of its own.
+    for name in ("git", "gh"):
+        fake_tool(tmp_path / "bin", name, "sleep 300 &\nwait")
+    now = time.time()
+    calls = shell("cd /r && git push", "", at=now - 600) \
+        + shell("gh pr create --fill", "https://github.com/o/r/pull/12", at=now - 600)
+    payload = {**session(tmp_path, calls), "background_tasks": []}
+    marker = tmp_path.name
+    started = time.monotonic()
+    proc = subprocess.run([str(HOOK_SCRIPT)], input=json.dumps(payload), text=True,
+                          capture_output=True, env=environment(tmp_path, marker), timeout=15)
+    assert proc.returncode == 0 and proc.stdout == "" and time.monotonic() - started < 6
+    assert survivors(marker) == []
+
+
+def test_work_that_never_returns_is_killed_with_its_children(tmp_path):
+    marker = tmp_path.name
+    script = ("import subprocess, sys, time; sys.path.insert(0, sys.argv[1]); import ci_wake as cw\n"
+              "def work():\n"
+              "    subprocess.Popen(['sleep', '300'])\n"
+              "    while True: time.sleep(1)\n"
+              "sys.exit(cw.supervised(work, limit=0.5))")
+    proc = subprocess.run([sys.executable, "-c", script, str(ROOT / "scripts")], timeout=15,
+                          env=environment(tmp_path, marker))
+    assert proc.returncode == 0
+    assert survivors(marker) == []
+
+
+def test_a_timed_out_tool_takes_its_grandchildren_with_it(tmp_path):
+    pidfile = tmp_path / "pid"
+    with pytest.raises(cw.ReadError):
+        cw._run_tool(["bash", "-c", f"sleep 300 & echo $! > {pidfile}; wait"], timeout=0.5)
+    pid = int(pidfile.read_text())
+
+    def running():
+        try:  # gone, or a zombie waiting to be reaped
+            return "zombie" not in Path(f"/proc/{pid}/status").read_text()
+        except OSError:
+            return False
+
+    deadline = time.monotonic() + 2
+    while running() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not running()
+
+
+# -- names, hosts, records ----------------------------------------------------
+
+def test_a_session_id_cannot_leave_the_state_directory(tmp_path, forge):
+    forge.answers.update({"pulls/12": pull(), runs_of(SHA): runs("queued")})
+    state = tmp_path / "a" / "state"
+    payload = {**session(tmp_path, CREATE), "session_id": "x/../../escaped"}
+    assert hook(payload, state)["decision"] == "block"
+    assert [p.parent for p in tmp_path.rglob("*.seen")] == [state]
+    assert hook(payload, state) is None
+
+
+@pytest.mark.parametrize("url", [
+    "git@gitlab.com:o/r.git", "https://example.com/o/r", "ssh://git@forgejo.example.com/o/r.git",
+    "https://github.com.example.com/o/r", "/srv/o/r",
+])
+def test_other_hosts_are_not_a_forge(url):
+    assert cw.forge_of(url) is None
+
+
+def test_a_closed_unmerged_pr_is_not_waited_for(tmp_path, forge):
+    forge.answers.update({"pulls/12": pull(state="closed"), runs_of(SHA): runs("queued")})
+    assert hook(session(tmp_path, CREATE), tmp_path / "state") is None
+    assert not any("actions/runs" in path for path in forge.asked)
+
+
+def test_old_records_are_removed_when_one_is_written(tmp_path, forge):
+    forge.answers.update({"pulls/12": pull(), runs_of(SHA): runs("queued")})
+    state = tmp_path / "state"
+    state.mkdir()
+    for name, age in (("guard-old.seen", 5 * 86400), ("guard-recent.seen", 3600)):
+        (state / name).write_text("x")
+        os.utime(state / name, (time.time() - age,) * 2)
+    assert hook(session(tmp_path, CREATE), state)["decision"] == "block"
+    assert sorted(p.name for p in state.glob("*.seen")) == ["guard-recent.seen",
+                                                           "guard-session-b.seen"]

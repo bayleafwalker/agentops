@@ -41,8 +41,10 @@ blocks only when the final message also says it is waiting for CI. A subagent's
 own pushes are in its own transcript and are not counted. Otherwise the message
 matters only when there is nothing to ask about or the forge does not answer in
 time: then a statement that names CI itself ("CI is queued", "waiting on CI", not
-"#4 is waiting for CI") blocks. The whole hook has about three
-seconds. It honours the payload's ``stop_hook_active``, so the next stop goes
+"#4 is waiting for CI") blocks. The git calls and forge lookups share three
+seconds, and after four the guard and everything it started are killed, which lets
+the stop through. A running Codex subagent is not detected: Codex lists no
+background work in its Stop event. It honours the payload's ``stop_hook_active``, so the next stop goes
 through; it is silent otherwise, and any error lets the stop go through.
 """
 from __future__ import annotations
@@ -178,16 +180,24 @@ def origin_repo() -> str:
     return proc.stdout.strip()
 
 
+# False inside the guard: its children stay in its process group, which is killed
+# as a whole when the guard is done or out of time.
+_OWN_GROUP = True
+
+
 def _run_tool(argv: list[str], timeout: float = 90) -> str:
     try:
         # Its own process group: credctl runs curl as a grandchild, which would hold
         # the pipes open past a timeout if only the child were killed.
         with subprocess.Popen(argv, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, start_new_session=True) as proc:
+                              stderr=subprocess.PIPE, start_new_session=_OWN_GROUP) as proc:
             try:
                 out, err = proc.communicate(timeout=timeout)
             except BaseException:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if _OWN_GROUP:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
                 raise
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReadError(f"{argv[0]}: {exc}") from None
@@ -526,13 +536,15 @@ def _alive(pid: int) -> bool:
 # Stop-hook guard: what this session touched (from its transcript)
 # ---------------------------------------------------------------------------
 
-BUDGET = 3.0  # seconds for the whole hook
+BUDGET = 3.0  # seconds shared by the git calls and forge lookups
+HARD_STOP = 4.0  # seconds after which the guard is killed, whatever it is doing
 RECENT = 6 * 3600  # older actions are left alone; a waiter's default timeout
 TAIL = 16 << 20  # bytes of transcript read, from its end
 MAX_TARGETS = 4
 NEW_PUSH = 120  # a commit this fresh with no run yet is not known to have none
 PENDING = {"queued", "blocked", "running"}
 DEFAULT_BRANCHES = {"main", "master"}
+SEEN_KEPT = 3 * 86400  # seconds a session's record of named runs is kept
 # A background command that will end, and wake the session, when CI does.
 POLLS_CI = re.compile(r"ci-wake(?!.* guard)|\bgh\s+(?:pr\s+(?:checks|view)|run)\b"
                       r"|\bfj\s[^;&|\n]*\bpr\s+status\b"
@@ -540,10 +552,13 @@ POLLS_CI = re.compile(r"ci-wake(?!.* guard)|\bgh\s+(?:pr\s+(?:checks|view)|run)\
 
 # A command that writes to a forge. Matched at a command position, also inside
 # `bash -c '...'`; a wrong match only costs a lookup.
-_AT = r"(?:^|[;&|('\"\n]|\$\()[ \t]*(?:\w+=(?:\"[^\"]*\"|'[^']*'|\S*)[ \t]+)*"
+# The alternatives of a repeated group never match the same text in two ways,
+# and the repeats are bounded: both decide how long a failed match takes.
+_VALUE = r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'])"  # one quoted part or character
+_AT = r"(?:^|[;&|('\"\n]|\$\()[ \t]*(?:\w+=" + _VALUE + r"*[ \t]+){0,8}"
 _REST = r"(?P<args>[^;&|\n'\")]*)"
-GIT_PUSH = re.compile(_AT + r"git(?P<opts>(?:[ \t]+-[Cc][ \t]+(?:\"[^\"]*\"|'[^']*'|\S+)"
-                      r"|[ \t]+--?[\w-]+(?:=\S+)?)*)[ \t]+push\b" + _REST)
+GIT_PUSH = re.compile(_AT + r"git(?P<opts>(?:[ \t]+-[Cc][ \t]+" + _VALUE + r"+"
+                      r"|[ \t]+(?!-[Cc](?![\w-]))-[\w-]+(?:=\S+)?){0,12})[ \t]+push\b" + _REST)
 PR_CREATE = re.compile(_AT + r"(?:gh|fj)[ \t]+pr[ \t]+create\b")
 PR_CHANGE = re.compile(_AT + r"(?:gh|fj)[ \t]+pr[ \t]+(?:merge|ready)\b"
                        r"(?P<args>(?:\"[^\"\n]*\"|'[^'\n]*'|[^;&|\n'\")])*)")
@@ -556,7 +571,7 @@ PR_URL = re.compile(r"https://([\w.-]+)/([\w.-]+/[\w.-]+)/pulls?/(\d+)")
 HINT = re.compile(r"push|\bpr\b|/pulls")
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
 # A ref line of `git push`: "abc..def main -> main", "* [new branch] x -> x".
-REF_LINE = re.compile(r"^(?:To (?P<to>\S+)|[ \t]*[+*]?[ \t]*(?:\[new (?:branch|tag)\]|"
+REF_LINE = re.compile(r"^(?:To (?P<to>\S+)|[ \t]*(?:[+*][ \t]*)?(?:\[new (?:branch|tag)\]|"
                       r"[0-9a-f]{7,40}\.\.\.?(?P<sha>[0-9a-f]{7,40}))[ \t]+\S+ -> (?P<dst>[^\s\"'}]+))",
                       re.M)
 
@@ -587,10 +602,16 @@ def forge_of(url: str) -> tuple[str, str] | None:
     return None
 
 
+_deadline = float("inf")  # the guard's, in time.monotonic()
+
+
 def _git(cwd: str, *args: str) -> str:
+    left = min(0.5, _deadline - time.monotonic())
+    if left <= 0:
+        return ""
     try:
         proc = subprocess.run(["git", "-C", cwd, *args], text=True, capture_output=True,
-                              timeout=0.5, stdin=subprocess.DEVNULL)
+                              timeout=left, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return proc.stdout.strip() if proc.returncode == 0 else ""
@@ -897,7 +918,7 @@ CI_WAITING = re.compile(
     r"(?:\s+(?:still|now|currently|just))?\s*:?\s+" + _STATE + r"\b"
     r"|\bCI\b[^.;]{0,40}?\b[1-9]\d*\s+(?:queued|pending|running)\b"
     r"|\bCI\b[^.;]{0,30}?\b(?:has|have)(?:n't|\s+not)\s+(?:yet\s+)?(?:started|finished|completed)\b"
-    r"|(?:^\W*|[,:(—]\s*|\bI(?:'|’)?m\s+|\bI am\s+|\bwe(?:'re|’re| are)\s+)"
+    r"|(?:^\W{0,20}|[,:(—]\s*|\bI(?:'|’)?m\s+|\bI am\s+|\bwe(?:'re|’re| are)\s+)"
     r"(?:(?:still|now|currently)\s+)?waiting\s+(?:on|for)\s+(?:(?:the|its|their|PR(?:\s*#?\d+)?(?:'s)?)\s+){0,2}CI\b",
     re.I)
 # "no CI is pending", "it was queued for an hour", "when CI is queued": not waiting now.
@@ -913,7 +934,8 @@ CLAUSE = re.compile(r"(?<=[^\d\s][.!?;])\s+|\n+")
 def says_ci_pending(text: str) -> bool:
     return any(CI_WAITING.search(clause) and not NOT_PENDING.search(clause)
                and "ci-wake" not in clause.lower()  # talk about the waiter itself
-               for clause in CLAUSE.split(FENCE.sub(" ", text)))
+               # Runs of blanks become one first: the patterns are quadratic in them.
+               for clause in CLAUSE.split(re.sub(r"[^\S\n]+", " ", FENCE.sub(" ", text))))
 
 
 def will_wake(tasks) -> bool:
@@ -941,6 +963,9 @@ def told_before(session: str, waiting: list[Waiting], state_dir: Path | None) ->
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("\n".join(sorted(seen | new)), encoding="utf-8")
+            for old in path.parent.glob("guard-*.seen"):
+                if old.stat().st_mtime < time.time() - SEEN_KEPT:
+                    old.unlink(missing_ok=True)
         except OSError:
             pass  # asking twice is the lesser fault
     return not new
@@ -975,8 +1000,9 @@ def guard_reason(tool: str, session: str, waiting: list[Waiting]) -> str:
 def guard(stdin, stdout, now: float | None = None, state_dir: Path | None = None) -> int:
     """Stop hook: block a turn that ends on pending CI without a waiter, once.
     Always exits 0; blocking is the JSON decision both tools read from stdout."""
+    global _deadline
     try:
-        deadline = time.monotonic() + BUDGET
+        deadline = _deadline = time.monotonic() + BUDGET
         now = time.time() if now is None else now
         payload = json.loads(stdin.read(4 << 20) or "null")
         if not isinstance(payload, dict) or payload.get("stop_hook_active"):
@@ -1004,6 +1030,42 @@ def guard(stdin, stdout, now: float | None = None, state_dir: Path | None = None
         stdout.flush()
     except Exception:  # noqa: BLE001 - a broken guard must never hold a session
         pass
+    finally:
+        _deadline = float("inf")
+    return 0
+
+
+def supervised(work: Callable[[], object], limit: float = HARD_STOP) -> int:
+    """Run `work` in a forked process group of its own, and kill the group when it
+    returns or after `limit` seconds, whatever it is doing: a regular expression
+    that never ends cannot be interrupted from inside. Always 0: the stop goes through."""
+    global _OWN_GROUP
+    sys.stdout.flush()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.setpgid(0, 0)
+            _OWN_GROUP = False
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(int(limit) + 1)  # should the parent be killed outright
+            work()
+            sys.stdout.flush()
+        finally:
+            os._exit(0)
+
+    def stop(*_args) -> None:
+        for kill in (os.killpg, os.kill):  # the child may not have its group yet
+            try:
+                kill(child, signal.SIGKILL)
+            except OSError:
+                pass
+
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda *_: (stop(), os._exit(0)))
+    deadline = time.monotonic() + limit
+    while os.waitpid(child, os.WNOHANG) == (0, 0) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    stop()  # the child if it is still there, and anything it left behind
     return 0
 
 
@@ -1059,7 +1121,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["guard"]:
-        return guard(sys.stdin, sys.stdout)
+        return supervised(lambda: guard(sys.stdin, sys.stdout))
     args = parser().parse_args(argv)
     if args.list:
         return list_waiters()
