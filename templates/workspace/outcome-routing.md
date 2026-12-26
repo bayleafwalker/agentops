@@ -65,9 +65,13 @@ plan or separate benchmark project is required to start using this practice.
   its exit wakes the session.
 - On the interim message, find out what holds the runner; the waiter keeps running.
 - A Stop hook enforces this in sessions that never read this rule:
-  `hooks/ci-wake-guard.sh` (`agentops ci-wake guard`). When a final message says CI is
-  pending and no waiter wakes the thread, it blocks the stop once and names the command
-  to start. If it is a false alarm, end the turn again: the second stop goes through.
+  `hooks/ci-wake-guard.sh` (`agentops ci-wake guard`). It asks the forge about the pull
+  requests the session opened or merged and the commits it pushed in the last six
+  hours. If a run is queued or running and no waiter wakes the thread, it blocks the
+  stop once and names the command to start; it names the same runs to a session only
+  once. When there is nothing to ask about or the forge does not answer, only a final
+  message that names CI as pending ("CI is queued") blocks. If it is a false alarm,
+  end the turn again: the second stop goes through.
 
 Details: `/projects/dev/agentops/docs/dispatch/model-routing.md`, section
 "Active dogfood practice (2026-11-04)". This instruction does not expand a session's
