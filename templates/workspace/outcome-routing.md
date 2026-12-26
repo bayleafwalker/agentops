@@ -69,9 +69,10 @@ plan or separate benchmark project is required to start using this practice.
   requests the session opened or merged and the commits it pushed in the last six
   hours. If a run is queued or running and no waiter wakes the thread, it blocks the
   stop once and names the command to start; it names the same runs to a session only
-  once. When there is nothing to ask about or the forge does not answer, only a final
-  message that names CI as pending ("CI is queued") blocks. If it is a false alarm,
-  end the turn again: the second stop goes through.
+  once. CI of a merge commit or of main blocks only when the final message also says
+  it is waiting for CI. When there is nothing to ask about or the forge does not
+  answer, only a message that names CI as pending ("CI is queued", "waiting on CI")
+  blocks. If it is a false alarm, end the turn again: the second stop goes through.
 
 Details: `/projects/dev/agentops/docs/dispatch/model-routing.md`, section
 "Active dogfood practice (2026-11-04)". This instruction does not expand a session's

@@ -118,6 +118,8 @@ def test_allows_unrelated_text(tmp_path, text):
 @pytest.mark.parametrize("text", [
     "Waiting on CI for PR 12.",
     "Still waiting for its CI.",
+    "Pushed the fix, waiting for CI.",
+    "I'm still waiting on CI now.",
     "CI is in progress; I'll report when it's green.",
     "The CI run 2870 is still pending.",
     "CI on the pin branch hasn't finished yet.",
@@ -138,6 +140,8 @@ def test_without_facts_blocks_statements_that_name_ci(tmp_path, text):
     "The workflow is waiting for the runner.",
     "Run 2870 is pending.",
     "I'll merge when CI is running green.",
+    "#389 is also waiting for CI.",
+    "The other session has a release signed and waiting on CI.",
     "After the push I'll open the PR, wait for CI and land it.",
 ])
 def test_without_facts_allows_words_that_do_not_name_ci(tmp_path, text):
@@ -290,11 +294,29 @@ def test_a_pushed_branch_is_resolved_by_the_forge(tmp_path, forge):
     assert f"agentops ci-wake --repo github:o/r --sha {SHA}" in reason
 
 
-def test_a_merged_pr_asks_about_the_merge_commit(tmp_path, forge):
+def test_a_merge_commit_blocks_only_when_the_message_says_it_waits(tmp_path, forge):
     forge.answers.update({"pulls/7": pull(merged=True, state="closed"),
                           runs_of(MERGE): runs("queued")})
     merge = shell("gh pr merge 7 --repo o/r --squash", "")
-    assert f"--sha {MERGE}" in hook(session(tmp_path, merge), tmp_path)["reason"]
+    assert hook(session(tmp_path, merge), tmp_path) is None
+    assert f"--sha {MERGE}" in hook(session(tmp_path, merge, QUEUED), tmp_path)["reason"]
+
+
+@pytest.mark.parametrize("branch", ["main", "master"])
+def test_the_default_branch_blocks_only_when_the_message_says_it_waits(tmp_path, forge, branch):
+    forge.answers.update({f"commits/{branch}": {"sha": SHA}, runs_of(SHA): runs("queued")})
+    push = shell("git push", f"To https://github.com/o/r.git\n * [new branch] x -> {branch}\n")
+    assert hook(session(tmp_path, push), tmp_path) is None
+    assert hook(session(tmp_path, push, QUEUED), tmp_path)["decision"] == "block"
+
+
+def test_a_branch_landed_on_main_by_fast_forward_is_quiet(tmp_path, forge):
+    forge.answers.update({"commits/fix/x": {"sha": SHA}, "commits/main": {"sha": SHA},
+                          runs_of(SHA): runs("queued")})
+    landed = shell("git push origin fix/x main",
+                   "To https://github.com/o/r.git\n * [new branch] fix/x -> fix/x\n"
+                   " * [new branch] main -> main\n")
+    assert hook(session(tmp_path, landed), tmp_path) is None
 
 
 def rollout(path, command, output):
@@ -317,7 +339,7 @@ def test_a_forgejo_push_in_a_codex_rollout(tmp_path, forge):
     path = tmp_path / "rollout.jsonl"
     rollout(path, "git push", "To ssh://git@forgejo-ssh.apps.kotona.app:2222/o/r.git\n"
                               "   1111111..abcdef12  main -> main\n")
-    payload = {**codex("Done."), "transcript_path": str(path)}
+    payload = {**codex(QUEUED), "transcript_path": str(path)}
     reason = hook(payload, tmp_path / "state")["reason"]
     assert f"--repo forgejo:o/r --sha {SHA} --wake-codex thread-a" in reason
 

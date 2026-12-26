@@ -35,10 +35,12 @@ session transcript for the pull requests this session opened or merged and the
 commits it pushed in the last six hours, asks the forge whether a run of theirs is
 queued or running, and if one is and no live waiter wakes this thread, blocks the
 stop once with the command to paste; it does not name the same runs to a session
-twice. A subagent's own pushes are in its own
-transcript and are not counted. The final message is read only when there is
-nothing to ask about or the forge does not answer in time; then only a statement
-that names CI itself ("CI is queued") blocks. The whole hook has about three
+twice. CI of a merge commit or of main/master usually needs no follow-up, so it
+blocks only when the final message also says it is waiting for CI. A subagent's
+own pushes are in its own transcript and are not counted. Otherwise the message
+matters only when there is nothing to ask about or the forge does not answer in
+time: then a statement that names CI itself ("CI is queued", "waiting on CI", not
+"#4 is waiting for CI") blocks. The whole hook has about three
 seconds. It honours the payload's ``stop_hook_active``, so the next stop goes
 through; it is silent otherwise, and any error lets the stop go through.
 """
@@ -57,7 +59,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
@@ -529,6 +531,7 @@ TAIL = 16 << 20  # bytes of transcript read, from its end
 MAX_TARGETS = 4
 NEW_PUSH = 120  # a commit this fresh with no run yet is not known to have none
 PENDING = {"queued", "blocked", "running"}
+DEFAULT_BRANCHES = {"main", "master"}
 
 # A command that writes to a forge. Matched at a command position, also inside
 # `bash -c '...'`; a wrong match only costs a lookup.
@@ -560,6 +563,7 @@ class Target:
     pr: int | None = None
     ref: str = ""  # commit hash (maybe short) or branch name
     when: float = 0
+    main: bool = False  # pushed to main or master
 
 
 def forge_of(url: str) -> tuple[str, str] | None:
@@ -618,7 +622,8 @@ def _pushed(command: str, m: re.Match, cwd: str, output: str, failed: bool,
         lines += 1
         where = forge_of(url or _git(here, "remote", "get-url", "--push", remote))
         if where:
-            found.append(Target(*where, ref=line.group("sha") or dst, when=when))
+            found.append(Target(*where, ref=line.group("sha") or dst, when=when,
+                                main=dst in DEFAULT_BRANCHES))
     if lines or failed or "failed to push" in output or "fatal: " in output:
         return found
     # A quiet push, or output not yet in: ask the checkout what was pushed.
@@ -629,7 +634,9 @@ def _pushed(command: str, m: re.Match, cwd: str, output: str, failed: bool,
     if direct:  # no remote-tracking ref: what was sent
         rev = spec.split(":")[0].lstrip("+") or "HEAD"
     sha = _git(here, "rev-parse", "--verify", rev) if where else ""
-    return [Target(*where, ref=sha, when=when)] if sha else []
+    if dst == "HEAD":
+        dst = _git(here, "rev-parse", "--abbrev-ref", "@{push}").split("/", 1)[-1]
+    return [Target(*where, ref=sha, when=when, main=dst in DEFAULT_BRANCHES)] if sha else []
 
 
 def targets_of(command: str, cwd: str, output: str, failed: bool, when: float) -> list[Target]:
@@ -798,6 +805,8 @@ class Waiting:
     what: str  # "github:o/r pull request 7"
     command: str
     runs: tuple[str, ...]  # the pending run ids
+    sha: str
+    quiet: bool  # merge commit or default branch: only if the message says so
 
 
 def guard_forge(kind: str, slug: str, deadline: float) -> Forge:
@@ -811,9 +820,10 @@ def guard_forge(kind: str, slug: str, deadline: float) -> Forge:
 def look_up(target: Target, forge: Forge, now: float) -> Waiting | None:
     """The pending CI of one target, None if it has none. ReadError: cannot tell."""
     name = f"{target.kind}:{target.slug}"
+    quiet = target.main
     if target.pr is not None:
         data = forge.read(f"pulls/{target.pr}")
-        merged = bool(data.get("merged"))
+        merged = quiet = bool(data.get("merged"))
         if data.get("state") == "closed" and not merged:
             return None
         sha = data.get("merge_commit_sha") if merged else (data.get("head") or {}).get("sha")
@@ -840,7 +850,8 @@ def look_up(target: Target, forge: Forge, now: float) -> Waiting | None:
     if not runs and now - target.when < NEW_PUSH:
         raise ReadError(f"no run yet for {name}")
     pending = tuple(f"{name}/{r.id}" for r in runs if r.state in PENDING)
-    return Waiting(what, f"agentops ci-wake --repo {name} {select}", pending) if pending else None
+    command = f"agentops ci-wake --repo {name} {select}"
+    return Waiting(what, command, pending, sha, quiet) if pending else None
 
 
 def look_up_all(targets: list[Target], deadline: float, now: float) -> tuple[list[Waiting], bool]:
@@ -860,8 +871,10 @@ def look_up_all(targets: list[Target], deadline: float, now: float) -> tuple[lis
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()) + 0.2)
     done = list(answers)
-    # A merge and the push of its branch can name one commit: keep one of each command.
-    waiting = {a.command: a for a in done if isinstance(a, Waiting)}
+    # A merge and a push can name one commit (a fast-forward landing): one of each
+    # command, and quiet if any of them is.
+    quiet = {a.sha for a in done if isinstance(a, Waiting) and a.quiet}
+    waiting = {a.command: replace(a, quiet=a.sha in quiet) for a in done if isinstance(a, Waiting)}
     return list(waiting.values()), any(isinstance(a, ReadError) for a in done)
 
 
@@ -879,7 +892,8 @@ CI_WAITING = re.compile(
     r"(?:\s+(?:still|now|currently|just))?\s*:?\s+" + _STATE + r"\b"
     r"|\bCI\b[^.;]{0,40}?\b[1-9]\d*\s+(?:queued|pending|running)\b"
     r"|\bCI\b[^.;]{0,30}?\b(?:has|have)(?:n't|\s+not)\s+(?:yet\s+)?(?:started|finished|completed)\b"
-    r"|\bwaiting\s+(?:on|for)\s+(?:(?:the|its|their|PR(?:\s*#?\d+)?(?:'s)?)\s+){0,2}CI\b",
+    r"|(?:^\W*|[,:(—]\s*|\bI(?:'|’)?m\s+|\bI am\s+|\bwe(?:'re|’re| are)\s+)"
+    r"(?:(?:still|now|currently)\s+)?waiting\s+(?:on|for)\s+(?:(?:the|its|their|PR(?:\s*#?\d+)?(?:'s)?)\s+){0,2}CI\b",
     re.I)
 # "no CI is pending", "it was queued for an hour", "when CI is queued": not waiting now.
 NOT_PENDING = re.compile(
@@ -970,10 +984,13 @@ def guard(stdin, stdout, now: float | None = None, state_dir: Path | None = None
         targets = recent_targets(transcript_of(payload, tool), str(payload.get("cwd") or "/"), now)
         # With nothing to ask about, the forge has no answer either: only the words are left.
         waiting, unknown = look_up_all(targets, deadline, now) if targets else ([], True)
+        says = isinstance(message, str) and says_ci_pending(message[-8000:])
+        if not says:
+            waiting = [w for w in waiting if not w.quiet]
         if waiting:
             if told_before(session, waiting, state_dir):
                 return 0
-        elif not (unknown and isinstance(message, str) and says_ci_pending(message[-8000:])):
+        elif not (unknown and says):
             return 0
         stdout.write(json.dumps({"decision": "block",
                                  "reason": guard_reason(tool, session, waiting)}) + "\n")
