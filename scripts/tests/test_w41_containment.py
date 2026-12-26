@@ -33,7 +33,8 @@ def label(row):
 @pytest.fixture(autouse=True)
 def recorded_runtime_root(monkeypatch):
     """Render for the store layout the evidence was recorded on."""
-    monkeypatch.setattr(containment, "runtime_roots", lambda: ["/nix/store"])
+    for module in (containment, harness):  # the harness holds its own name for it
+        monkeypatch.setattr(module, "runtime_roots", lambda: ["/nix/store"])
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces and abstract sockets")
