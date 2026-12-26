@@ -60,6 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
 
+from opencode_binary import host_opencode
 from workbench_desk import Desk
 import workbench_presence as presence
 
@@ -590,7 +591,10 @@ def menu_line(thread: Thread, now: float, home: str) -> str:
 # ---------------------------------------------------------------------------
 
 def resume_command(thread: Thread) -> list[str]:
-    return [*RESUME[thread.tool], thread.id]
+    command = [*RESUME[thread.tool], thread.id]
+    if thread.tool == "opencode":
+        command[0] = host_opencode()
+    return command
 
 
 def launch_command(thread: Thread, terminal: str = "kitty") -> list[str]:

@@ -56,7 +56,10 @@ Environment=XDG_CACHE_HOME=%C/opencode-inbox
 # Refuse to start without the password ($$ keeps systemd from expanding it into the
 # command line; the shell reads it from the environment).
 ExecStartPre=/bin/sh -c 'test -n "$${OPENCODE_SERVER_PASSWORD}"'
-ExecStart=/run/current-system/sw/bin/opencode serve --hostname 127.0.0.1 --port 4096
+# A wrapper may be installed as `opencode`. The service starts the original beside it
+# (`opencode-unsandboxed`): it passes its own settings, which a wrapper may not support,
+# and so does not get a wrapper's restrictions. Its own limits are the ones below.
+ExecStart=/bin/sh -c 'b=/run/current-system/sw/bin/opencode; [ -x "$$b-unsandboxed" ] && b="$$b-unsandboxed"; exec "$$b" serve --hostname 127.0.0.1 --port 4096'
 Restart=on-failure
 RestartSec=10
 

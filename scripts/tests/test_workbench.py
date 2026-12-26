@@ -334,7 +334,8 @@ def test_list_json_and_table_through_main(stores, home, capsys):
 def test_open_launches_kitty_in_the_folder_with_the_resume_command(stores, home, tool, make, expected, monkeypatch):
     cwd = folder(home, "p")
     make(stores, cwd)
-    monkeypatch.setattr(wb.shutil, "which", lambda exe: f"/bin/{exe}")
+    monkeypatch.setattr(wb.shutil, "which",
+                        lambda exe, path=None: None if exe == "opencode-unsandboxed" else f"/bin/{exe}")
     spawned = []
     key = f"{tool}:{expected[-1]}"
     assert wb.open_thread(stores, key, spawn=spawned.append) == 0

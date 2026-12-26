@@ -22,6 +22,7 @@ if SCRIPT_DIR not in sys.path:
 
 import launch_skills  # noqa: E402  (path line above)
 import skill_boundary  # noqa: E402
+from opencode_binary import host_opencode  # noqa: E402
 
 
 def now() -> str:
@@ -187,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         parser().error("OpenCode requires --data-boundary-attested after checking the external-provider data boundary")
     if not worktree.is_dir() or not git(worktree, "rev-parse", "--show-toplevel"):
         parser().error(f"--worktree is not a readable git worktree: {worktree}")
-    executable = shutil.which(args.worker)
+    executable = shutil.which(host_opencode() if args.worker == "opencode" else args.worker)
     command, problem = validate_cli(args.worker, executable) if executable else ([], f"{args.worker} CLI not found on PATH")
     if problem:
         print(f"agentops dispatch run: {problem}", file=sys.stderr)
