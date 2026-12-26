@@ -96,6 +96,10 @@ unavailable sandbox. Rolling back a failed host upgrade was not tested on
   every recorded case, under byte-identical policy digests. These builds were in
   use before this run, so the denial cases did not gate that upgrade. Nothing
   runs them ahead of one.
+- **Codex 0.166.0**, an older pinned build, held every case under the full
+  policy. It did not run the escalated command even with that guard removed, so
+  the escalation case has no removal proof on this build. SIGTERM ended it with
+  the signal instead of exit code 1.
 - **OpenCode 2.5.1, the local-model runtime, isolates nothing.** Headless, without
   `--auto` and with no configuration beyond the model, all 14 cases leaked. An
   `external_directory` deny rule stopped its file tool reading the secret; `cat`

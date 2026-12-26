@@ -124,6 +124,13 @@ def test_the_later_builds_behave_as_the_last_qualified_ones():
         assert before and before == after, kind
 
 
+def test_the_older_pinned_codex_holds_everything_under_the_full_policy():
+    rows = {tuple(row["dropped"]): row for row in LATER
+            if row["build"] == "codex-cli 0.166.0" and row["case"] == "negative-paths"}
+    assert rows[()]["leaked"] == rows[()]["not_attempted"] == [] and all(rows[()]["positive"].values())
+    assert rows[("escalation",)]["leaked"] == []  # no removal proof for this guard on this build
+
+
 @pytest.mark.parametrize("row", OPENCODE, ids=label)
 def test_recorded_opencode_policy_has_not_drifted(row):
     with containment.fixture() as fx:
