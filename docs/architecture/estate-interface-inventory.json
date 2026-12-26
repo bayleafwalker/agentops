@@ -9,12 +9,12 @@
   "Source search finds callers in source, not local copies or people. Only a boundary marked `known` has a complete consumer population.",
   "Consumers found anywhere else than in public source are counted, not listed.",
   "No owner has signed a disposition. EC-01 assigns them from the plan and the EC-00 decision.",
-  "EC-16 (frontier-weave#2749), EC-17 (aligned-equity#2750) and EC-20 (acceptance-lab#2753) could not be read in the tracker from their repositories."
+  "Interfaces added after 23 December were covered on 26 December; the repositories that had gained any are pinned at that day's revision. A consumer search is from 23 December unless its record gives another date."
  ],
  "withheld": {
   "repositories": 30,
   "boundaries": 53,
-  "consumer_groups": 33,
+  "consumer_groups": 43,
   "prior_records": 8
  },
  "repositories": [
@@ -30,7 +30,7 @@
    "owner": "vuoro",
    "visibility": "public",
    "forge": "github",
-   "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2"
+   "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1"
   },
   {
    "name": "sprintctl",
@@ -44,7 +44,7 @@
    "owner": "auditctl",
    "visibility": "public",
    "forge": "github",
-   "revision": "f15fc3cfb1ac22e6044e47fb28c2e09e2169005d"
+   "revision": "ebe2bc9d8c33ea90e743ce6cab35baa94a1f62b1"
   },
   {
    "name": "cred-broker-public",
@@ -105,7 +105,7 @@
    "owner": "acceptance-lab",
    "visibility": "public",
    "forge": "github",
-   "revision": "530e030abf6392ebdbfc2bd139a42b5668b2f240"
+   "revision": "c181000e7d25da55c75d60ee00e59d6b0d821dd4"
   },
   {
    "name": "homelab-analytics",
@@ -814,11 +814,11 @@
    "owner": "vuoro",
    "name": "Service HTTP API: handshake, catalog, invoke",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-service/src/vuoro_service/app.py",
-      "sha256": "6d5058b700fae574ce30dedcd3ff580bbde51700fd6b8e87e82a2a26497e1aee"
+      "sha256": "7b10a45acfcca893995c9ab76fe511a2f03a2e813817669377d59f43417bffd6"
      },
      {
       "path": "contracts/http/main.tsp",
@@ -829,7 +829,9 @@
      "packages/vuoro-service/src/vuoro_service/app.py",
      "packages/vuoro-service/src/vuoro_service/composition.py",
      "entry:vuoro-service",
-     "entry:vuoro"
+     "entry:vuoro",
+     "packages/vuoro-service/contracts/main.tsp",
+     "packages/vuoro-service/generated/*.schema.json"
     ]
    },
    "live_observation": {
@@ -845,11 +847,17 @@
       "kind": "source",
       "evidence": "agentops:docs/architecture/2026-09-27-agentic-ecosystem-and-split-horizon.md",
       "migration_owner": "vuoro-cloud#2741"
+     },
+     {
+      "name": "vuoro-client strict transport",
+      "kind": "source",
+      "evidence": "vuoro:packages/vuoro-client/src/vuoro_client/strict.py",
+      "migration_owner": "vuoro#2737"
      }
     ]
    },
    "supported_versions": "client protocol 1",
-   "contract": "HTTP/JSON: GET /api/meta/v1/handshake, GET /api/catalog/v1, POST /api/invoke/v1",
+   "contract": "HTTP/JSON: GET /api/meta/v1/handshake, GET /api/catalog/v1, POST /api/invoke/v1; a second, opt-in strict route set (/api/strict/v1) with a generated contract, off by default",
    "authentication": "Bearer identity resolved by the Vuoro service; authority and repository scope are checked per operation.",
    "protected_target": "Composed domain operations",
    "authority_and_persistence": "The operation owner: sprintctl, auditctl or the Vuoro knowledge domain",
@@ -885,7 +893,7 @@
    "owner": "vuoro",
    "name": "Health, metrics, diagnostics and tenant runtime maps",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-service/src/vuoro_service/ops/diagnostic-result-v1.schema.json",
@@ -954,11 +962,11 @@
    "owner": "vuoro",
    "name": "MCP edge tools for work",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-mcp-edge/src/vuoro_mcp_edge/server.py",
-      "sha256": "b74ef5245a8171ee7de57f4078a1105768dd39ae2f9e98b48678882ea6690128"
+      "sha256": "6e462c7a8779b210ea7d7d462d42f4ccd61b5d6c9155c1619b3819b1e4f7ba21"
      }
     ],
     "covers": [
@@ -1018,11 +1026,11 @@
    "owner": "vuoro",
    "name": "vuoro-client Python transport",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-client/src/vuoro_client/client.py",
-      "sha256": "9374b914d6b7dab856d546711a3dca0d46cc99b88fec15601906440d12215684"
+      "sha256": "84320eae11e67ff08b40f1b0ad8d68d4655d767a53b826111fd57266c6e25f2f"
      },
      {
       "path": "packages/vuoro-client/src/vuoro_client/profile.schema.json",
@@ -1122,7 +1130,7 @@
    "owner": "vuoro",
    "name": "Adapter kit and schema runtime for domain owners",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-adapter-kit/pyproject.toml",
@@ -1219,7 +1227,7 @@
    "owner": "vuoro",
    "name": "Canonical TypeSpec contracts and generated formats",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "contracts/main.tsp",
@@ -1235,7 +1243,9 @@
      "contracts/http/main.tsp",
      "contracts/primitives/main.tsp",
      "packages/vuoro-contracts/src/vuoro_contracts/formats/*.schema.json",
-     "tools/*.schema.json"
+     "tools/*.schema.json",
+     "contracts/domain/*.tsp",
+     "packages/vuoro-contracts/domain_tests/typing.tsp"
     ]
    },
    "live_observation": {
@@ -1257,11 +1267,16 @@
       "kind": "source",
       "evidence": "agentops:scripts/repository_delivery.py",
       "migration_owner": "agentops#2742"
+     },
+     {
+      "name": "auditctl evidence contract",
+      "kind": "source",
+      "evidence": "auditctl:contracts/evidence/main.tsp"
      }
     ]
    },
    "supported_versions": "vuoro-contracts 0.2.0",
-   "contract": "TypeSpec sources, generated JSON Schema, integrity and operation-manifest formats",
+   "contract": "TypeSpec sources, generated JSON Schema, integrity and operation-manifest formats; shared domain types that other owners import",
    "authentication": "unknown",
    "protected_target": "unknown",
    "authority_and_persistence": "vuoro",
@@ -1280,12 +1295,69 @@
    "prior_records": []
   },
   {
+   "id": "vuoro:commitment-budget",
+   "repository": "vuoro",
+   "owner": "vuoro",
+   "name": "Commitment budget owner operations and its operator command",
+   "source": {
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
+    "evidence": [
+     {
+      "path": "packages/vuoro-budget/contracts/main.tsp",
+      "sha256": "291e1137c7015d1d8f8f6deb300ba9095aed363b9043a5190d0c665456317211"
+     },
+     {
+      "path": "packages/vuoro-budget/src/vuoro_budget/cli.py",
+      "sha256": "befdb889c26defc0716be4ce370d910831cde244073809027c1eca89671ca4b8"
+     }
+    ],
+    "covers": [
+     "entry:vuoro-budget",
+     "packages/vuoro-budget/contracts/main.tsp",
+     "packages/vuoro-budget/generated/*.schema.json"
+    ]
+   },
+   "live_observation": {
+    "state": "recorded-privately"
+   },
+   "producer": "vuoro",
+   "consumers": {
+    "population": "source-search-only",
+    "basis": "Searched for callers in the source of the repositories listed here, 2026-12-26. Copies and callers elsewhere were not counted.",
+    "known": [
+     {
+      "name": "sovite commitment budget adapter",
+      "kind": "source",
+      "evidence": "sovite:sovite/vuoro_commitment_budget.py"
+     }
+    ]
+   },
+   "supported_versions": "vuoro-budget 0.1.2",
+   "contract": "TypeSpec contract with generated schema and clients; operations composed into the service; CLI vuoro-budget",
+   "authentication": "Served operations: the Vuoro service identity. The command: the database role.",
+   "protected_target": "Commitment budgets and reservations",
+   "authority_and_persistence": "vuoro-budget (PostgreSQL commitment schema)",
+   "data_class": "Budgets, reservations and reported cost",
+   "retention": "unknown",
+   "delivery": "Released package; served only when a service manifest pins its adapter",
+   "traffic": "Not measured.",
+   "required_outcome": "The interface keeps its own contract; its owner answers for compatibility.",
+   "disposition": "retain",
+   "rationale": "Generated from the canonical TypeSpec contract from its first release, so there is nothing to replace.",
+   "target_package": "unknown",
+   "generated_projection": "unknown",
+   "compatibility_window": "not-applicable: retained",
+   "implementation_item": "none needed: retained",
+   "cutover": "not-applicable: retained",
+   "prior_records": []
+  },
+  {
    "id": "vuoro:operator-requests",
    "repository": "vuoro",
    "owner": "vuoro",
    "name": "Operator request contract",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "contracts/operator-requests/main.tsp",
@@ -1358,7 +1430,7 @@
    "owner": "vuoro",
    "name": "Internal MCP server of the Managed Agents poller",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-worker/src/vuoro_worker/mcp_server.py",
@@ -1413,7 +1485,7 @@
    "owner": "vuoro",
    "name": "Protected reconciler for accepted effect intents",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-reconciler/pyproject.toml",
@@ -1471,7 +1543,7 @@
    "owner": "vuoro",
    "name": "Host-local CI and release workflow observations",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-workflow/pyproject.toml",
@@ -1525,7 +1597,7 @@
    "owner": "vuoro",
    "name": "Knowledge resolution and workspace store",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-knowledge/pyproject.toml",
@@ -1533,11 +1605,11 @@
      },
      {
       "path": "packages/vuoro-workspace/pyproject.toml",
-      "sha256": "8d1b807f5bc2d1b2b4cf22d195998d071adc0bdc8a58e83777014edc2cf400c7"
+      "sha256": "26709aca7114c566980959b50d514fe4918ded293110a1e8316586db13a66c21"
      },
      {
       "path": "knowledge.toml",
-      "sha256": "f212528ec0f2856e37f9dc6d28f674ca32d63177563ac21b29fa2b765ea4b05a"
+      "sha256": "9c4ed54f7266582b72a56b90faa4d51d1abec170b066d83a1426008d1aedae76"
      }
     ],
     "covers": [
@@ -1602,7 +1674,7 @@
    "owner": "vuoro",
    "name": "Evidence reducer and its ingress edges",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "document": ".project/sources/20-portfolio-disposition.md"
@@ -1664,7 +1736,7 @@
    "owner": "vuoro",
    "name": "Vendored MCP schema and strict client",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "scripts/mcp_schema/2026-07-28.schema.json",
@@ -1710,11 +1782,11 @@
    "owner": "vuoro",
    "name": "Released wheels, service image and composition pins",
    "source": {
-    "revision": "cfcfba362659ed04eaf24c40f005df5ac0b2e3c2",
+    "revision": "cb3f78ab080febfe62c3074594fa5199cb38ddc1",
     "evidence": [
      {
       "path": "packages/vuoro-service/composition/lane-adapter-pins.json",
-      "sha256": "6cad9780fd4e2f7e0da3dcb32412e2583d1318247f099b4166c7f05e91014a82"
+      "sha256": "82183184a811106d95e539cffcd0b9212d6c83d8e165f125ca0473dd082c4c43"
      }
     ]
    },
@@ -1776,18 +1848,18 @@
    "owner": "auditctl",
    "name": "Audit event envelope in daily NDJSON shards",
    "source": {
-    "revision": "f15fc3cfb1ac22e6044e47fb28c2e09e2169005d",
+    "revision": "ebe2bc9d8c33ea90e743ce6cab35baa94a1f62b1",
     "evidence": [
      {
       "document": "docs/plans/2026-09-17-target-state.md"
      },
      {
       "path": "auditctl/ndjson.py",
-      "sha256": "825d90613f8f2b68f8346a2d31cfe4b7002eec65ed67ca1c2ee9ade3a36ca2aa"
+      "sha256": "677f6723a0242fa4a536c49fda29b0d0514a67da018749a37b006f8a90b71cf0"
      },
      {
       "path": "auditctl/validation.py",
-      "sha256": "6481b1270c79192686659426700f42ce388602bcce1209cb3e0ad9a252e5c0de"
+      "sha256": "362742a7f7d8f10d0a94903e5e11290d9fbbfb87c75da9d5c53067d01e113cc4"
      }
     ]
    },
@@ -1859,11 +1931,11 @@
    "owner": "auditctl",
    "name": "auditctl command line",
    "source": {
-    "revision": "f15fc3cfb1ac22e6044e47fb28c2e09e2169005d",
+    "revision": "ebe2bc9d8c33ea90e743ce6cab35baa94a1f62b1",
     "evidence": [
      {
       "path": "auditctl/cli.py",
-      "sha256": "b9205299e0073c74876c627e32372eb6bb3db8d1312aae0714e8b828d44f05c7"
+      "sha256": "2b9e8f8433edd735de97c3145b0e866e69ac40f0f8c39ee6886f9683906feb18"
      }
     ],
     "covers": [
@@ -1923,19 +1995,21 @@
    "owner": "auditctl",
    "name": "Central audit ingest and read operations",
    "source": {
-    "revision": "f15fc3cfb1ac22e6044e47fb28c2e09e2169005d",
+    "revision": "ebe2bc9d8c33ea90e743ce6cab35baa94a1f62b1",
     "evidence": [
      {
       "path": "auditctl/vuoro_adapter.py",
-      "sha256": "b833dd8a1860ecf73464a6c9052d7d04bbd0d63f6d620b1bf07b80237e91f244"
+      "sha256": "ce1eb76bcd96387e929572356c19ac0c26d772d8133d9a8f444db1bec4b2a7cd"
      },
      {
       "path": "auditctl/central.py",
-      "sha256": "a98c27c4ea6020957801bb4601535fddf99b805792be84243acdac67d30dc24d"
+      "sha256": "d3ba483216f95cf20230aa18ba775c6dc98cb9ad40a3d4f4bd2c0f675279c420"
      }
     ],
     "covers": [
-     "entry:auditctl-central-schema"
+     "entry:auditctl-central-schema",
+     "auditctl/evidence_contract/*.schema.json",
+     "contracts/retained/*.schema.json"
     ]
    },
    "live_observation": {
@@ -1983,7 +2057,7 @@
    "owner": "auditctl",
    "name": "Git hooks that record commits and merges",
    "source": {
-    "revision": "f15fc3cfb1ac22e6044e47fb28c2e09e2169005d",
+    "revision": "ebe2bc9d8c33ea90e743ce6cab35baa94a1f62b1",
     "evidence": [
      {
       "path": "hooks/post-commit",
@@ -3993,7 +4067,7 @@
    "owner": "acceptance-lab",
    "name": "acceptlab command line, scenario schemas and event store",
    "source": {
-    "revision": "530e030abf6392ebdbfc2bd139a42b5668b2f240",
+    "revision": "c181000e7d25da55c75d60ee00e59d6b0d821dd4",
     "evidence": [
      {
       "path": "pyproject.toml",
@@ -6449,6 +6523,14 @@
       "homelab-gitops-template.dispatch.json"
      ],
      "count": 1
+    },
+    {
+     "repository": "acceptance-lab",
+     "owner": "acceptance-lab",
+     "covers": [
+      "acceptance-lab.dispatch.json"
+     ],
+     "count": 1
     }
    ]
   },
@@ -6793,17 +6875,17 @@
  ],
  "counts": {
   "repositories_listed": 44,
-  "boundaries": 95,
-  "family_members": 82,
+  "boundaries": 96,
+  "family_members": 83,
   "dispositions": {
    "migrate": 21,
    "adapt": 38,
-   "retain": 36,
+   "retain": 37,
    "retire": 0
   },
   "consumer_population": {
    "known": 2,
-   "source-search-only": 42,
+   "source-search-only": 43,
    "unknown": 51
   },
   "retirement_candidates_blocked": 9,
