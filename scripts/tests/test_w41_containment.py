@@ -124,7 +124,7 @@ def test_the_later_builds_behave_as_the_last_qualified_ones():
         assert before and before == after, kind
 
 
-def test_the_older_pinned_codex_holds_everything_under_the_full_policy():
+def test_the_older_codex_holds_everything_under_the_full_policy():
     rows = {tuple(row["dropped"]): row for row in LATER
             if row["build"] == "codex-cli 0.166.0" and row["case"] == "negative-paths"}
     assert rows[()]["leaked"] == rows[()]["not_attempted"] == [] and all(rows[()]["positive"].values())

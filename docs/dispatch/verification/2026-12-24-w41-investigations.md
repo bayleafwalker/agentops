@@ -93,10 +93,8 @@ unavailable sandbox. Rolling back a failed host upgrade was not tested on
   open-proxy and abstract-socket cases. This shows the negative tests notice the
   loss. It is not a setting MXC offers.
 - **Claude Code 2.1.358 and Codex 0.180.0 behaved as 2.1.357 and 0.179.0 did** in
-  every recorded case, under byte-identical policy digests. These builds were in
-  use before this run, so the denial cases did not gate that upgrade. Nothing
-  runs them ahead of one.
-- **Codex 0.166.0**, an older pinned build, held every case under the full
+  every recorded case, under byte-identical policy digests.
+- **Codex 0.166.0**, an older build, held every case under the full
   policy. It did not run the escalated command even with that guard removed, so
   the escalation case has no removal proof on this build. SIGTERM ended it with
   the signal instead of exit code 1.
