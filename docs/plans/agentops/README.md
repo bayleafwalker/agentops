@@ -151,18 +151,9 @@ Historical Vuoro served-substrate direction (ratified 2026-07-21):
   operator-approved Group A contract for transient claim proofs, authenticated
   claim context, retry sidecars, parity, and proofless-recovery separation.
 
-Vuoro phase-1 comparison study (drafted 2026-07-22, independent of the
-implementation backlog above):
-
-- `vuoro-phase1-study-corpus.md` - source material: per-capability-slice
-  system/reading assignments (primary / reference / domain).
-- `vuoro-phase1-study-prompt-template.md` - source material: the
-  functional-investigation prompt template and method.
-- `vuoro-phase1-study-backlog.md` - derived item backlog (35 items across
-  primary investigations, reference reads, domain reading, and the
-  cross-cutting shelf), sourcing status, and suggested execution order.
-  sprintctl registration is deferred pending the same endpoint blocker as
-  `vuoro-continuation-blockers-2026-07-22.md`.
+The [phase-one comparison](vuoro-phase1-study-backlog.md) was
+[cancelled in December](../../decisions/2026-12-26-execution-alternatives.md). The corpus
+and prompt template remain historical references.
 
 Implemented dispatch contracts:
 

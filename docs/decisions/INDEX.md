@@ -6,6 +6,8 @@ last_verified: 2026-11-07
 
 # Decision index
 
+[December execution alternatives](2026-12-26-execution-alternatives.md) governs execution sourcing, lane capacity, settlement and investment limits.
+
 This page records which decisions are in force and which are superseded. It
 covers the agentops target state and its amendments, EC-00, shared dispatch
 mechanics, and the standing rulings that sit in dated plans. Where documents

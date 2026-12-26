@@ -695,11 +695,11 @@
     "last_verified": "2026-11-07"
   },
   "docs/plans/agentops/vuoro-phase1-study-backlog.md": {
-    "status": "proposed",
+    "status": "archived",
     "owner": "agentops (default-assigned 2026-11-07)",
     "work_ref": null,
     "successor": null,
-    "last_verified": "2026-11-07"
+    "last_verified": "2026-12-26"
   },
   "docs/plans/agentops/vuoro-phase1-study-corpus.md": {
     "status": "reference",
