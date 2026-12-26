@@ -30,11 +30,22 @@ or was cancelled, 2 timed out or no run appeared, 3 CI status could not be read.
 
 ``agentops ci-wake guard`` is a Stop hook for Codex and Claude Code. A written rule
 does not reach a long-lived thread that read its instructions before the rule
-existed, so the guard checks each turn's end instead: when the final message says
-CI is queued, pending or running and no live waiter wakes this thread, it blocks
-the stop once and tells the agent how to start one. It honours the payload's
-``stop_hook_active``, so the next stop goes through; it is silent otherwise, and any
-error lets the stop go through.
+existed, so the guard checks each turn's end instead, from facts: it reads the
+session transcript for the pull requests this session opened or merged and the
+commits it pushed in the last six hours, unless something will bring the session
+back anyway (a waiter, a running subagent, a background command that polls CI), asks the forge whether a run of theirs is
+queued or running, and if one is and no live waiter wakes this thread, blocks the
+stop once with the command to paste; it does not name the same runs to a session
+twice. CI of a merge commit or of main/master usually needs no follow-up, so it
+blocks only when the final message also says it is waiting for CI. A subagent's
+own pushes are in its own transcript and are not counted. Otherwise the message
+matters only when there is nothing to ask about or the forge does not answer in
+time: then a statement that names CI itself ("CI is queued", "waiting on CI", not
+"#4 is waiting for CI") blocks. The git calls and forge lookups share three
+seconds, and after four the guard and everything it started are killed, which lets
+the stop through. A running Codex subagent is not detected: Codex lists no
+background work in its Stop event. It honours the payload's ``stop_hook_active``, so the next stop goes
+through; it is silent otherwise, and any error lets the stop go through.
 """
 from __future__ import annotations
 
@@ -43,13 +54,15 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
@@ -167,18 +180,35 @@ def origin_repo() -> str:
     return proc.stdout.strip()
 
 
-def _run_tool(argv: list[str]) -> str:
+# False inside the guard: its children stay in its process group, which is killed
+# as a whole when the guard is done or out of time.
+_OWN_GROUP = True
+
+
+def _run_tool(argv: list[str], timeout: float = 90) -> str:
     try:
-        proc = subprocess.run(argv, text=True, capture_output=True, timeout=90)
+        # Its own process group: credctl runs curl as a grandchild, which would hold
+        # the pipes open past a timeout if only the child were killed.
+        with subprocess.Popen(argv, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=_OWN_GROUP) as proc:
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except BaseException:
+                if _OWN_GROUP:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+                raise
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReadError(f"{argv[0]}: {exc}") from None
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip().splitlines()
+        detail = (err or out).strip().splitlines()
         raise ReadError(f"{argv[0]} exited {proc.returncode}: {detail[-1][:200] if detail else ''}")
-    return proc.stdout
+    return out
 
 
-def forgejo_reader(web: str, slug: str) -> Callable[[str], dict]:
+def forgejo_reader(web: str, slug: str,
+                   timeout: Callable[[], float] = lambda: 90) -> Callable[[str], dict]:
     def read(path: str) -> dict:
         url = f"{web}/api/v1/repos/{slug}/{path}"
         token = os.environ.get("FORGEJO_TOKEN")
@@ -186,14 +216,14 @@ def forgejo_reader(web: str, slug: str) -> Callable[[str], dict]:
             req = urllib.request.Request(url, headers={"Accept": "application/json",
                                                        "Authorization": f"token {token}"})
             try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
+                with urllib.request.urlopen(req, timeout=timeout()) as resp:
                     return json.load(resp)
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 raise ReadError(f"{url}: {exc}") from None
         out = _run_tool(["credctl", "exec", "repo.read", "--repository", f"forgejo:{slug}", "--",
                          "bash", "-c",
                          'curl -fsS --max-time 60 -H "Authorization: token $FJ_TOKEN" "$1"',
-                         "_", url])
+                         "_", url], timeout())
         try:
             return json.loads(out)
         except ValueError as exc:
@@ -201,9 +231,10 @@ def forgejo_reader(web: str, slug: str) -> Callable[[str], dict]:
     return read
 
 
-def github_reader(slug: str) -> Callable[[str], dict]:
+def github_reader(slug: str,
+                  timeout: Callable[[], float] = lambda: 90) -> Callable[[str], dict]:
     def read(path: str) -> dict:
-        out = _run_tool(["gh", "api", f"repos/{slug}/{path}"])
+        out = _run_tool(["gh", "api", f"repos/{slug}/{path}"], timeout())
         try:
             return json.loads(out)
         except ValueError as exc:
@@ -502,99 +533,539 @@ def _alive(pid: int) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Stop-hook guard
+# Stop-hook guard: what this session touched (from its transcript)
 # ---------------------------------------------------------------------------
 
-# A sentence counts as "CI is pending" when it names CI and a waiting state. The
-# terms stay narrow on purpose: a false block costs a turn, a miss costs hours.
-CI_TERM = re.compile(
-    r"\bCI\b|\bchecks?\b|\bpipelines?\b|\bworkflows?\b|\bflake[- ]checks?\b"
-    r"|\brunners?\b|\bruns?\s+#?\d+\b|\bpublish(?:-image)?\s+(?:job|run)s?\b", re.I)
-PENDING_STATE = re.compile(
-    r"\bqueued\b|\bpending\b|\bin\s+(?:the\s+)?queue\b|\bin\s+progress\b"
-    r"|\b(?:is|are|still|now)\s+running\b|\bwaiting\s+(?:on|for)\b"
-    r"|\b(?:has|have)(?:n't|\s+not)\s+(?:yet\s+)?(?:started|finished|completed)\b"
-    r"|\bnot\s+(?:yet\s+)?(?:started|finished|complete|completed|done)\b"
-    r"|\byet\s+to\s+(?:start|finish|complete|run)\b", re.I)
-# "no CI is pending", "it was queued for an hour": not waiting now.
+BUDGET = 3.0  # seconds shared by the git calls and forge lookups
+HARD_STOP = 4.0  # seconds after which the guard is killed, whatever it is doing
+RECENT = 6 * 3600  # older actions are left alone; a waiter's default timeout
+TAIL = 16 << 20  # bytes of transcript read, from its end
+MAX_TARGETS = 4
+NEW_PUSH = 120  # a commit this fresh with no run yet is not known to have none
+PENDING = {"queued", "blocked", "running"}
+DEFAULT_BRANCHES = {"main", "master"}
+SEEN_KEPT = 3 * 86400  # seconds a session's record of named runs is kept
+# A background command that will end, and wake the session, when CI does.
+POLLS_CI = re.compile(r"ci-wake(?!.* guard)|\bgh\s+(?:pr\s+(?:checks|view)|run)\b"
+                      r"|\bfj\s[^;&|\n]*\bpr\s+status\b"
+                      r"|actions/(?:runs|tasks)|commits/[^/\s]+/status")
+
+# A command that writes to a forge. Matched at a command position, also inside
+# `bash -c '...'`; a wrong match only costs a lookup.
+# The alternatives of a repeated group never match the same text in two ways,
+# and the repeats are bounded: both decide how long a failed match takes.
+_VALUE = r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'])"  # one quoted part or character
+_AT = r"(?:^|[;&|('\"\n]|\$\()[ \t]*(?:\w+=" + _VALUE + r"*[ \t]+){0,8}"
+_REST = r"(?P<args>[^;&|\n'\")]*)"
+GIT_PUSH = re.compile(_AT + r"git(?P<opts>(?:[ \t]+-[Cc][ \t]+" + _VALUE + r"+"
+                      r"|[ \t]+(?!-[Cc](?![\w-]))-[\w-]+(?:=\S+)?){0,12})[ \t]+push\b" + _REST)
+PR_CREATE = re.compile(_AT + r"(?:gh|fj)[ \t]+pr[ \t]+create\b")
+PR_CHANGE = re.compile(_AT + r"(?:gh|fj)[ \t]+pr[ \t]+(?:merge|ready)\b"
+                       r"(?P<args>(?:\"[^\"\n]*\"|'[^'\n]*'|[^;&|\n'\")])*)")
+REPO_FLAG = re.compile(r"(?:^|\s)(?:--repo(?:sitory)?|-R)(?:[ \t]+|=)[\"']?"
+                       r"(?:(forgejo|github):)?([\w.-]+/[\w.-]+)?")
+# `R=owner/name` and the like, so `-R $R` is read as what it says.
+ASSIGNED = re.compile(r"(?:^|[;\n]|&&)[ \t]*(\w+)=([\"']?)([\w./:-]+)\2(?=[ \t]*(?:[;\n]|&&|$))")
+API_MERGE = re.compile(r"/pulls/(\d+)/merge\b")
+PR_URL = re.compile(r"https://([\w.-]+)/([\w.-]+/[\w.-]+)/pulls?/(\d+)")
+HINT = re.compile(r"push|\bpr\b|/pulls")
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
+# A ref line of `git push`: "abc..def main -> main", "* [new branch] x -> x".
+REF_LINE = re.compile(r"^(?:To (?P<to>\S+)|[ \t]*(?:[+*][ \t]*)?(?:\[new (?:branch|tag)\]|"
+                      r"[0-9a-f]{7,40}\.\.\.?(?P<sha>[0-9a-f]{7,40}))[ \t]+\S+ -> (?P<dst>[^\s\"'}]+))",
+                      re.M)
+
+
+@dataclass(frozen=True)
+class Target:
+    kind: str
+    slug: str
+    pr: int | None = None
+    ref: str = ""  # commit hash (maybe short) or branch name
+    when: float = 0
+    main: bool = False  # pushed to main or master
+
+
+def forge_of(url: str) -> tuple[str, str] | None:
+    """(kind, OWNER/NAME) of a remote or web URL on GitHub or our Forgejo, else None."""
+    m = re.match(r"^(?:(?:https?|ssh|git)://)?(?:[^@/\s]+@)?([\w.-]+)(?::\d+)?[:/]+"
+                 r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+    if not m:
+        return None
+    host, slug = m.group(1).lower(), m.group(2)
+    home = urllib.parse.urlsplit(os.environ.get("AGENTOPS_FORGEJO_URL", FORGEJO_URL)).hostname or ""
+    if host == "github.com" or host.startswith("github-"):  # an ssh alias
+        return "github", slug
+    domain = home.split(".", 1)[-1]
+    if host == home or (host.startswith("forgejo") and host.split(".", 1)[-1] == domain):
+        return "forgejo", slug
+    return None
+
+
+_deadline = float("inf")  # the guard's, in time.monotonic()
+
+
+def _git(cwd: str, *args: str) -> str:
+    left = min(0.5, _deadline - time.monotonic())
+    if left <= 0:
+        return ""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, *args], text=True, capture_output=True,
+                              timeout=left, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _directory(command: str, upto: int, opts: str, cwd: str) -> str:
+    """Where a command ran: its last `cd` before the match, then any `git -C`."""
+    moves = re.findall(r"(?:^|[;&|(\n'\"])[ \t]*cd[ \t]+(\"[^\"]*\"|'[^']*'|[^\s;&|)'\"]+)",
+                       command[:upto])[-1:]
+    moves += re.findall(r"-C[ \t]+(\"[^\"]*\"|'[^']*'|\S+)", opts)
+    for move in moves:
+        cwd = os.path.join(cwd, os.path.expanduser(move.strip("\"'")))
+    return cwd
+
+
+def _pushed(command: str, m: re.Match, cwd: str, output: str, failed: bool,
+            when: float) -> list[Target]:
+    args = m.group("args").split()
+    if {"--dry-run", "-n", "--delete", "-d"} & set(args):
+        return []
+    here = _directory(command, m.start("opts"), m.group("opts"), cwd)
+    words = [a for a in args if not a.startswith("-") and ">" not in a]
+    remote = words[0] if words else "origin"
+    direct = remote if forge_of(remote) else None  # pushed to a URL, not a remote name
+    found, url, lines = [], None, 0
+    for line in REF_LINE.finditer(output):
+        if line.group("to"):
+            url = line.group("to")
+            continue
+        dst = line.group("dst")
+        # Without a "To" line (output cut by `tail`), leave fetch output alone.
+        if url is None and (dst.startswith(remote + "/") or re.search(r"\b(fetch|pull)\b", command)):
+            continue
+        lines += 1
+        where = forge_of(url or _git(here, "remote", "get-url", "--push", remote))
+        if where:
+            found.append(Target(*where, ref=line.group("sha") or dst, when=when,
+                                main=dst in DEFAULT_BRANCHES))
+    if lines or failed or "failed to push" in output or "fatal: " in output:
+        return found
+    # A quiet push, or output not yet in: ask the checkout what was pushed.
+    where = forge_of(url or direct or _git(here, "remote", "get-url", "--push", remote))
+    spec = words[1] if len(words) > 1 else "HEAD"
+    dst = spec.split(":")[-1].removeprefix("refs/heads/")
+    rev = "@{push}" if dst == "HEAD" else f"refs/remotes/{remote}/{dst}"
+    if direct:  # no remote-tracking ref: what was sent
+        rev = spec.split(":")[0].lstrip("+") or "HEAD"
+    sha = _git(here, "rev-parse", "--verify", rev) if where else ""
+    if dst == "HEAD":
+        dst = _git(here, "rev-parse", "--abbrev-ref", "@{push}").split("/", 1)[-1]
+    return [Target(*where, ref=sha, when=when, main=dst in DEFAULT_BRANCHES)] if sha else []
+
+
+def targets_of(command: str, cwd: str, output: str, failed: bool, when: float) -> list[Target]:
+    """The pull requests and pushed commits one shell command touched."""
+    command = HEREDOC.sub(r"\3", command.replace("\\\n", " "))
+    for name, _, value in ASSIGNED.findall(command):
+        command = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _: value, command)
+    found: list[Target] = []
+    for m in GIT_PUSH.finditer(command):
+        found += _pushed(command, m, cwd, output, failed, when)
+
+    def urls(text: str) -> None:
+        for host, slug, number in PR_URL.findall(text):
+            where = forge_of(f"https://{host}/{slug}")
+            if where:
+                found.append(Target(*where, pr=int(number), when=when))
+
+    posted = re.search(r"/pulls(?![\w/])", command) and re.search(r"-X ?POST|--data|\s-d\s", command)
+    if PR_CREATE.search(command) or posted:
+        urls(output)
+    for m in PR_CHANGE.finditer(command):
+        args = m.group("args")
+        number = re.search(r"(?:^|[ \t])#?(\d+)(?=[ \t]|$)", args)
+        if not number:
+            urls(args)
+            continue
+        flag = REPO_FLAG.search(args)
+        if flag:  # named, but perhaps by something unreadable: do not guess
+            where = (flag.group(1) or "github", flag.group(2)) if flag.group(2) else None
+        else:
+            where = forge_of(_git(_directory(command, m.start("args"), "", cwd),
+                                  "remote", "get-url", "origin"))
+        if where:
+            found.append(Target(*where, pr=int(number.group(1)), when=when))
+    api = API_MERGE.search(command)
+    if api and "POST" in command:
+        path = re.search(r"/repos/([\w.-]+/[\w.-]+)/pulls/", command)
+        flag = REPO_FLAG.search(command)
+        slug = path.group(1) if path else flag.group(2) if flag else None
+        if slug:
+            kind = "github" if "api.github.com" in command else "forgejo"
+            found.append(Target(kind, slug, pr=int(api.group(1)), when=when))
+    return found
+
+
+def _text(content) -> str:
+    """The text of a tool result, in either tool's shape."""
+    if isinstance(content, list):
+        content = "\n".join(str(c.get("text") or "") for c in content if isinstance(c, dict))
+    return content if isinstance(content, str) else ""
+
+
+def _codex_commands(item: dict) -> list[tuple[str, str]]:
+    """(command, workdir) pairs of a Codex tool call."""
+    if item.get("type") == "function_call":
+        try:
+            args = json.loads(item.get("arguments") or "{}")
+            command = args.get("cmd") or args.get("command") or ""
+        except (ValueError, AttributeError):
+            return []
+        if isinstance(command, list):
+            shell = command[1:2] in (["-c"], ["-lc"])
+            command = command[-1] if shell else " ".join(map(str, command))
+        return [(str(command), str(args.get("workdir") or ""))] if command else []
+    # custom_tool_call "exec": JavaScript calling tools.exec_command({cmd: ..., workdir: ...})
+    source = str(item.get("input") or "")
+    found = []
+    for m in re.finditer(r"\bcmd[\"']?\s*:\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
+                         r"|`(?:[^`\\]|\\.)*`)", source):
+        literal = m.group(1)
+        try:
+            command = json.loads(literal) if literal[0] == '"' else \
+                literal[1:-1].replace("\\n", "\n").replace("\\'", "'")
+        except ValueError:
+            continue
+        workdir = re.search(r"\bworkdir[\"']?\s*:\s*[\"']([^\"']+)", source)
+        found.append((command, workdir.group(1) if workdir else ""))
+    return found
+
+
+def shell_calls(lines: Iterable[bytes], cwd: str):
+    """(command, cwd, output, failed, when) for the shell calls in Claude Code or
+    Codex transcript lines. Subagent (sidechain) entries are not this session's."""
+    calls: dict[str, tuple[list[tuple[str, str]], float]] = {}
+    for raw in lines:
+        is_call = (b'"tool_use"' in raw or b'_call"' in raw) and \
+            (b"push" in raw or b"pr " in raw or b"/pulls" in raw)
+        is_result = bool(calls) and (b'"tool_result"' in raw or b'_call_output"' in raw)
+        if not (is_call or is_result):
+            continue
+        try:
+            entry = json.loads(raw)
+            if entry.get("isSidechain"):
+                continue
+            item = entry.get("payload")
+            if isinstance(item, dict):  # Codex rollout
+                blocks = [item]
+            else:
+                content = entry["message"]["content"]
+                blocks = content if isinstance(content, list) else []
+            when = stamp(entry.get("timestamp"))
+            for block in blocks:
+                kind = block.get("type")
+                if kind in ("tool_use", "function_call", "custom_tool_call") and when:
+                    if kind == "tool_use":
+                        command = (block.get("input") or {}).get("command")
+                        found = [(command, "")] if isinstance(command, str) else []
+                    else:
+                        found = _codex_commands(block)
+                    found = [(c, os.path.join(str(entry.get("cwd") or cwd), w))
+                             for c, w in found if HINT.search(c)]
+                    if found:
+                        key = block.get("id") if kind == "tool_use" else block.get("call_id")
+                        calls[str(key)] = (found, when)
+                elif kind in ("tool_result", "function_call_output", "custom_tool_call_output"):
+                    key = str(block.get("tool_use_id") or block.get("call_id"))
+                    if key not in calls:
+                        continue
+                    found, started = calls.pop(key)
+                    output = _text(block.get("content", block.get("output")))
+                    if kind != "tool_result":  # Codex nests the streams in JSON
+                        output = re.sub(r'"(?:output|stdout)":\s*"', "\n",
+                                        output.replace("\\n", "\n"))
+                    for command, where in found:
+                        yield command, where, output, bool(block.get("is_error")), started
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+
+
+def transcript_of(payload: dict, tool: str) -> Path | None:
+    path = payload.get("transcript_path")
+    if isinstance(path, str) and path:
+        return Path(path)
+    session = payload["session_id"]
+    if tool != "codex" or not re.fullmatch(r"[0-9a-f-]{36}", session):
+        return None
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    return next(home.glob(f"sessions/*/*/*/rollout-*-{session}.jsonl"), None)
+
+
+def recent_targets(path: Path | None, cwd: str, now: float) -> list[Target]:
+    """What the session touched lately, newest first, at most MAX_TARGETS."""
+    if path is None or not path.is_file():
+        return []
+    with path.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - TAIL))
+        lines = handle.read(TAIL).split(b"\n")
+    found: dict[tuple, Target] = {}
+    for command, where, output, failed, when in shell_calls(lines[size > TAIL:], cwd):
+        if now - when > RECENT:
+            continue
+        for t in targets_of(command, where, output, failed, when):
+            key = (t.kind, t.slug, t.pr, t.ref)
+            found.pop(key, None)  # keep the order of the latest touch
+            found[key] = t
+    return list(found.values())[::-1][:MAX_TARGETS]
+
+
+# ---------------------------------------------------------------------------
+# Stop-hook guard: what the forge says about it
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Waiting:
+    what: str  # "github:o/r pull request 7"
+    command: str
+    runs: tuple[str, ...]  # the pending run ids
+    sha: str
+    quiet: bool  # merge commit or default branch: only if the message says so
+
+
+def guard_forge(kind: str, slug: str, deadline: float) -> Forge:
+    def left() -> float:
+        return max(0.05, deadline - time.monotonic())
+    web = os.environ.get("AGENTOPS_FORGEJO_URL", FORGEJO_URL).rstrip("/")
+    read = forgejo_reader(web, slug, left) if kind == "forgejo" else github_reader(slug, left)
+    return Forge(kind, slug, read)
+
+
+def look_up(target: Target, forge: Forge, now: float) -> Waiting | None:
+    """The pending CI of one target, None if it has none. ReadError: cannot tell."""
+    name = f"{target.kind}:{target.slug}"
+    quiet = target.main
+    if target.pr is not None:
+        data = forge.read(f"pulls/{target.pr}")
+        merged = quiet = bool(data.get("merged"))
+        if data.get("state") == "closed" and not merged:
+            return None
+        sha = data.get("merge_commit_sha") if merged else (data.get("head") or {}).get("sha")
+        what = f"{name} pull request {target.pr}"
+        select = f"--sha {sha}" if merged else f"--pr {target.pr}"
+        if merged:
+            what += f" (merge commit {str(sha)[:8]})"
+    else:
+        sha = target.ref
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            if ".." in sha or not re.fullmatch(r"[\w./-]+", sha):
+                return None
+            if target.kind == "github":
+                sha = forge.read(f"commits/{sha}").get("sha")
+            elif re.fullmatch(r"[0-9a-f]{7,39}", sha):
+                sha = forge.read(f"git/commits/{sha}").get("sha")
+            else:
+                branch = forge.read(f"branches/{urllib.parse.quote(sha)}")
+                sha = (branch.get("commit") or {}).get("id")
+        what, select = f"{name} commit {str(sha)[:8]}", f"--sha {sha}"
+    if not re.fullmatch(r"[0-9a-f]{40}", str(sha)):
+        raise ReadError(f"no commit for {name}")
+    runs = forge.runs_for_sha(sha)
+    if not runs and now - target.when < NEW_PUSH:
+        raise ReadError(f"no run yet for {name}")
+    pending = tuple(f"{name}/{r.id}" for r in runs if r.state in PENDING)
+    command = f"agentops ci-wake --repo {name} {select}"
+    return Waiting(what, command, pending, sha, quiet) if pending else None
+
+
+def look_up_all(targets: list[Target], deadline: float, now: float) -> tuple[list[Waiting], bool]:
+    """Ask about all targets in parallel; also say whether any could not be answered."""
+    answers: list = [ReadError("timed out")] * len(targets)
+
+    def ask(i: int, t: Target) -> None:
+        try:
+            answers[i] = look_up(t, guard_forge(t.kind, t.slug, deadline), now)
+        except Exception as exc:  # noqa: BLE001 - counted as "cannot tell"
+            answers[i] = ReadError(type(exc).__name__)
+
+    threads = [threading.Thread(target=ask, args=(i, t), daemon=True)
+               for i, t in enumerate(targets)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()) + 0.2)
+    done = list(answers)
+    # A merge and a push can name one commit (a fast-forward landing): one of each
+    # command, and quiet if any of them is.
+    quiet = {a.sha for a in done if isinstance(a, Waiting) and a.quiet}
+    waiting = {a.command: replace(a, quiet=a.sha in quiet) for a in done if isinstance(a, Waiting)}
+    return list(waiting.values()), any(isinstance(a, ReadError) for a in done)
+
+
+# ---------------------------------------------------------------------------
+# Stop-hook guard: the decision
+# ---------------------------------------------------------------------------
+
+# The fallback, for when the forge cannot be asked: only a statement that names CI
+# itself. "check", "run" and "workflow" alone mean too many other things.
+_STATE = (r"(?:queued|pending|running|in\s+(?:the\s+)?queue|in\s+progress"
+          r"|not\s+(?:yet\s+)?(?:started|finished|completed?|done))")
+CI_WAITING = re.compile(
+    r"\bCI\b(?:\s+(?:run|job|build|check|workflow|pipeline)s?(?:\s+#?\d+)?)?"
+    r"(?:\s+(?:on|for|of)\s+(?:PR\s*)?[\w#./-]+)?(?:\s+(?:is|are))?"
+    r"(?:\s+(?:still|now|currently|just))?\s*:?\s+" + _STATE + r"\b"
+    r"|\bCI\b[^.;]{0,40}?\b[1-9]\d*\s+(?:queued|pending|running)\b"
+    r"|\bCI\b[^.;]{0,30}?\b(?:has|have)(?:n't|\s+not)\s+(?:yet\s+)?(?:started|finished|completed)\b"
+    r"|(?:^\W{0,20}|[,:(—]\s*|\bI(?:'|’)?m\s+|\bI am\s+|\bwe(?:'re|’re| are)\s+)"
+    r"(?:(?:still|now|currently)\s+)?waiting\s+(?:on|for)\s+(?:(?:the|its|their|PR(?:\s*#?\d+)?(?:'s)?)\s+){0,2}CI\b",
+    re.I)
+# "no CI is pending", "it was queued for an hour", "when CI is queued": not waiting now.
 NOT_PENDING = re.compile(
     r"\b(?:no|nothing|none|never|isn't|aren't|wasn't|weren't|was|were|been|no\s+longer)"
     r"\b(?:\W+\w+){0,3}?\W+(?:queued|pending|running|in\s+(?:the\s+)?queue|in\s+progress"
-    r"|waiting)\b", re.I)
+    r"|waiting)\b|\b(?:if|when|whenever|unless)\b[^,]*\bCI\b", re.I)
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
-# Sentences and lines. Not at colons: "CI status: 2 pending" is one statement. Not
-# after a digit, so a "1." list marker stays with its item.
+# Sentences and lines. Not at colons: "CI status: 2 pending" is one statement.
 CLAUSE = re.compile(r"(?<=[^\d\s][.!?;])\s+|\n+")
-LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
 
 
 def says_ci_pending(text: str) -> bool:
-    heading = False  # under a line like "CI status:", its list items speak of CI
-    for clause in CLAUSE.split(FENCE.sub(" ", text)):
-        item = bool(LIST_ITEM.match(clause))
-        if "ci-wake" in clause.lower():
-            heading = False
-            continue  # the agent talks about the waiter; whether one runs is checked apart
-        names_ci = bool(CI_TERM.search(clause))
-        if (names_ci or (heading and item)) and PENDING_STATE.search(clause) \
-                and not NOT_PENDING.search(clause):
-            return True
-        if clause.rstrip().rstrip("*_").endswith(":"):
-            heading = names_ci or (heading and item)
-        elif not item:
-            heading = False
-    return False
+    return any(CI_WAITING.search(clause) and not NOT_PENDING.search(clause)
+               and "ci-wake" not in clause.lower()  # talk about the waiter itself
+               # Runs of blanks become one first: the patterns are quadratic in them.
+               for clause in CLAUSE.split(re.sub(r"[^\S\n]+", " ", FENCE.sub(" ", text))))
 
 
-def background_waiter(tasks) -> bool:
-    """Claude Code lists the session's background commands in its Stop event; a running
-    `agentops ci-wake` there wakes the session even if it recorded no thread."""
+def will_wake(tasks) -> bool:
+    """Claude Code lists the session's in-flight background work in its Stop event. A
+    subagent (or a workflow of them) wakes the session when it ends, and so does a
+    command that polls CI. A dev server or a disk watcher says nothing about CI."""
     return isinstance(tasks, list) and any(
-        isinstance(t, dict) and t.get("status") == "running"
-        and "ci-wake" in str(t.get("command") or "") and " guard" not in str(t.get("command"))
+        isinstance(t, dict) and t.get("status") in ("running", "pending")
+        and (t.get("type") in ("subagent", "workflow")
+             or POLLS_CI.search(str(t.get("command") or "")))
         for t in tasks)
 
 
-def guard_reason(tool: str, session: str) -> str:
-    head = ("agentops ci-wake guard: your last message says CI is still pending, and no "
-            "`agentops ci-wake` waiter is registered for this "
-            f"{'thread' if tool == 'codex' else 'session'}, so nothing will bring it back "
-            "when CI finishes. Before you end the turn, start one")
-    pick = ("Choose the runs with --pr N, --run ID (repeatable) or --sha SHA, and pass "
-            "--repo forgejo:OWNER/NAME or github:OWNER/NAME unless the CI belongs to the "
-            "origin of your working directory.")
-    if tool == "codex":
-        how = (" with escalation (it needs network and the user systemd manager); it "
-               "detaches at once and queues a message into this thread when the runs finish:\n"
-               f"  agentops ci-wake --repo forgejo:OWNER/NAME --pr N --wake-codex {session}")
+def told_before(session: str, waiting: list[Waiting], state_dir: Path | None) -> bool:
+    """Whether every pending run has been named to this session already; remember them.
+    A session that ended its turn anyway has decided, so it is not asked again."""
+    name = re.sub(r"[^\w-]", "_", session)
+    path = (state_dir or STATE_DIR) / f"guard-{name}.seen"
+    try:
+        seen = set(path.read_text(encoding="utf-8").split())
+    except OSError:
+        seen = set()
+    new = {run for w in waiting for run in w.runs} - seen
+    if new:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(sorted(seen | new)), encoding="utf-8")
+            for old in path.parent.glob("guard-*.seen"):
+                if old.stat().st_mtime < time.time() - SEEN_KEPT:
+                    old.unlink(missing_ok=True)
+        except OSError:
+            pass  # asking twice is the lesser fault
+    return not new
+
+
+def guard_reason(tool: str, session: str, waiting: list[Waiting]) -> str:
+    who = "thread" if tool == "codex" else "session"
+    suffix = f" --wake-codex {session}" if tool == "codex" else ""
+    how = ("with escalation (it needs network and the user systemd manager); it detaches at "
+           "once and queues a message into this thread when the runs finish" if tool == "codex"
+           else "as a background command (Bash with run_in_background); its exit wakes this "
+                "session")
+    none = (f"no `agentops ci-wake` waiter is registered for this {who}, "
+            "so nothing will bring it back")
+    if waiting:
+        head = (f"agentops ci-wake guard: CI is queued or running for work this {who} pushed, "
+                f"opened or merged, and {none}:\n"
+                + "\n".join(f"- {w.what}: {len(w.runs)} run(s) pending" for w in waiting))
+        commands = "\n".join(f"  {w.command}{suffix}" for w in waiting)
+        tail = ("If this CI needs no follow-up, end the turn; this guard does not ask about these "
+                "runs again.")
     else:
-        how = (" as a background command (Bash with run_in_background); its exit wakes this "
-               "session:\n  agentops ci-wake --repo forgejo:OWNER/NAME --pr N")
-    return (f"{head}{how}\n{pick}\nIf no CI is actually pending, end the turn; this guard "
-            "does not stop it twice.")
+        head = f"agentops ci-wake guard: your last message says CI is still pending, and {none}."
+        commands = (f"  agentops ci-wake --repo forgejo:OWNER/NAME --pr N{suffix}\n"
+                    "Choose the runs with --pr N, --run ID (repeatable) or --sha SHA, and pass "
+                    "--repo forgejo:OWNER/NAME or github:OWNER/NAME unless the CI belongs to "
+                    "the origin of your working directory.")
+        tail = "If no CI is actually pending, end the turn; this guard does not stop it twice."
+    return f"{head}\nBefore you end the turn, start a waiter {how}:\n{commands}\n{tail}"
 
 
 def guard(stdin, stdout, now: float | None = None, state_dir: Path | None = None) -> int:
     """Stop hook: block a turn that ends on pending CI without a waiter, once.
     Always exits 0; blocking is the JSON decision both tools read from stdout."""
+    global _deadline
     try:
+        deadline = _deadline = time.monotonic() + BUDGET
+        now = time.time() if now is None else now
         payload = json.loads(stdin.read(4 << 20) or "null")
         if not isinstance(payload, dict) or payload.get("stop_hook_active"):
             return 0
         message, session = payload.get("last_assistant_message"), payload.get("session_id")
-        if not isinstance(message, str) or not isinstance(session, str) or not session:
-            return 0
-        if not says_ci_pending(message[-8000:]):
+        if not isinstance(session, str) or not session:
             return 0
         tool = "codex" if "turn_id" in payload else "claude"
-        if live_waiter(f"{tool}:{session}", time.time() if now is None else now, state_dir) \
-                or background_waiter(payload.get("background_tasks")):
+        if live_waiter(f"{tool}:{session}", now, state_dir) \
+                or will_wake(payload.get("background_tasks")):
+            return 0
+        targets = recent_targets(transcript_of(payload, tool), str(payload.get("cwd") or "/"), now)
+        # With nothing to ask about, the forge has no answer either: only the words are left.
+        waiting, unknown = look_up_all(targets, deadline, now) if targets else ([], True)
+        says = isinstance(message, str) and says_ci_pending(message[-8000:])
+        if not says:
+            waiting = [w for w in waiting if not w.quiet]
+        if waiting:
+            if told_before(session, waiting, state_dir):
+                return 0
+        elif not (unknown and says):
             return 0
         stdout.write(json.dumps({"decision": "block",
-                                 "reason": guard_reason(tool, session)}) + "\n")
+                                 "reason": guard_reason(tool, session, waiting)}) + "\n")
         stdout.flush()
     except Exception:  # noqa: BLE001 - a broken guard must never hold a session
         pass
+    finally:
+        _deadline = float("inf")
+    return 0
+
+
+def supervised(work: Callable[[], object], limit: float = HARD_STOP) -> int:
+    """Run `work` in a forked process group of its own, and kill the group when it
+    returns or after `limit` seconds, whatever it is doing: a regular expression
+    that never ends cannot be interrupted from inside. Always 0: the stop goes through."""
+    global _OWN_GROUP
+    sys.stdout.flush()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.setpgid(0, 0)
+            _OWN_GROUP = False
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(int(limit) + 1)  # should the parent be killed outright
+            work()
+            sys.stdout.flush()
+        finally:
+            os._exit(0)
+
+    def stop(*_args) -> None:
+        for kill in (os.killpg, os.kill):  # the child may not have its group yet
+            try:
+                kill(child, signal.SIGKILL)
+            except OSError:
+                pass
+
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda *_: (stop(), os._exit(0)))
+    deadline = time.monotonic() + limit
+    while os.waitpid(child, os.WNOHANG) == (0, 0) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    stop()  # the child if it is still there, and anything it left behind
     return 0
 
 
@@ -650,7 +1121,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["guard"]:
-        return guard(sys.stdin, sys.stdout)
+        return supervised(lambda: guard(sys.stdin, sys.stdout))
     args = parser().parse_args(argv)
     if args.list:
         return list_waiters()
