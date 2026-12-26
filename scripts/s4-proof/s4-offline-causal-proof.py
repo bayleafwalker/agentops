@@ -28,6 +28,9 @@ from psycopg.rows import dict_row
 from sprintctl import pg
 from auditctl.central_schema import migrate as audit_migrate
 
+sys.path.insert(0, str(Path(__file__).parent))  # isolated mode leaves the script's own folder out
+import s4_absorb_gate  # noqa: E402
+
 PYTHON = sys.executable
 ROOT = Path(tempfile.mkdtemp(prefix='s4-offline-causal-', dir='/tmp'))
 ROOT.chmod(0o700)
@@ -48,7 +51,7 @@ def record_failure(exc_type, exc, traceback):
 sys.excepthook = record_failure
 # Capture the exact executing source before any fixture operations.
 RECEIPTS['harness_sha256'] = {}
-for source in (Path(__file__), Path(__file__).with_name('s4-offline-causal-pg.sh'),PINS_PATH):
+for source in (Path(__file__), Path(__file__).with_name('s4-offline-causal-pg.sh'),Path(s4_absorb_gate.__file__),PINS_PATH):
     payload = source.read_bytes()
     target = PACKET / source.name
     target.write_bytes(payload)
@@ -208,6 +211,12 @@ track = pg.get_or_create_track(store, sprint, 'proof')
 ITEM = pg.create_work_item(store, sprint, track, 'Correct harmless fixture text')
 REVISION = pg.item_release_revision(store, ITEM)
 store.conn.close()
+# The released composition also requires its knowledge domain. Prepare it as a
+# deployment does: owner CLI as migration role, plain DML for the runtime role.
+command([str(Path(PYTHON).parent / 'vuoro-workspace'), 'migrate', '--dsn', dsn('s4_knowledge_migration', 's4_seed_disposable'), '--schema', 'knowledge'])
+with psycopg.connect(dsn('s4_knowledge_migration', 's4_seed_disposable')) as c:
+    c.execute('GRANT USAGE ON SCHEMA knowledge TO s4_knowledge_runtime')
+    c.execute('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA knowledge TO s4_knowledge_runtime')
 for role in ('s4_work_runtime', 's4_audit_runtime'):
     with psycopg.connect(dsn(role, 's4_seed_disposable')) as c:
         c.execute('SELECT 1')
@@ -226,6 +235,10 @@ token = secrets.token_hex(32)
 write(ROOT / 'identities.json', {'schema_version': 'vuoro-identities/v1', 'identities': {token: {'actor': REPO, 'environment': 's4-disposable', 'principal_id': 'fixture:s4-fixture:0', 'workspace_id': 's4-disposable', 'repo_ids': [REPO], 'authorities': ['work:read', 'work:write', 'work:evidence', 'work:batch', 'work.effect.propose']}}})
 identities = json.loads((ROOT/'identities.json').read_text())
 identities['identities'][editor_token] = {'actor':'s4-fixture-editor','environment':'s4-disposable','principal_id':'fixture:editor:0','workspace_id':'s4-disposable','repo_ids':[REPO],'authorities':['work:read','work:lifecycle']}
+APPLIER_TOKEN = secrets.token_hex(32)
+(ROOT / 'applier-token').write_text(APPLIER_TOKEN)
+(ROOT / 'applier-token').chmod(0o600)
+identities['identities'][APPLIER_TOKEN] = {'actor':'s4-fixture-applier','environment':'s4-disposable','principal_id':'fixture:applier:0','workspace_id':'s4-disposable','repo_ids':[REPO],'authorities':s4_absorb_gate.APPLIER}
 write(ROOT/'identities.json',identities)
 write(ROOT / 'observers.json', {'schema_version': 'vuoro-work-resource-observers/v1', 'grants': []})
 git = ROOT / 'git-baseline'
@@ -262,7 +275,7 @@ class Authority:
         self.client = httpx.Client(base_url=self.endpoint, verify=tls, trust_env=False, timeout=10, headers={'Authorization': 'Bearer ' + token, 'X-Vuoro-Client-Protocol': '1'})
 
     def start(self):
-        env = dict(VUORO_ENVIRONMENT_NAME='s4-disposable', VUORO_ENVIRONMENT_CLASS='development', VUORO_WORK_REPOSITORY_ID=REPO, VUORO_WORK_RUNTIME_DSN=dsn('s4_work_runtime', self.database), VUORO_AUDIT_RUNTIME_DSN=dsn('s4_audit_runtime', self.database), VUORO_AUDIT_SCHEMA='audit', VUORO_IDENTITIES_FILE='/fixture/identities.json', VUORO_WORK_RESOURCE_OBSERVERS_FILE='/fixture/observers.json')
+        env = dict(VUORO_ENVIRONMENT_NAME='s4-disposable', VUORO_ENVIRONMENT_CLASS='development', VUORO_WORK_REPOSITORY_ID=REPO, VUORO_WORK_RUNTIME_DSN=dsn('s4_work_runtime', self.database), VUORO_AUDIT_RUNTIME_DSN=dsn('s4_audit_runtime', self.database), VUORO_AUDIT_SCHEMA='audit', VUORO_KNOWLEDGE_RUNTIME_DSN=dsn('s4_knowledge_runtime', self.database), VUORO_KNOWLEDGE_RUNTIME_ROLE='s4_knowledge_runtime', VUORO_KNOWLEDGE_OBJECT_STORE='fs:/objects', VUORO_IDENTITIES_FILE='/fixture/identities.json', VUORO_WORK_RESOURCE_OBSERVERS_FILE='/fixture/observers.json')
         envfile = ROOT / (self.name + '-service.env')
         envfile.write_text(''.join(name + '=' + value + '\n' for name,value in env.items()))
         envfile.chmod(0o600)
@@ -275,7 +288,7 @@ class Authority:
         self.container = 's4-fixture-' + self.name + '-' + secrets.token_hex(6)
         CONTAINERS.append(self.container)
         log = (ROOT / (self.name + '-service.log')).open('a')
-        self.process = subprocess.Popen(['docker','run','--rm','--name',self.container,'--network','host','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--env-file',str(envfile),*mounts,'--entrypoint','python',PINS['image'],'-m', 'uvicorn', 'vuoro_service.composition:create_composed_app', '--factory', '--host', '127.0.0.1', '--port', str(self.port), '--workers', '1', '--ssl-keyfile', '/fixture/tls.key', '--ssl-certfile', '/fixture/tls.crt'], cwd=ROOT, stdout=log, stderr=log)
+        self.process = subprocess.Popen(['docker','run','--rm','--name',self.container,'--network','host','--read-only','--tmpfs','/objects:mode=1777','--cap-drop','ALL','--security-opt','no-new-privileges','--env-file',str(envfile),*mounts,'--entrypoint','python',PINS['image'],'-m', 'uvicorn', 'vuoro_service.composition:create_composed_app', '--factory', '--host', '127.0.0.1', '--port', str(self.port), '--workers', '1', '--ssl-keyfile', '/fixture/tls.key', '--ssl-certfile', '/fixture/tls.crt'], cwd=ROOT, stdout=log, stderr=log)
         PROCESSES.append(self.process)
         log.close()
         for _ in range(100):
@@ -291,13 +304,13 @@ class Authority:
             raise AssertionError('fixture readiness timeout')
         catalog = self.client.get('/api/catalog/v1').json()
         self.revision = catalog['revision']
-        check(self.name + ' actual composed catalog78', len(catalog['operations']) == PINS['catalog_operations'] and self.revision == PINS['catalog_revision'])
+        check(self.name + ' actual composed catalog matches the pin', len(catalog['operations']) == PINS['catalog_operations'] and self.revision == PINS['catalog_revision'])
 
-    def invoke(self, operation, arguments, key=None, *, repo=REPO, expected=200, editor=False):
+    def invoke(self, operation, arguments, key=None, *, repo=REPO, expected=200, editor=False, token=None):
         envelope = {'schema_version': 'invocation/v1', 'request_id': secrets.token_hex(16), 'repo_id': repo, 'catalog_revision': self.revision, 'operation': operation, 'arguments': arguments}
         if key is not None:
             envelope['idempotency_key'] = key
-        response = self.client.post('/api/invoke/v1', json=envelope, headers={'Authorization':'Bearer '+editor_token} if editor else None)
+        response = self.client.post('/api/invoke/v1', json=envelope, headers={'Authorization':'Bearer '+(token or editor_token)} if token or editor else None)
         assert response.status_code == expected, (operation, response.status_code, response.json())
         return response.json()['result'] if expected == 200 else response.json()
 
@@ -311,7 +324,7 @@ seed = Authority('s4_seed_disposable', 'seed')
 seed.start()
 seed.invoke('work.read.release', {'item_id': ITEM}, repo='foreign-fixture', expected=403)
 check('fixture identity foreign repo refused', True)
-RUN = seed.invoke('work.run.register-v1', {'harness_id': 'offline-fixture', 'harness_build': 'released-v0151', 'model_id': 'scripted', 'recipe_id': 's4-causal-http/v1', 'observed_profile': {'instruction_digest': 'sha256:' + 'a' * 64, 'skill_digests': []}, 'idempotency_key': 's4-proof-baseline-run'})['run']['run_id']
+RUN = seed.invoke('work.run.register-v1', {'harness_id': 'offline-fixture', 'harness_build': 'released', 'model_id': 'scripted', 'recipe_id': 's4-causal-http/v1', 'observed_profile': {'instruction_digest': 'sha256:' + 'a' * 64, 'skill_digests': []}, 'idempotency_key': 's4-proof-baseline-run'})['run']['run_id']
 BINDING = seed.invoke('work.run.resolve-v1', {'run_id': RUN})
 check('actual nullable client/grant binding retained', BINDING['client_id'] is None and BINDING['grant_id'] is None)
 pre = seed.invoke('work.reservation.reserve-v1', {'item_id': ITEM, 'actor': REPO, 'session_id': 'preparation', 'expected_revision': REVISION}, key='s4-proof-preparation-reserve')['reservation']
@@ -321,9 +334,41 @@ seed.halt()
 for database in ('s4_control_disposable', 's4_offline_disposable', 's4_lost_disposable', 's4_stale_disposable', 's4_context_disposable', 's4_tail_disposable'):
     admin.execute(sql.SQL('CREATE DATABASE {} WITH TEMPLATE s4_seed_disposable').format(sql.Identifier(database)))
     admin.execute(sql.SQL('COMMENT ON DATABASE {} IS {}').format(sql.Identifier(database), sql.Literal('sprintctl:disposable-integration-test')))
-    admin.execute(sql.SQL('GRANT CONNECT ON DATABASE {} TO s4_work_runtime, s4_audit_runtime').format(sql.Identifier(database)))
+    admin.execute(sql.SQL('GRANT CONNECT ON DATABASE {} TO s4_work_runtime, s4_audit_runtime, s4_knowledge_runtime').format(sql.Identifier(database)))
 admin.close()
 
+def producer(authority):
+    checkout = ROOT / ('producer-' + authority.name)
+    shutil.copytree(git, checkout)
+    write(checkout / '.sprintctl/backend.json', {'backend': 'served', 'repo_id': REPO})
+    write(checkout / '.sprintctl/authority-command.json', {'version': 1, 'mode': 'enforce'})
+    profile = ROOT / (authority.name + '-profile.json')
+    write(profile, {'schema_version': 'vuoro-client-profile/v1', 'id': 's4-' + authority.name, 'revision': 1, 'source_environment_id': 's4-fixture', 'target': {'environment_id': 's4-disposable', 'environment_class': 'development', 'endpoint': authority.endpoint}, 'credential_ref': 'file:' + str(ROOT / 'token'), 'required_authorities': ['work:read', 'work:write', 'work:evidence', 'work:batch'], 'production_endpoint_denied': True})
+    env = os.environ.copy()
+    for key in list(env):
+        if key.startswith(('VUORO_', 'SPRINTCTL_', 'S4_', 'GIT_')) or key in ('PYTHONPATH','PYTHONHOME','PYTHONUSERBASE','PYTHONSTARTUP'):
+            env.pop(key)
+    env.update(SPRINTCTL_BACKEND='served', SPRINTCTL_VUORO_PROFILE=str(profile), SPRINTCTL_RUNTIME_SESSION_ID='s4-causal-fixture', SSL_CERT_FILE=str(ROOT / 'tls.crt'), NO_PROXY='localhost,127.0.0.1', no_proxy='localhost,127.0.0.1', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null', PYTHONNOUSERSITE='1')
+    def cli(*args, expected_exit=0):
+        global REPORT_SEQ
+        result = subprocess.run([str(Path(PYTHON).parent / 'sprintctl'), 'authority', *args], cwd=checkout, env=env, capture_output=True, text=True, timeout=45)
+        assert (result.returncode == 0) if expected_exit == 0 else (result.returncode != 0), (args,result.returncode,result.stdout,result.stderr)
+        report = json.loads(result.stdout)
+        REPORT_SEQ += 1
+        write(PACKET / 'cli-results' / f'{REPORT_SEQ:03d}-{authority.name}-{args[0]}.json',{'exit_code':result.returncode,'stderr':result.stderr,'report':report})
+        REPORT_SEQ += 1
+        write(PACKET / 'reports' / f'{REPORT_SEQ:03d}-{authority.name}-{args[0]}.json',report)
+        return report
+    cli.checkout, cli.env = checkout, env
+    return checkout, cli
+
+
+# The absorb gate runs first, on its own copies of the seeded authority.
+s4_absorb_gate.run(sys.modules['__main__'])
+if os.environ.get('S4_PROOF_SCOPE') == 'absorb':  # quick loop while changing the gate; not a full result
+    RECEIPTS['status']='absorb gate alone passed; full proof not run'
+    print('GREEN absorb gate alone',flush=True)
+    raise SystemExit(0)
 control = Authority('s4_control_disposable', 'control')
 offline = Authority('s4_offline_disposable', 'offline')
 control.start()
@@ -352,32 +397,6 @@ for name, value in [('binding', BINDING), ('reserve', RESERVE), ('evidence', EVI
     write(ROOT / (name + '.json'), value)
 ORIGINAL = {name: hashlib.sha256((ROOT / (name + '.json')).read_bytes()).hexdigest() for name in ('binding', 'reserve', 'evidence', 'proposal')}
 RECEIPTS.update(original_request_sha256=ORIGINAL, causal_basis=BASIS, binding=BINDING, original_release=RELEASE, base_commit=BASE, commit=COMMIT)
-
-
-def producer(authority):
-    checkout = ROOT / ('producer-' + authority.name)
-    shutil.copytree(git, checkout)
-    write(checkout / '.sprintctl/backend.json', {'backend': 'served', 'repo_id': REPO})
-    write(checkout / '.sprintctl/authority-command.json', {'version': 1, 'mode': 'enforce'})
-    profile = ROOT / (authority.name + '-profile.json')
-    write(profile, {'schema_version': 'vuoro-client-profile/v1', 'id': 's4-' + authority.name, 'revision': 1, 'source_environment_id': 's4-fixture', 'target': {'environment_id': 's4-disposable', 'environment_class': 'development', 'endpoint': authority.endpoint}, 'credential_ref': 'file:' + str(ROOT / 'token'), 'required_authorities': ['work:read', 'work:write', 'work:evidence', 'work:batch'], 'production_endpoint_denied': True})
-    env = os.environ.copy()
-    for key in list(env):
-        if key.startswith(('VUORO_', 'SPRINTCTL_', 'S4_', 'GIT_')) or key in ('PYTHONPATH','PYTHONHOME','PYTHONUSERBASE','PYTHONSTARTUP'):
-            env.pop(key)
-    env.update(SPRINTCTL_BACKEND='served', SPRINTCTL_VUORO_PROFILE=str(profile), SPRINTCTL_RUNTIME_SESSION_ID='s4-causal-fixture', SSL_CERT_FILE=str(ROOT / 'tls.crt'), NO_PROXY='localhost,127.0.0.1', no_proxy='localhost,127.0.0.1', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null', PYTHONNOUSERSITE='1')
-    def cli(*args, expected_exit=0):
-        global REPORT_SEQ
-        result = subprocess.run([str(Path(PYTHON).parent / 'sprintctl'), 'authority', *args], cwd=checkout, env=env, capture_output=True, text=True, timeout=45)
-        assert (result.returncode == 0) if expected_exit == 0 else (result.returncode != 0), (args,result.returncode,result.stdout,result.stderr)
-        report = json.loads(result.stdout)
-        REPORT_SEQ += 1
-        write(PACKET / 'cli-results' / f'{REPORT_SEQ:03d}-{authority.name}-{args[0]}.json',{'exit_code':result.returncode,'stderr':result.stderr,'report':report})
-        REPORT_SEQ += 1
-        write(PACKET / 'reports' / f'{REPORT_SEQ:03d}-{authority.name}-{args[0]}.json',report)
-        return report
-    cli.checkout, cli.env = checkout, env
-    return checkout, cli
 
 
 def capture(authority):
@@ -674,5 +693,6 @@ for database,name,hook in [('s4_stale_disposable','description-refusal',descript
     state=capture(authority)
     authority.start()
     confirm(authority,state,before_proposal=hook)
-RECEIPTS['status']='offline equivalence, four committed-response-loss recoveries and three independent causal refusal histories passed; evaluator and full S4 gates remain'
-print('GREEN narrow causal pipeline, lost-response recoveries and independent refusal histories',flush=True)
+RECEIPTS['status']='absorb gate, offline equivalence, four committed-response-loss recoveries and three independent causal refusal histories passed'
+RECEIPTS['qualification']='absorb pre-merge gate on disposable authorities; the live import, cutover and soak are separate'
+print('GREEN absorb gate, causal pipeline, lost-response recoveries and independent refusal histories',flush=True)

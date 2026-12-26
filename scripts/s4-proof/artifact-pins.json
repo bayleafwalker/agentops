@@ -1,38 +1,50 @@
 {
   "schema_version": "s4-proof-artifact-pins/v1",
-  "image": "ghcr.io/bayleafwalker/vuoro-service@sha256:ba0e47ad7fdf1fb9ebcd52b05428ca8889381abb3d6dd42c0869742f4bb42c96",
-  "catalog_revision": "ea95ae6f785c3af7dadf68743ffa4a4ff493ad7a8971015532dcb63060e0f60f",
-  "catalog_operations": 78,
+  "image": "ghcr.io/bayleafwalker/vuoro-service@sha256:9a4ee487c76c4e67bb3faca124d4a5c8c6fb2d211e76b4b211c71685903e018d",
+  "catalog_revision": "32cd08821f1d4a30e00c83d6c541d139062c20d0ec442bdd6b606a764be2fe33",
+  "catalog_operations": 171,
   "wheels": {
-    "vuoro-service": {
-      "version": "0.1.89",
-      "wheel": "vuoro_service-0.1.89-py3-none-any.whl",
-      "sha256": "6032a48e859db27417c10cc61db7ce37d5f32c759b84474df050f7f3cd1a86d8"
+    "auditctl": {
+      "version": "0.4.0",
+      "wheel": "auditctl-0.4.0-py3-none-any.whl",
+      "sha256": "8c0fd0b1a7cc74ce5b4a3251a3a8fd87691076807f405ee01a29bfa17d7cc1e1",
+      "release": "bayleafwalker/auditctl@auditctl-v0.4.0"
     },
     "sprintctl": {
-      "version": "0.15.1",
-      "wheel": "sprintctl-0.15.1-py3-none-any.whl",
-      "sha256": "519da8901d72f674f5789b0aad6392718bbc791c61cd77e6f53d78625e7928f7"
-    },
-    "auditctl": {
-      "version": "0.1.9",
-      "wheel": "auditctl-0.1.9-py3-none-any.whl",
-      "sha256": "7efb9992bc23e1d2bd747dcb8204ff9452487e3bd6d1b43206ba4976f5a9c5cf"
+      "version": "0.37.0",
+      "wheel": "sprintctl-0.37.0-py3-none-any.whl",
+      "sha256": "5152ee40388b52e2e649ded87937455e818c276e158d4d62850676e80d7e260e",
+      "release": "bayleafwalker/sprintctl@v0.37.0"
     },
     "vuoro-adapter-kit": {
-      "version": "0.2.0",
-      "wheel": "vuoro_adapter_kit-0.2.0-py3-none-any.whl",
-      "sha256": "4bdf13bd09c8ea0c889f5cfb479327885163413a64ed690a9ba1b8d82dfaa163"
+      "version": "0.2.2",
+      "wheel": "vuoro_adapter_kit-0.2.2-py3-none-any.whl",
+      "sha256": "6d78c2f05a8e3a72c480b0e333232bc90ccee1a36b71fba09f5bc8fc8e5377fa",
+      "release": "bayleafwalker/vuoro@vuoro-adapter-kit-v0.2.2"
+    },
+    "vuoro-client": {
+      "version": "0.1.9",
+      "wheel": "vuoro_client-0.1.9-py3-none-any.whl",
+      "sha256": "ac8e354766e2d937c48f8ccf1b63d47e03133025b608e1c91bc830224919d165",
+      "release": "bayleafwalker/vuoro@vuoro-client-v0.1.9"
     },
     "vuoro-schema-runtime": {
       "version": "0.1.0",
       "wheel": "vuoro_schema_runtime-0.1.0-py3-none-any.whl",
-      "sha256": "b66c9357c99aa9e1a7353991ce54105a8621958ecfac47f8c121d80b90b77912"
+      "sha256": "b66c9357c99aa9e1a7353991ce54105a8621958ecfac47f8c121d80b90b77912",
+      "release": "bayleafwalker/vuoro@vuoro-schema-runtime-v0.1.0"
     },
-    "vuoro-client": {
-      "version": "0.1.1",
-      "wheel": "vuoro_client-0.1.1-py3-none-any.whl",
-      "sha256": "b5fb6bad174abd00d67504398690bcfb8c3cc3be891e5465983827e5a1740f6d"
+    "vuoro-service": {
+      "version": "0.1.121",
+      "wheel": "vuoro_service-0.1.121-py3-none-any.whl",
+      "sha256": "6d5f5eb05a399c3454cc9fae0642019e75d7b7950e46ac0191ec0c41255581e7",
+      "release": "bayleafwalker/vuoro@vuoro-service-v0.1.121"
+    },
+    "vuoro-workspace": {
+      "version": "0.1.4",
+      "wheel": "vuoro_workspace-0.1.4-py3-none-any.whl",
+      "sha256": "c805491fc9795ee27c1c535f15dba603d9fda2ae3e71d517cdd8706ac5c9c1c3",
+      "release": "bayleafwalker/vuoro@vuoro-workspace-v0.1.4"
     }
   }
 }
