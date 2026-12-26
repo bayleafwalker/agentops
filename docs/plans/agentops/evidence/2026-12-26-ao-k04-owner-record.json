@@ -1,0 +1,7 @@
+{
+  "schema_version": "agentops-skill-boundary-owner-record/v1",
+  "skill": "workflow-artifact-capture",
+  "publisher": "bayleafwalker (github.com/bayleafwalker/agentops)",
+  "trust_class": "first-party-repository-reviewed",
+  "recorded_by": "agent:claude (AO-K04, agentops#2650), from the git origin and history; not a separate attestation by the repository owner"
+}

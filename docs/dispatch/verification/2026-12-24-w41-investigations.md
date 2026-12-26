@@ -15,7 +15,7 @@ qualifies a live service.
 |---|---|---|
 | R2 containment | Keep the native sandboxes. Do not adopt MXC. | On Linux it drives the same bubblewrap, and neither leaked any of the 14 cases. MXC does refuse a nested user namespace, which bubblewrap as configured allows. |
 | R3 runtime policy | Adopt four settings (below). Repeat the fixture at each harness upgrade. | Harness defaults run without a sandbox when it is missing, and command rules are not a boundary. |
-| R4 skills | Compare a skill with its grant before launch. | Claude Code loads changed bytes silently and honours `allowed-tools` in skill frontmatter. |
+| R4 skills | Adopt: compare a skill with its grant before launch. Retain the load links as the default. Defer installing native packages to #2639. | Claude Code loads changed bytes silently and honours `allowed-tools` in skill frontmatter. |
 | R5 workflows | Retain acceptance with the Work owner. Release managed-workflow work only with the `identity-separated` profile, naming the worker-results, artifact and program checks. Defer paid onboarding until the served owner runs sprintctl v0.37.0 or later. | A completed workflow says nothing about its workers' results, and by default the owner settles on checks its lease holder reports. |
 | R6 browser login | Gap recorded. Do not build a browser credential service now. | No origin-bound capability exists, and browser tools take a password as model text. |
 
@@ -159,10 +159,37 @@ them, and records referenced files in any directory, pattern matches, absolute
 paths and plugin package contents. The rules, the checklist and a package example
 are in [skill supply-chain boundaries](../skill-supply-chain-boundaries.md).
 
-Not covered: slash invocation, preloaded skills, Codex, publisher records from a
-real owner. The example's inventory still has missing and undigested directory
+Not covered on 24 December: slash invocation, preloaded skills, Codex (see below)
+and publisher records. The example's inventory still has missing and undigested directory
 dependencies, so it cannot inherit. Its environment, tools and endpoints are
 listed by hand in the inventory evidence; the tool still records them `unknown`.
+
+### Load paths and native package (2026-12-26)
+
+`python3 -m scripts.qualification.w41.skill_paths`, Claude Code 2.1.358 and Codex
+0.180.0 with the scripted loopback model.
+[Evidence](evidence/2026-12-26-w41-skill-paths.json). Each path has a control in
+which the session allows the command and it runs.
+
+| Load path | Body on disk reaches the model | Changed bytes | Frontmatter `allowed-tools: Bash` |
+|---|---|---|---|
+| Claude Code slash command `/name` | yes | loaded, no question | **command ran**; a session deny refuses it |
+| Claude Code subagent with `skills:` preload | yes | loaded, no question | no grant |
+| Codex `$name` mention | yes | loaded, no question | no grant |
+
+So on every path the comparison before launch is what notices changed bytes, and on
+Claude Code's slash path, as through the Skill tool, metadata alone grants a command.
+
+In a disposable repository, `code-change-verification` moved from `skills/` and its
+`.claude/skills` link into a plugin package. It replaces the example above for this
+step, because the example refers to files of the consuming repository that are
+missing or are directories here, so no copy of it can inherit. The grant written
+before the move, naming the package directory, inherits; changed bytes, added
+`allowed-tools` and an added hook each deny; reverting inherits again. Claude Code
+loaded the package through the Skill tool and as a slash command with no extra
+permission, and nothing once the package was not given. The launch check now also
+compares packages inside the repository. No skill of this repository was repackaged,
+and no package was installed in a user profile.
 
 ## R5: managed workflows (#2651, AO-K03)
 

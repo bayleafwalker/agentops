@@ -5,7 +5,8 @@ The reviewed version is the commit where the branch left the remote default bran
 was changed, dropped or added since then, or whose referenced files changed, stops the launch
 unless the caller accepts it by name. The comparison itself is `skill_boundary.compare`.
 
-Only skills inside the repository are compared. Skills, plugins and hooks of the host are not.
+Only skills inside the repository are compared, those of plugin packages below its root included.
+Installed skills, plugins and hooks of the host are not.
 """
 from __future__ import annotations
 
@@ -45,6 +46,12 @@ def _git(cwd: Path, *args: str, stdin: str | None = None) -> str | None:
     except subprocess.TimeoutExpired as exc:
         raise SkillsChanged(f"git did not finish within 60 seconds in {cwd}, nothing was started") from exc
     return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _had_packages(repo: Path, commit: str) -> bool:
+    """Did the reviewed version have a plugin package? Its skills may all be gone now."""
+    names = _git(repo, "ls-tree", "-r", "--name-only", commit)
+    return any(f"/{manifest}" in (names or "") for manifest in skill_boundary.PLUGIN_MANIFESTS)
 
 
 def reviewed_commit(repo: Path, base: str | None) -> str | None:
@@ -129,6 +136,20 @@ def _configured(repo: Path, start: Path, home: Path) -> tuple[dict[str, str], li
     return texts, directories, elsewhere
 
 
+def _package_skills(repo: Path) -> list[Path]:
+    """The `skills` directory of every plugin package below the repository root.
+
+    A package at the root is left out: its comparison would cover every file of the repository.
+    """
+    listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                  *(f"*/{manifest}" for manifest in skill_boundary.PLUGIN_MANIFESTS))
+    if listed is None:
+        if (repo / ".git").exists():
+            raise SkillsChanged(f"cannot list the plugin packages, nothing was started: {repo}")
+        return []
+    return sorted({(repo / name).parents[1] / "skills" for name in listed.split("\0") if name})
+
+
 def _skills(repo: Path, start: Path, named: list[str], extra: list[Path]) -> dict[str, Path]:
     """Load location -> skill directory or single file, from `start` up to the repository root."""
     found = {name: (repo / name).resolve() for name in named if (repo / name / "SKILL.md").is_file()}
@@ -141,6 +162,10 @@ def _skills(repo: Path, start: Path, named: list[str], extra: list[Path]) -> dic
             dangling = entry.is_symlink() and not entry.exists()  # loads nothing, but was a skill once
             if dangling or (entry.suffix == ".md" and entry.name != "SKILL.md" and entry.is_file()):
                 found.setdefault(entry.relative_to(repo).as_posix(), entry if dangling else entry.resolve())
+    for root in _package_skills(repo):
+        for current, names in _walk(root):
+            if "SKILL.md" in names:
+                found[current.relative_to(repo).as_posix()] = current.resolve()
     for root in (level / name for level in levels for name in COMMANDS):
         for current, names in _walk(root):
             for path in (current / name for name in names if name.endswith(".md")):
@@ -312,7 +337,7 @@ def _check(worktree: Path, base: str | None, accept: set[str], named: list[str])
         changed = {location: [f"no reviewed version: {why}"] for location in everything}
     elif everything or _git(repo, "ls-tree", "--name-only", commit, "--", *named, *(
             (level / name).relative_to(repo).as_posix() for level in _levels(repo, start)
-            for name in (*ROOTS, *COMMANDS, *CONFIGS))):
+            for name in (*ROOTS, *COMMANDS, *CONFIGS))) or _had_packages(repo, commit):
         with tempfile.TemporaryDirectory(prefix="agentops-reviewed-skills-") as temp:
             old = Path(temp).resolve() / "repo"
             if (_git(repo, "clone", "-q", "--shared", "--no-checkout", str(repo), str(old)) is None

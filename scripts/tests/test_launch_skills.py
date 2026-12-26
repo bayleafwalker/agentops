@@ -404,6 +404,57 @@ def test_the_check_leaves_the_repository_alone(tree):
 # ---- the real launch paths
 
 
+def package(tree, name="one"):
+    """Move a skill into a plugin package, in place of its link, and merge that as reviewed."""
+    root = tree / "packages" / name
+    write(root / ".claude-plugin" / "plugin.json", json.dumps({"name": name}))
+    (root / "skills").mkdir()
+    (tree / "skills" / name).rename(root / "skills" / name)
+    (tree / ".claude" / "skills" / name).unlink()
+    return root
+
+
+def reviewed(tree):
+    commit(tree)
+    git(tree, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(tree, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
+
+
+def test_replacing_a_load_link_with_a_package_is_not_silent(tree):
+    package(tree)
+    message = refusal(tree)
+    assert ".claude/skills/one: dropped" in message and "packages/one/skills/one: added" in message
+
+
+@pytest.mark.parametrize("path, text", [
+    ("skills/one/SKILL.md", SKILL.format("one") + "more\n"),
+    ("hooks/hooks.json", "{}\n"),
+    (".claude-plugin/plugin.json", json.dumps({"name": "one", "hooks": "h.json"})),
+])
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_changed_package_in_place_of_the_link_stops(tree, path, text, committed):
+    root = package(tree)
+    reviewed(tree)
+    assert launch_skills.check(tree)["compared"] == 2
+    write(root / path, text)
+    if committed:
+        commit(tree)
+    assert "packages/one/skills/one" in refusal(tree)
+
+
+def test_packaged_skills_alone_can_not_vanish_unseen(tree):
+    package(tree, "one")
+    package(tree, "two")
+    reviewed(tree)
+    git(tree, "rm", "-rq", "packages")
+    assert "2 of 2 skills" in refusal(tree)
+
+
+def test_a_package_at_the_repository_root_adds_no_skill_locations(tree):
+    write(tree / ".claude-plugin" / "plugin.json", json.dumps({"name": "root"}))
+    assert launch_skills._package_skills(tree) == []
+
+
 @pytest.fixture
 def worker(tmp_path, monkeypatch):
     """A stand-in for codex that leaves a mark when it is started."""
