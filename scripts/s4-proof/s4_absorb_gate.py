@@ -393,14 +393,13 @@ def run(h):
     producers['online'] = (checkout, cli, {})
     states, cursors, results, attempts = {}, {}, {}, {}
     intents, cursors['online'] = drive(h, online, producers['online'], paths, expires, live=True)
-    h.check('online evidence recorded while still valid', dt.datetime.now(dt.timezone.utc) < expires)
 
     # The world moves on while two authorities are down.
     for checkout, _, _ in producers.values():
         (checkout / 'harmless.txt').write_text('changed during the outage\n')
     while dt.datetime.now(dt.timezone.utc) <= expires:
         time.sleep(1)
-    h.check('evidence expired before the outage ended', unreachable(outage) and unreachable(crash))
+    h.check('both authorities are still down after the expiry', unreachable(outage) and unreachable(crash))
 
     all_intents = {'online': intents}
     outage.start()
@@ -424,6 +423,9 @@ def run(h):
         results[name] = evaluations(h, authority, expires, tail, producers[name][0])
         h.check(name + ' evaluation is unmoved by an unresolved effect', differences(before_effects, results[name]) == [])
         raw[name] = owner_rows(h, authority)
+        arrivals = [dt.datetime.fromisoformat(r['created_at']) for r in raw[name]['evidence_item']]
+        h.check(f"{name} evidence arrived {'before' if name == 'online' else 'after'} its expiry",
+                max(arrivals) < expires if name == 'online' else min(arrivals) > expires)
         states[name] = effective_rows(raw[name], names)
         # Marked above, so checked here: when an authorization ends is state.
         lifetimes = [dt.datetime.fromisoformat(r['authorization_body']['expires_at']) - dt.datetime.fromisoformat(r['created_at']) for r in raw[name]['work_effect_attempt']]
