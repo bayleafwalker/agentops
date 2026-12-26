@@ -242,9 +242,9 @@ merged.
 
 ## 6. Evidence and limits
 
-`docs/plans/agentops/evidence/2026-12-24-ao-k04-workflow-artifact-capture-inventory.json`
-records one real run, with the example's required environment, tools and
-endpoints written by hand (the 2026-11-06 file beside it is history). It is a
+`docs/plans/agentops/evidence/2026-12-26-ao-k04-workflow-artifact-capture-inventory.json`
+records one real run, with its owner record and the example's required environment,
+tools and endpoints written by hand (the older files beside it are history). It is a
 source-only observation: there is no live provider-load proof, no owner
 qualification and no actual grant. Tests:
 `scripts/tests/test_skill_boundary.py`.
