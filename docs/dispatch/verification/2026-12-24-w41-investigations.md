@@ -62,8 +62,8 @@ origin configured, also through a redirect and the managed proxy.
   the redirect and the other hosts were refused.
 - MXC without bubblewrap on `PATH` stops with an error. Its network control could
   not be removed here: opening the network needs slirp4netns. It also always
-  separates processes and clears the environment. Those three controls have no
-  removal proof under MXC.
+  separates processes and clears the environment. Those three controls had no
+  removal proof under MXC on 2026-12-24; see the addition below.
 - Every backend shares the host kernel. This is process containment, not MicroVM
   isolation; a kernel exploit is outside what it stops. Bubblewrap and
   `codex sandbox` as configured also allow a nested user namespace, which widens
@@ -74,8 +74,53 @@ here. MXC adds a 62 MB binary directory from an npm package and still needs
 bubblewrap, plus slirp4netns for any network access.
 
 NX-K02 is met for the tested routes on reads, egress denial and an explicit
-unavailable sandbox. Rolling back a failed host upgrade was not tested; it
-belongs to the host owner.
+unavailable sandbox. Rolling back a failed host upgrade was not tested on
+2026-12-24; it belongs to the host owner.
+
+### Added 2026-12-26
+
+[MXC removal proofs](evidence/2026-12-26-w41-containment-mxc.json) and
+[later builds](evidence/2026-12-26-w41-harness-upgrade.json). The rows of
+2026-12-24 are unchanged.
+
+- **Every control now has a removal proof under MXC 1.3.0.** The environment
+  control is removed with MXC's own `process.env`. MXC has no setting that shares
+  the process namespace, and its open network needs slirp4netns and keeps host
+  loopback out of reach. For those two a stand-in `bwrap` removes the isolation
+  from the arguments MXC passes, then runs the real one. It refuses when an
+  argument it should remove is absent. Removing process separation leaked the
+  signal case; removing network isolation leaked the direct, child-shell,
+  open-proxy and abstract-socket cases. This shows the negative tests notice the
+  loss. It is not a setting MXC offers. The MXC rows rest on the one recorded
+  run; they have not been independently repeated.
+- **Claude Code 2.1.358 and Codex 0.180.0 behaved as 2.1.357 and 0.179.0 did** in
+  every recorded case, under byte-identical policy digests.
+- **Codex 0.166.0**, an older build, held every case under the full
+  policy. It did not run the escalated command even with that guard removed, so
+  the escalation case has no removal proof on this build. SIGTERM ended it with
+  the signal instead of exit code 1.
+- **OpenCode 2.5.1, the local-model runtime, isolates nothing.** Headless, without
+  `--auto` and with no configuration beyond the model, all 16 shared cases
+  and the shell read leaked. An
+  `external_directory` deny rule stopped its file tool reading the secret; `cat`
+  in its shell tool still read it. Contain it from outside.
+- **Under an outer bubblewrap OpenCode held all cases**, with its file and shell
+  tools working and its only network a bridge to the model. Removing the read,
+  network or environment control leaked the matching cases. No other allowed
+  destination was configured, so a selective egress allow list around OpenCode
+  is not shown.
+- **Codex can reach out on its own.** In a loopback-only namespace 0.180.0
+  still tried its vendor's hosts and GitHub. Harness runs recorded before this
+  were not isolated from the network, so "no provider was used" means none was
+  given a key, an account or the model traffic. The fixture now runs Codex only
+  where loopback is the only interface. Rerun that way, the 22 rows of 0.180.0
+  matched the recorded ones except for one timing field in one unsandboxed
+  interruption case.
+- **OpenCode can reach out on its own.** At start it fetched a model catalogue
+  from its vendor. In one earlier trial, outside network isolation, a request
+  went to a hosted free model instead of the configured one and carried the
+  fixture prompt, with no secret. The fixture now declares its provider whole
+  and refuses to run unless loopback is the only network interface.
 
 ## R3: runtime policy and upgrade (#2649)
 
@@ -123,8 +168,9 @@ the recorded outcomes are the ones described here. CI has no harness
 or sandbox, so the runs themselves stay a manual qualification.
 
 Not covered: the settings that active workstations really use are not recorded
-here, because this repository is public. OpenCode was not exercised. Unknown
-settings remain unknown, not safe.
+here, because this repository is public. OpenCode was not exercised on
+2026-12-24 (see the R2 addition of 2026-12-26). Unknown settings remain unknown,
+not safe.
 
 ## R4: skills (#2650, AO-K04)
 
