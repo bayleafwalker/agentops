@@ -166,7 +166,7 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
 - **Compared**, from the working directory up to the repository root: every
   `SKILL.md` under `.claude/skills`, `.agents/skills`, `.codex/skills` and
   `.opencode/skills` (or `skill`); every `SKILL.md` under the `skills` directory of
-  a plugin package below the repository root, wherever it is in the repository;
+  a plugin package below the repository root that git lists (see **Not compared**);
   single `.md` files directly in the directories above, which OpenCode loads; `.claude/commands` and `.opencode/commands` (or `command`); the
   `skills` entry of `opencode.json` or `.jsonc` and the directories it names; and a
   skill that the prompt names by path. Links are followed.
@@ -192,7 +192,9 @@ OpenCode inbox successor (it can run two `sprintctl` commands and nothing else).
   loads. They have no reviewed version in the repository. A plugin package at the
   repository root is not compared as a package, because that would cover every file
   of the repository. An installed copy of a repository package is a copy of the host:
-  the check compares the repository's package, not the installed one.
+  the check compares the repository's package, not the installed one. Also not seen:
+  a new package that git ignores, a package inside a submodule, and skill
+  directories that a `plugin.json` names with its own `skills` paths.
 - **Edits it can miss**, all through a link: a file under a pattern that goes on
   after the star (`t/*/x.sh`, where the star matches a linked directory); a command
   or single-file skill linked by an absolute path into the checkout; and a link whose
@@ -243,10 +245,12 @@ merged.
 ## 6. Evidence and limits
 
 `docs/plans/agentops/evidence/2026-12-26-ao-k04-workflow-artifact-capture-inventory.json`
-records one real run, with its owner record and the example's required environment,
-tools and endpoints written by hand (the older files beside it are history). It is a
-source-only observation: there is no live provider-load proof, no owner
-qualification and no actual grant. Tests:
+records one real run. Its publisher and trust class are derived from repository
+facts, not attested by the repository owner; the example's required environment,
+tools and endpoints are written by hand (the older files beside it are history). It is a
+source-only observation: there is no live provider-load proof (the load
+observations are fixture sessions with a scripted model), no owner qualification and
+no actual grant. Tests:
 `scripts/tests/test_skill_boundary.py`.
 
 The example cannot inherit in this repository: `docs/README.md` and

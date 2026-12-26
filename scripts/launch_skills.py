@@ -144,9 +144,9 @@ def _package_skills(repo: Path) -> list[Path]:
     listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
                   *(f"*/{manifest}" for manifest in skill_boundary.PLUGIN_MANIFESTS))
     if listed is None:
-        if (repo / ".git").exists():
-            raise SkillsChanged(f"cannot list the plugin packages, nothing was started: {repo}")
-        return []
+        if _git(repo, "rev-parse", "--show-toplevel") is None:
+            return []  # git finds no repository here, so there is no listing to fail
+        raise SkillsChanged(f"cannot list the plugin packages, nothing was started: {repo}")
     return sorted({(repo / name).parents[1] / "skills" for name in listed.split("\0") if name})
 
 

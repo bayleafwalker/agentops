@@ -404,10 +404,10 @@ def test_the_check_leaves_the_repository_alone(tree):
 # ---- the real launch paths
 
 
-def package(tree, name="one"):
+def package(tree, name="one", manifest=".claude-plugin"):
     """Move a skill into a plugin package, in place of its link, and merge that as reviewed."""
     root = tree / "packages" / name
-    write(root / ".claude-plugin" / "plugin.json", json.dumps({"name": name}))
+    write(root / manifest / "plugin.json", json.dumps({"name": name}))
     (root / "skills").mkdir()
     (tree / "skills" / name).rename(root / "skills" / name)
     (tree / ".claude" / "skills" / name).unlink()
@@ -442,9 +442,32 @@ def test_a_changed_package_in_place_of_the_link_stops(tree, path, text, committe
     assert "packages/one/skills/one" in refusal(tree)
 
 
-def test_packaged_skills_alone_can_not_vanish_unseen(tree):
-    package(tree, "one")
-    package(tree, "two")
+@pytest.mark.parametrize("manifest", [".claude-plugin", ".codex-plugin"])
+def test_a_package_with_either_manifest_is_compared(tree, manifest):
+    root = package(tree, manifest=manifest)
+    reviewed(tree)
+    write(root / "skills" / "one" / "SKILL.md", SKILL.format("one") + "more\n")
+    assert "packages/one/skills/one" in refusal(tree)
+
+
+def test_a_git_directory_that_is_no_repository_starts_with_accepted_skills(tmp_path):
+    (tmp_path / ".git" / "info").mkdir(parents=True)
+    write(tmp_path / ".claude" / "skills" / "one" / "SKILL.md", SKILL.format("one"))
+    assert "no reviewed version" in refusal(tmp_path)
+    assert list(launch_skills.check(tmp_path, accept=["one"])["accepted"]) == [".claude/skills/one"]
+
+
+def test_a_repository_whose_packages_can_not_be_listed_stops(tree, monkeypatch):
+    real = launch_skills._git
+    monkeypatch.setattr(launch_skills, "_git",
+                        lambda cwd, *args, **kw: None if args[0] == "ls-files" else real(cwd, *args, **kw))
+    assert "cannot list the plugin packages" in refusal(tree, accept=["one"])
+
+
+@pytest.mark.parametrize("manifest", [".claude-plugin", ".codex-plugin"])
+def test_packaged_skills_alone_can_not_vanish_unseen(tree, manifest):
+    package(tree, "one", manifest)
+    package(tree, "two", manifest)
     reviewed(tree)
     git(tree, "rm", "-rq", "packages")
     assert "2 of 2 skills" in refusal(tree)

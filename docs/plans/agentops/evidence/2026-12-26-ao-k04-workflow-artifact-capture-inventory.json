@@ -4,7 +4,7 @@
   "evidence_kind": "source-only-observation",
   "findings": [
     "Taken on a clean checkout of 4b14414da97d906f65047aafb543742c3def78f4.",
-    "Publisher and trust class come from the owner record, derived from repository facts.",
+    "Publisher and trust class are derived from repository facts and are not attested by the repository owner.",
     "Missing here: .agents/handoffs/ and docs/README.md; .agents/sessions/ and docs/training/ are directories and are not digested; docs/notes/*.md matches nothing. No grant can be inherited for this skill in this repository.",
     "The five unknown dependency classes and provider_load_coverage stay unknown."
   ],
@@ -139,7 +139,7 @@
     },
     "tree_sha256": "0314a05b92f57a09fbc3c994ea3bb31be50a668b2498328ba44944d59ec9c73c"
   },
-  "live_provider_load_observed": true,
+  "live_provider_load_observed": false,
   "owner_qualification": "none",
   "recorded_at": "2026-12-26",
   "requirement": "W41-R4",
