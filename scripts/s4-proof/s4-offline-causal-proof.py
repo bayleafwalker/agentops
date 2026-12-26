@@ -209,6 +209,7 @@ store.conn.commit()
 sprint = pg.create_sprint(store, 'Offline causal proof', 'Disposable', '2026-10-09', '2026-10-10', 'active')
 track = pg.get_or_create_track(store, sprint, 'proof')
 ITEM = pg.create_work_item(store, sprint, track, 'Correct harmless fixture text')
+pg.set_work_item_status(store, ITEM, 'active')
 REVISION = pg.item_release_revision(store, ITEM)
 store.conn.close()
 # The released composition also requires its knowledge domain. Prepare it as a
@@ -695,4 +696,5 @@ for database,name,hook in [('s4_stale_disposable','description-refusal',descript
     confirm(authority,state,before_proposal=hook)
 RECEIPTS['status']='absorb gate, offline equivalence, four committed-response-loss recoveries and three independent causal refusal histories passed'
 RECEIPTS['qualification']='absorb pre-merge gate on disposable authorities; the live import, cutover and soak are separate'
+s4_absorb_gate.write_result(sys.modules['__main__'])
 print('GREEN absorb gate, causal pipeline, lost-response recoveries and independent refusal histories',flush=True)

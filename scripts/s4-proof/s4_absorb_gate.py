@@ -45,7 +45,7 @@ WINDOW_SECONDS = 75
 # what it means. A field is replaced by a marker, never dropped, so "set in one
 # history, empty in the other" still fails.
 RECEIPT_TIMES = frozenset("""
-event.created_at evidence_item.created_at ingest_record.ingested_at ingest_record.occurred_at ingest_record.producer_created_at
+event.created_at evidence_item.created_at work_decision.created_at work_item.updated_at ingest_record.ingested_at ingest_record.occurred_at ingest_record.producer_created_at
 ingest_stream.created_at release_commit.observed_at reservation.created_at reservation.last_activity_at
 work_effect_attempt.created_at work_effect_attempt.redeemed_at work_effect_attempt.authorization_body.acceptance.accepted_at
 work_effect_attempt.authorization_body.expires_at work_effect_attempt_event.created_at
@@ -57,9 +57,8 @@ work_idempotency_ledger.result.authorization.acceptance.accepted_at work_idempot
 work_idempotency_ledger.result.receipt.created_at work_idempotency_ledger.result.receipt.payload.authorization.acceptance.accepted_at
 work_idempotency_ledger.result.receipt.payload.authorization.expires_at
 """.split())
-# Digests over content that holds one of those times or a generated id. The
-# content itself is compared: as stored rows, or as the request bytes for
-# request_digest and record_sha256.
+# Digests over content that holds one of those times or a generated id. They may
+# differ between histories, but row_errors() recomputes every one of them.
 DEPENDENT_DIGESTS = frozenset("""
 ingest_record.record_sha256 work_effect_attempt.authorization_body.target_digest work_effect_attempt.request_digest
 work_effect_attempt.target_digest work_effect_attempt_event.event_digest work_effect_attempt_event.previous_event_digest
@@ -69,6 +68,24 @@ work_idempotency_ledger.result.receipt.event_digest work_idempotency_ledger.resu
 work_idempotency_ledger.result.receipt.payload.target_digest work_idempotency_ledger.result.receipt.payload.authorization.target_digest
 """.split())
 MARKERS = {**dict.fromkeys(RECEIPT_TIMES, '<receipt time>'), **dict.fromkeys(DEPENDENT_DIGESTS, '<dependent digest>')}
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+
+
+def sha256(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def request_digest(tool, arguments, binding=None, without=()):
+    body = {k: v for k, v in {**arguments, **(binding or {})}.items() if k not in {'idempotency_key', *without}}
+    return sha256(tool + '\n' + canonical(body))
+
+
+def stored_time(value):
+    """A database time in the form the owner puts into digests and receipts."""
+    return None if value is None else instant(dt.datetime.fromisoformat(value))
 
 
 def instant(value):
@@ -236,6 +253,128 @@ def effective_rows(rows, names):
     return {table: sorted((prune(row, table) for row in found), key=lambda r: json.dumps(r, sort_keys=True)) for table, found in result.items()}
 
 
+def expected_requests(h, requests, attempts):
+    """Ledger digest for each request this gate sent, from the request itself."""
+    grant = {'client_id': None, 'grant_id': None}
+    applier = {**grant, 'principal_id': 'fixture:applier:0', 'workspace_id': 's4-disposable'}
+    (reserve,) = requests['reserve']
+    expected = {('reservation.reserve-v1', reserve['idempotency_key']):
+                request_digest('reservation.reserve-v1', {**reserve['arguments'], 'correlation_ref': None})}
+    for entry in requests['evidence']:
+        expected['append_evidence', entry['idempotency_key']] = request_digest('append_evidence', entry, None, ('chain_seq', 'chain_prev_digest'))
+    for proposal in requests['proposal']:
+        expected['propose_effect', proposal['arguments']['idempotency_key']] = request_digest(
+            'propose_effect', proposal['arguments'], {'proposal_operation': proposal['operation'], **grant})
+    for operation, arguments in attempts:
+        expected[operation, arguments['idempotency_key']] = request_digest(operation, arguments, applier)
+    return expected
+
+
+def row_errors(rows, seeded, expected, began, ended):
+    """Everything a marker would hide in one history: each marked digest is
+    recomputed, each copied time must equal its source, and every other marked
+    time must fall inside the history."""
+    errors = []
+
+    def same(label, found, wanted):
+        if found != wanted:
+            errors.append(f'{label}: {json.dumps(found, default=str)[:120]} is not {json.dumps(wanted, default=str)[:120]}')
+
+    # Rows from before the histories split must still be the seeded rows.
+    fresh = {}
+    for table, found in rows.items():
+        old = seeded.get(table, [])
+        fresh[table] = [row for row in found if row not in old]
+        if table in ('reservation', 'work_idempotency_ledger', 'run', 'work_release'):
+            same(table + ' seeded rows', [row for row in old if row not in found], [])
+
+    def times(value, path, label):
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                times(inner, f'{path}.{key}', label)
+        elif path in RECEIPT_TIMES and isinstance(value, str):
+            moment = dt.datetime.fromisoformat(value)
+            moment -= dt.timedelta(days=1) if path.endswith('.expires_at') else dt.timedelta()
+            if not began <= moment <= ended:
+                errors.append(f'{path}: {value} is outside this history')
+    for table, found in fresh.items():
+        for row in found:
+            times(row, table, table)
+
+    intents = {row['intent_id']: row for row in rows['work_effect_intent']}
+    attempts = {row['attempt_id']: row for row in rows['work_effect_attempt']}
+    facts = {}
+    for row in sorted(rows['work_effect_attempt_event'], key=lambda r: (r['attempt_id'], r['event_seq'])):
+        facts.setdefault(row['attempt_id'], []).append({**row, 'created_at': stored_time(row['created_at'])})
+    for key, attempt in attempts.items():
+        body = attempt['authorization_body']
+        target = sha256(canonical({'schema_version': 'sprintctl-effect-attempt-target/v1', 'target': attempt['target']}))
+        same('attempt target digest', attempt['target_digest'], target)
+        same('authorization target', (body['target'], body['target_digest']), (attempt['target'], target))
+        same('authorization digest', attempt['authorization_digest'], sha256(canonical({'schema_version': 'sprintctl-effect-attempt-authorization/v1', **body})))
+        same('attempt request digest', attempt['request_digest'], expected.get(('work.effect.attempt-open-v1', attempt['idempotency_key'])))
+        same('acceptance time', body['acceptance']['accepted_at'], stored_time(intents[attempt['intent_id']]['accepted_at']))
+        previous = None
+        for position, fact in enumerate(facts[key]):
+            unsigned = {k: v for k, v in fact.items() if k != 'event_digest'}
+            same('event position', fact['event_seq'], position)
+            same('event chain link', fact['previous_event_digest'], previous)
+            same('event digest', fact['event_digest'], sha256(canonical({'schema_version': 'sprintctl-effect-attempt-event/v1', **unsigned})))
+            same('event content', fact['payload'], {'authorization': body} if position == 0 else {'target_digest': target})
+            previous = fact['event_digest']
+    for row in rows['ingest_record']:
+        content = {k: row[k] for k in ('origin_stream_id', 'origin_seq', 'event_id', 'schema_version', 'record_class', 'event_type', 'actor',
+                                       'runtime_session_id', 'basis_revision', 'correlation_id', 'causation_id', 'payload', 'payload_sha256')}
+        content.update(occurred_at=stored_time(row['occurred_at']), created_at=stored_time(row['producer_created_at']))
+        same('record digest', row['record_sha256'], sha256(canonical(content)))
+
+    # The ledger keeps the first answer to each request; it must repeat the
+    # rows that request made.
+    reservations = {row['session_id']: row for row in rows['reservation']}
+    for row in fresh['work_idempotency_ledger']:
+        tool, result = row['tool'], row['result']
+        label = f"ledger {row['idempotency_key']}"
+        same(label + ' request digest', row['request_digest'], expected.get((tool, row['idempotency_key'])))
+        if tool == 'reservation.reserve-v1':
+            source = reservations[result['session_id']]
+            # Nothing in these histories counts as reservation activity.
+            same('reservation activity time', source['last_activity_at'], source['created_at'])
+            same(label + ' times', (result['created_at'], result['last_activity_at']), (stored_time(source['created_at']),) * 2)
+            if not 0 <= result['activity_age_seconds'] <= 5:
+                errors.append(f"{label} activity age: {result['activity_age_seconds']}")
+        elif tool == 'propose_effect':
+            same(label + ' creation time', result['intent']['created_at'], stored_time(intents[result['intent']['intent_id']]['created_at']))
+        elif 'receipt' in result:
+            attempt = attempts[result['receipt']['attempt_id']]
+            same(label + ' receipt', result['receipt'], facts[attempt['attempt_id']][result['receipt']['event_seq']])
+            same(label + ' authorization', result.get('authorization', attempt['authorization_body']), attempt['authorization_body'])
+    return errors
+
+
+def falsified(rows, seeded):
+    """One copy of the rows per marked field, holding a well-formed false value."""
+    def spots(value, path):
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                if f'{path}.{key}' in MARKERS and inner is not None:
+                    yield f'{path}.{key}', value, key
+                else:
+                    yield from spots(inner, f'{path}.{key}')
+    total = sum(1 for table in rows for row in rows[table] if row not in seeded.get(table, []) for _ in spots(row, table))
+    for number in range(total):
+        copied = copy.deepcopy(rows)
+        path, holder, key = [spot for table in rows for old, row in zip(rows[table], copied[table]) if old not in seeded.get(table, [])
+                             for spot in spots(row, table)][number]
+        value = holder[key]
+        if path in DEPENDENT_DIGESTS:
+            holder[key] = sha256(value)
+        elif isinstance(value, int):
+            holder[key] = value + 3600
+        else:
+            holder[key] = (dt.datetime.fromisoformat(value) - dt.timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
+        yield path, copied
+
+
 def evaluations(h, authority, expires, tail, checkout):
     """The served derived result, at fixed instants and for real input files."""
     current = {name: file_digest(checkout / name) for name in ('harmless.txt', 'project.toml')}
@@ -287,14 +426,16 @@ def dead_harness(h, authority, arguments):
 def effect_histories(h, authority, intents):
     """accepted+used+dead harness, and accepted+missing use receipt."""
     applier = {'token': h.APPLIER_TOKEN}
-    names, states = {}, {}
+    names, states, sent = {}, {}, []
     for key, used in (('absorb-used', True), ('absorb-unrecorded', False)):
         intent = intents[key]
         accepted = authority.invoke('work.effect.accept-v1', {k: intent[k] for k in ('intent_id', 'revision', 'canonical_intent_digest')}, **applier)['intent']
-        opened = authority.invoke('work.effect.attempt-open-v1', {
+        request = {
             **{k: accepted[k] for k in ('intent_id', 'revision', 'canonical_intent_digest')}, 'expected_revision': h.REVISION,
             'release_digest': h.pre['release_digest'], 'idempotency_key': key + '-open',
-            'target': {'operation': 'push_branch', 'branch': 'fixture/' + intent['intent_id'], 'commit_sha': h.ABSORB_COMMIT}}, **applier)
+            'target': {'operation': 'push_branch', 'branch': 'fixture/' + intent['intent_id'], 'commit_sha': h.ABSORB_COMMIT}}
+        opened = authority.invoke('work.effect.attempt-open-v1', request, **applier)
+        sent.append(('work.effect.attempt-open-v1', request))
         consume = {'attempt_id': opened['authorization']['attempt_id'], 'authorization_digest': opened['authorization_digest'], 'idempotency_key': key + '-redeem'}
         first = dead_harness(h, authority, consume if used else None)
         if authority.name != 'online':
@@ -303,6 +444,7 @@ def effect_histories(h, authority, intents):
             h.check(f'{authority.name} authority gone while {key} is unresolved', unreachable(authority))
             authority.start()
         if used:
+            sent.append(('work.effect.attempt-redeem-v1', consume))
             again = authority.invoke('work.effect.attempt-redeem-v1', consume, **applier)
             h.check(authority.name + ' use was permitted once and its retry permits nothing',
                     first['dispatch_permitted'] is True and again['dispatch_permitted'] is False and again['delivery'] == 'replay')
@@ -311,7 +453,7 @@ def effect_histories(h, authority, intents):
         names[consume['authorization_digest']] = key + '-authorization'
     h.check(authority.name + ' used stays used, unrecorded use stays merely accepted',
             (states['absorb-used']['state'], states['absorb-unrecorded']['state']) == ('redeemed', 'accepted'))
-    return names, states
+    return names, states, sent
 
 
 def drive(h, authority, producer, paths, expires, live=False, crash=None):
@@ -372,6 +514,7 @@ def run(h):
     online, outage, crash = (authorities[name] for name in HISTORIES)
     seeded = {name: owner_rows(h, authorities[name]) for name in HISTORIES}
     h.check('all histories start from the same rows', seeded['online'] == seeded['outage'] == seeded['crash'])
+    began = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     expires, requests, paths = build_requests(h)
     tail = chain_tail(requests['evidence'])
     kill(h, outage)
@@ -413,16 +556,22 @@ def run(h):
     all_intents['crash'], cursors['crash'] = drive(h, crash, producers['crash'], paths, expires, crash=proxy)
     h.check('authority crashed after each of the four commits', not proxy.remaining and len(proxy.crashed) == 4)
 
-    raw = {}
+    raw, ended, expected_digests = {}, {}, {}
     for name in HISTORIES:
         authority, history_intents = authorities[name], all_intents[name]
         names = {intent['intent_id']: key + '-intent' for key, intent in history_intents.items()}
         before_effects = evaluations(h, authority, expires, tail, producers[name][0])
-        attempt_names, attempts[name] = effect_histories(h, authority, history_intents)
+        attempt_names, attempts[name], sent = effect_histories(h, authority, history_intents)
         names.update(attempt_names)
         results[name] = evaluations(h, authority, expires, tail, producers[name][0])
         h.check(name + ' evaluation is unmoved by an unresolved effect', differences(before_effects, results[name]) == [])
+        # Settle the item last: a Decision is made by its authority, never queued.
+        decision = authority.invoke('work.decision.record', {'item_id': h.ITEM, 'kind': 'accept', 'rationale': 'Synthetic absorb decision', 'evidence_digests': [],
+                                                             'release_digest': h.pre['release_digest']}, key='absorb-decision', editor=True)
+        h.check(name + ' item settled by its Decision', decision['status'] == 'done' and not decision['replayed'])
+        results[name]['after-decision'] = evaluations(h, authority, expires, tail, producers[name][0])['last-valid-instant']
         raw[name] = owner_rows(h, authority)
+        ended[name], expected_digests[name] = dt.datetime.now(dt.timezone.utc), expected_requests(h, requests, sent)
         arrivals = [dt.datetime.fromisoformat(r['created_at']) for r in raw[name]['evidence_item']]
         h.check(f"{name} evidence arrived {'before' if name == 'online' else 'after'} its expiry",
                 max(arrivals) < expires if name == 'online' else min(arrivals) > expires)
@@ -432,16 +581,37 @@ def run(h):
         h.check(name + ' authorizations last exactly one day', [round(x.total_seconds()) for x in lifetimes] == [86400] * 2)
     report = {name: {'state': differences(states['online'], states[name]), 'evaluation': differences(results['online'], results[name]),
                      'cursors': differences(cursors['online'], cursors[name])} for name in ('outage', 'crash')}
+    own = {name: row_errors(raw[name], seeded[name], expected_digests[name], began, ended[name]) for name in HISTORIES}
     h.write(h.PACKET / 'absorb-state.json', states)
     h.write(h.PACKET / 'absorb-evaluation.json', results)
     h.write(h.PACKET / 'absorb-differences.json', report)
-    h.RECEIPTS['absorb'] = {'marked_fields': MARKERS, 'differences': report, 'tables': sorted(states['online']),
-                            'rows': {name: sum(map(len, state.values())) for name, state in states.items()}, 'valid_until': instant(expires)}
+    h.RECEIPTS['absorb'] = {'marked_fields': MARKERS, 'valid_until': instant(expires),
+                            'histories': {name: {'rows_by_table': {table: len(found) for table, found in states[name].items()},
+                                                 'evaluations': len(results[name]), 'false_digests_or_times': len(own[name]),
+                                                 'differences_from_online': None if name == 'online' else {k: len(v) for k, v in report[name].items()}}
+                                          for name in HISTORIES}}
     for line in [f'{name} {part} {line}' for name, found in report.items() for part, lines in found.items() for line in lines]:
         print('DIFF', line, flush=True)
+    for name in HISTORIES:
+        for line in own[name]:
+            print('FALSE', name, line, flush=True)
+        h.check(name + ' marked digests recompute and marked times hold', not own[name])
     for name, found in report.items():
         for part, lines in found.items():
             h.check(f'{name} and online: identical {part}', not lines)
+
+    # The markers must hide nothing: one false value in any marked field of the
+    # crash history has to be found.
+    tried = {}
+    for path, copied in falsified(raw['crash'], seeded['crash']):
+        if not row_errors(copied, seeded['crash'], expected_digests['crash'], began, ended['crash']):
+            print('MISSED', path, flush=True)
+            tried[path] = False
+        tried.setdefault(path, True)
+    for path, caught in sorted(tried.items()):
+        h.check('false value found in ' + path, caught)
+    h.check('every marked field was falsified once', set(tried) == set(MARKERS))
+    h.RECEIPTS['absorb']['false_values_found'] = {'fields': len(tried), 'missed': 0}
 
     # Equal is not enough: the shared answer must also be the right one.
     expected = {'before-validity': ['not-yet-valid'] * 3, 'last-valid-instant': ['valid'] * 3, 'expired': ['expired', 'valid', 'valid'],
@@ -455,7 +625,9 @@ def run(h):
                     and result['authorizes_execution'] is False and result['authenticated_execution_facts'] == []
                     and [a['authority'] for a in result['authored_assertions']] == ['authored-assertion'])
     for name in HISTORIES:
-        h.check(name + ' no Decision and no applied effect was invented', 'work_decision' not in states[name]
+        after = results[name]['after-decision']
+        h.check(name + ' a Decision does not resolve the open effects', after['effect_state'] == 'unknown' and after['authorizes_execution'] is False)
+        h.check(name + ' exactly one Decision and no applied effect', [d['kind'] for d in states[name]['work_decision']] == ['accept']
                 and {r['state'] for r in states[name]['work_effect_intent']} == {'accepted'})
         kill(h, authorities[name])
     refusals(h, authorities, requests, paths, expires)
@@ -559,3 +731,15 @@ def refusals(h, authorities, requests, paths, expires):
     refused_twice(h, authority, cli, 'evidence', ids, 'evidence-chain-conflict')
     h.check('concurrent chain holds only the winner', len(owner_rows(h, authority)['evidence_item']) == 1)
     kill(h, authority)
+
+
+def write_result(h):
+    """The short record that is kept in the repository; the packet stays private."""
+    files = ('absorb-state.json', 'absorb-evaluation.json', 'absorb-differences.json')
+    h.write(h.PACKET / 'absorb-result.json', {
+        'schema_version': 's4-absorb-result/v1', 'status': h.RECEIPTS['status'], 'data': 'invented; disposable local databases',
+        'run_at': instant(dt.datetime.now(dt.timezone.utc).replace(microsecond=0)), 'image': h.PINS['image'], 'versions': h.VERSIONS,
+        'checks_passed': len(h.RECEIPTS['checks']), 'histories': h.RECEIPTS['absorb']['histories'],
+        'fields_allowed_to_differ': len(MARKERS), 'false_values_found': h.RECEIPTS['absorb']['false_values_found'],
+        'receipt_sha256': {name: hashlib.sha256((h.PACKET / name).read_bytes()).hexdigest() for name in files},
+        'harness_sha256': h.RECEIPTS['harness_sha256']})

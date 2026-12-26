@@ -1,0 +1,121 @@
+{
+  "schema_version": "s4-absorb-result/v1",
+  "status": "absorb gate, offline equivalence, four committed-response-loss recoveries and three independent causal refusal histories passed",
+  "data": "invented; disposable local databases",
+  "run_at": "2026-12-26T17:01:35Z",
+  "image": "ghcr.io/bayleafwalker/vuoro-service@sha256:9a4ee487c76c4e67bb3faca124d4a5c8c6fb2d211e76b4b211c71685903e018d",
+  "versions": {
+    "auditctl": "0.4.0",
+    "sprintctl": "0.37.0",
+    "vuoro-adapter-kit": "0.2.2",
+    "vuoro-client": "0.1.9",
+    "vuoro-schema-runtime": "0.1.0",
+    "vuoro-service": "0.1.121",
+    "vuoro-workspace": "0.1.4"
+  },
+  "checks_passed": 748,
+  "histories": {
+    "online": {
+      "rows_by_table": {
+        "event": 4,
+        "evidence_item": 3,
+        "ingest_record": 1,
+        "ingest_repo_cursor": 1,
+        "ingest_stream": 1,
+        "release_commit": 1,
+        "reservation": 2,
+        "run": 1,
+        "schema_version": 1,
+        "sprint": 1,
+        "sprintctl_schema_capability": 1,
+        "track": 1,
+        "work_decision": 1,
+        "work_effect_attempt": 2,
+        "work_effect_attempt_event": 3,
+        "work_effect_intent": 2,
+        "work_idempotency_ledger": 11,
+        "work_item": 1,
+        "work_release": 1
+      },
+      "evaluations": 7,
+      "false_digests_or_times": 0,
+      "differences_from_online": null
+    },
+    "outage": {
+      "rows_by_table": {
+        "event": 4,
+        "evidence_item": 3,
+        "ingest_record": 1,
+        "ingest_repo_cursor": 1,
+        "ingest_stream": 1,
+        "release_commit": 1,
+        "reservation": 2,
+        "run": 1,
+        "schema_version": 1,
+        "sprint": 1,
+        "sprintctl_schema_capability": 1,
+        "track": 1,
+        "work_decision": 1,
+        "work_effect_attempt": 2,
+        "work_effect_attempt_event": 3,
+        "work_effect_intent": 2,
+        "work_idempotency_ledger": 11,
+        "work_item": 1,
+        "work_release": 1
+      },
+      "evaluations": 7,
+      "false_digests_or_times": 0,
+      "differences_from_online": {
+        "state": 0,
+        "evaluation": 0,
+        "cursors": 0
+      }
+    },
+    "crash": {
+      "rows_by_table": {
+        "event": 4,
+        "evidence_item": 3,
+        "ingest_record": 1,
+        "ingest_repo_cursor": 1,
+        "ingest_stream": 1,
+        "release_commit": 1,
+        "reservation": 2,
+        "run": 1,
+        "schema_version": 1,
+        "sprint": 1,
+        "sprintctl_schema_capability": 1,
+        "track": 1,
+        "work_decision": 1,
+        "work_effect_attempt": 2,
+        "work_effect_attempt_event": 3,
+        "work_effect_intent": 2,
+        "work_idempotency_ledger": 11,
+        "work_item": 1,
+        "work_release": 1
+      },
+      "evaluations": 7,
+      "false_digests_or_times": 0,
+      "differences_from_online": {
+        "state": 0,
+        "evaluation": 0,
+        "cursors": 0
+      }
+    }
+  },
+  "fields_allowed_to_differ": 44,
+  "false_values_found": {
+    "fields": 44,
+    "missed": 0
+  },
+  "receipt_sha256": {
+    "absorb-state.json": "b07855c40eaf68223dc31a90a17587af32a9177178fe747e3e16adbd409f141e",
+    "absorb-evaluation.json": "5d12063c2f80439798319ebd1effd92fa6cbd5c8c417d8af57c9eef18d307a37",
+    "absorb-differences.json": "644d60683c678984701cb07a737cc570970b1cc35a8d05fb3b2109507df8c2cb"
+  },
+  "harness_sha256": {
+    "s4-offline-causal-proof.py": "03cfe33cca1a2c0105955b27de42670dea0aea2c4f1d90244bf27795dea35579",
+    "s4-offline-causal-pg.sh": "a8ed49a8b2d09f42612c510d6d6a542d9ee1d3b0971047bb93f9735c45d7b8fa",
+    "s4_absorb_gate.py": "eac51f2b378f1b89e517b81c3b26adce70eb628d6669c201698124306c992a47",
+    "artifact-pins.json": "c5eedc50db9a4aa2a227955c7b7207348ef53a3ddf700d1fb365a8d3a57e5610"
+  }
+}
