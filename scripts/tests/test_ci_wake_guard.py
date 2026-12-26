@@ -276,10 +276,37 @@ def test_a_live_waiter_passes_without_asking_the_forge(tmp_path, forge):
     assert forge.asked == []
 
 
-def test_a_background_gh_watch_passes(tmp_path, forge):
-    payload = session(tmp_path, CREATE)
-    payload["background_tasks"] = [{"status": "running", "command": "gh run watch 5 -R o/r"}]
+@pytest.mark.parametrize("task", [
+    {"type": "subagent", "status": "running", "agent_type": "general-purpose"},
+    {"type": "workflow", "status": "pending", "name": "review"},
+    {"type": "shell", "status": "running", "command": "gh run watch 5 -R o/r"},
+    {"type": "shell", "status": "running",
+     "command": "until gh pr checks 7 --repo o/r; do sleep 30; done"},
+    {"type": "shell", "status": "running",
+     "command": "while :; do gh pr view 7 --json state; sleep 60; done"},
+    {"type": "monitor", "status": "running",
+     "command": 'curl -s "$B/repos/o/r/actions/runs?head_sha=$sha"'},
+    {"type": "shell", "status": "running", "command": "curl -s $B/repos/o/r/actions/tasks"},
+    {"type": "shell", "status": "running", "command": 'curl -s "$B/commits/${sha}/status"'},
+])
+def test_work_that_will_wake_the_session_passes(tmp_path, forge, task):
+    payload = session(tmp_path, CREATE, QUEUED)
+    payload["background_tasks"] = [{"id": "b", **task}]
     assert hook(payload, tmp_path) is None
+    assert forge.asked == []
+
+
+@pytest.mark.parametrize("task", [
+    {"type": "shell", "status": "running", "command": "npm run dev"},
+    {"type": "monitor", "status": "running", "command": "while :; do df -h /; sleep 60; done"},
+    {"type": "shell", "status": "completed", "command": "gh run watch 5"},
+    {"type": "subagent", "status": "completed"},
+])
+def test_other_background_work_does_not_pass(tmp_path, forge, task):
+    forge.answers.update({"pulls/12": pull(), runs_of(SHA): runs("queued")})
+    payload = session(tmp_path, CREATE)
+    payload["background_tasks"] = [{"id": "b", **task}]
+    assert hook(payload, tmp_path / "state")["decision"] == "block"
 
 
 def test_finished_runs_pass_even_when_the_message_says_queued(tmp_path, forge):

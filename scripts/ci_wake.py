@@ -32,7 +32,8 @@ or was cancelled, 2 timed out or no run appeared, 3 CI status could not be read.
 does not reach a long-lived thread that read its instructions before the rule
 existed, so the guard checks each turn's end instead, from facts: it reads the
 session transcript for the pull requests this session opened or merged and the
-commits it pushed in the last six hours, asks the forge whether a run of theirs is
+commits it pushed in the last six hours, unless something will bring the session
+back anyway (a waiter, a running subagent, a background command that polls CI), asks the forge whether a run of theirs is
 queued or running, and if one is and no live waiter wakes this thread, blocks the
 stop once with the command to paste; it does not name the same runs to a session
 twice. CI of a merge commit or of main/master usually needs no follow-up, so it
@@ -532,6 +533,9 @@ MAX_TARGETS = 4
 NEW_PUSH = 120  # a commit this fresh with no run yet is not known to have none
 PENDING = {"queued", "blocked", "running"}
 DEFAULT_BRANCHES = {"main", "master"}
+# A background command that will end, and wake the session, when CI does.
+POLLS_CI = re.compile(r"ci-wake(?!.* guard)|\bgh\s+(?:pr\s+(?:checks|view)|run)\b"
+                      r"|actions/(?:runs|tasks)|commits/[^/\s]+/status")
 
 # A command that writes to a forge. Matched at a command position, also inside
 # `bash -c '...'`; a wrong match only costs a lookup.
@@ -911,13 +915,15 @@ def says_ci_pending(text: str) -> bool:
                for clause in CLAUSE.split(FENCE.sub(" ", text)))
 
 
-def background_waiter(tasks) -> bool:
-    """Claude Code lists the session's background commands in its Stop event; a running
-    `agentops ci-wake` (or `gh` watch) there wakes the session when it exits."""
-    watch = re.compile(r"ci-wake(?!.* guard)|gh run watch|gh pr checks\b.*--watch")
+def will_wake(tasks) -> bool:
+    """Claude Code lists the session's in-flight background work in its Stop event. A
+    subagent (or a workflow of them) wakes the session when it ends, and so does a
+    command that polls CI. A dev server or a disk watcher says nothing about CI."""
     return isinstance(tasks, list) and any(
-        isinstance(t, dict) and t.get("status") == "running"
-        and watch.search(str(t.get("command") or "")) for t in tasks)
+        isinstance(t, dict) and t.get("status") in ("running", "pending")
+        and (t.get("type") in ("subagent", "workflow")
+             or POLLS_CI.search(str(t.get("command") or "")))
+        for t in tasks)
 
 
 def told_before(session: str, waiting: list[Waiting], state_dir: Path | None) -> bool:
@@ -979,7 +985,7 @@ def guard(stdin, stdout, now: float | None = None, state_dir: Path | None = None
             return 0
         tool = "codex" if "turn_id" in payload else "claude"
         if live_waiter(f"{tool}:{session}", now, state_dir) \
-                or background_waiter(payload.get("background_tasks")):
+                or will_wake(payload.get("background_tasks")):
             return 0
         targets = recent_targets(transcript_of(payload, tool), str(payload.get("cwd") or "/"), now)
         # With nothing to ask about, the forge has no answer either: only the words are left.

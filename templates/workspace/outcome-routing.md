@@ -67,7 +67,8 @@ plan or separate benchmark project is required to start using this practice.
 - A Stop hook enforces this in sessions that never read this rule:
   `hooks/ci-wake-guard.sh` (`agentops ci-wake guard`). It asks the forge about the pull
   requests the session opened or merged and the commits it pushed in the last six
-  hours. If a run is queued or running and no waiter wakes the thread, it blocks the
+  hours. If a run is queued or running and nothing will bring the session back (no
+  waiter, running subagent or background command that polls CI), it blocks the
   stop once and names the command to start; it names the same runs to a session only
   once. CI of a merge commit or of main blocks only when the final message also says
   it is waiting for CI. When there is nothing to ask about or the forge does not
