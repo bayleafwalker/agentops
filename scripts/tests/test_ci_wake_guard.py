@@ -287,6 +287,7 @@ def test_a_live_waiter_passes_without_asking_the_forge(tmp_path, forge):
     {"type": "monitor", "status": "running",
      "command": 'curl -s "$B/repos/o/r/actions/runs?head_sha=$sha"'},
     {"type": "shell", "status": "running", "command": "curl -s $B/repos/o/r/actions/tasks"},
+    {"type": "shell", "status": "running", "command": "fj -H host pr status o/r#7"},
     {"type": "shell", "status": "running", "command": 'curl -s "$B/commits/${sha}/status"'},
 ])
 def test_work_that_will_wake_the_session_passes(tmp_path, forge, task):

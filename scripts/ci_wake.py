@@ -535,6 +535,7 @@ PENDING = {"queued", "blocked", "running"}
 DEFAULT_BRANCHES = {"main", "master"}
 # A background command that will end, and wake the session, when CI does.
 POLLS_CI = re.compile(r"ci-wake(?!.* guard)|\bgh\s+(?:pr\s+(?:checks|view)|run)\b"
+                      r"|\bfj\s[^;&|\n]*\bpr\s+status\b"
                       r"|actions/(?:runs|tasks)|commits/[^/\s]+/status")
 
 # A command that writes to a forge. Matched at a command position, also inside
