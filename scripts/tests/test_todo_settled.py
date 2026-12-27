@@ -305,8 +305,8 @@ def test_opening_a_settled_entry_says_so_first(world, monkeypatch, answer):  # n
 
 
 def test_missing_things_are_shown_above_the_steps(world):  # noqa: F811
-    world.add(where={"host": "-", "directory": str(world.bed / "gone")}, action=None, steps=[{"say": "Go.", "run": "ls"}])
-    play = Screenplay(world).until("q quit").press("\r").until("Its steps may not work here").until("is not here.")
+    world.add(where={"host": "-", "directory": "-"}, action=None, steps=[{"say": "Go.", "run": "no-such-tool"}])
+    play = Screenplay(world).until("q quit").press("\r").until("Its steps may not work here").until("| The program no-such-tool is not here.")
     play.until("[q] back").press("qq").end()
 
 
