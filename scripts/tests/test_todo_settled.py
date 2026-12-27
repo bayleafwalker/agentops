@@ -305,8 +305,8 @@ def test_opening_a_settled_entry_says_so_first(world, monkeypatch, answer):  # n
 
 
 def test_missing_things_are_shown_above_the_steps(world):  # noqa: F811
-    world.add(where={"host": "-", "directory": str(world.bed / "gone")}, action=None, steps=[{"say": "Go.", "run": "ls"}])
-    play = Screenplay(world).until("q quit").press("\r").until("Its steps may not work here").until("is not here.")
+    world.add(where={"host": "-", "directory": "-"}, action=None, steps=[{"say": "Go.", "run": "no-such-tool"}])
+    play = Screenplay(world).until("q quit").press("\r").until("Its steps may not work here").until("| The program no-such-tool is not here.")
     play.until("[q] back").press("qq").end()
 
 
@@ -357,3 +357,11 @@ def test_the_sweep_command_tells_and_fails_honestly(world, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["rows"][0]["what"] == "settled" and world.load() == []
     monkeypatch.setattr(world.store, "load", lambda: (_ for _ in ()).throw(Unreachable("x", "no route")))
     assert world.main("sweep") == 3
+
+
+def test_an_entry_whose_first_step_may_still_run_is_not_taken_off(world):  # noqa: F811
+    world.add(**BY_HAND)
+    (entry,) = world.load()
+    world.store.save_walk(entry, {**world.store.walk(entry), "running": {"step": 1, "at": text.stamp(text.now())}})
+    with pytest.raises(StoreError, match="in the middle"):
+        world.store.settle(entry, "it is done")

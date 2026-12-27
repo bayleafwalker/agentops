@@ -140,7 +140,8 @@ def interactive(store: Store, library: Library) -> int:
         print(f"Agents can read this list but not act on it (this session has {marker}).\n"
               "  agentops todo view [NAME]       what the user sees\n"
               "  agentops todo results --mine    what became of your entries\n"
-              "  agentops todo practice [FILE]   try the keys on a throwaway list", file=sys.stderr)
+              "  agentops todo practice [FILE]   try the keys on a throwaway list\n"
+              "If you are the user, open a normal terminal, one that no agent started, and run it there.", file=sys.stderr)
         return 2
     app = screen.App(store, library)
     try:

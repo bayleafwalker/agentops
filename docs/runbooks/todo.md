@@ -99,21 +99,27 @@ to stop. A line of marks shows how far you are.
 | `n`, `p`, `a`, `q` | Skip, the step before, ask about this step, leave. |
 
 - A step stops at an exit status other than 0, or if the text that its author expects
-  is missing. Then you report it, try again, or go on anyway with `g`.
-- If a step prints a value that a later one needs, it is kept and put into that command,
-  quoted, before you see it. A value that is missing is asked for. The value is never
-  run as code.
+  is missing. Then you report it, try again, or go on anyway with `g`. A step that you passed
+  over is marked `!`, not done, and the record names it.
+- If a step prints a value that a later one needs, it is kept and put into that command
+  as text before you see it. A value that is missing is asked for. Only letters, digits and
+  `. _ : / @ % + = , -` go in, and no `-` at the start, so a value cannot run as code
+  wherever it lands. Any other value is shown, and you fill it in yourself with `c`.
+- If the terminal closes while a command runs, the step says that it may still be running
+  and asks before it runs a second time.
 - Every command starts anew in the entry's directory. A `cd` or `export` does not reach
   the next step.
 - Where you are, and the values, are kept on this machine only. The list shows
   `step 4 of 8`. A value that looks like a secret is not kept.
-- After the last step it offers the entry's check, shows what you should see, and asks
-  before it records the entry as done. Skipped steps are named in the record.
+- After the last step it names the steps that were skipped or failed; their number goes back
+  to them. Then it offers the entry's check, shows what you should see, and asks
+  before it records the entry as done. The record names those steps.
 - A command that names another machine or a missing directory can only be copied.
 - A command runs only if all of it is on the screen, and not if the window changed its size
   after it was shown.
-- In a report, what looks like a secret is replaced by `[masked]`. That catches the usual
-  forms, not every one, so read the text before you send it.
+- In a report, what looks like a secret is replaced by `[masked]`. After a word
+  such as password, secret, token or authorization that is the rest of the line. It catches the
+  usual forms, not every one, so read the text before you send it.
 
 ## What it notices by itself
 
@@ -197,7 +203,11 @@ agentops todo practice entry.json       # press the keys yourself on a throwaway
 - Each entry shows which session added it and last changed it. That is what the session says
   about itself.
 
-In the user's own list an agent cannot run, decide, skip or close anything.
+In the user's own list an agent cannot run, decide, skip or close anything. It can take an
+entry off in two other ways: `withdraw`, recorded as withdrawn by its author, and `sweep`, but
+only if the entry's `done_when` holds, and recorded as settled by a program with the evidence.
+The user is refused too in a terminal that an agent started, such as one inside the OpenCode
+app or in a `tmux` server first started from a Claude Code session: open a normal terminal.
 
 When you write to the user about an entry, use its title or its name (`key`), never its
 number: numbers change. `--plain` therefore shows names.
@@ -241,8 +251,9 @@ website or on no particular machine; never guess a host.
 - `expect` and `if_wrong` are for the person: what it looks like when it worked, and when
   to stop and what to send. `expect_match` is text or a pattern that must be in the output.
 - `gives` names a value in the output, by a pattern whose first group is the value. A
-  later step uses it as `$PLAN`. A variable that no earlier step gives and the command
-  does not set is refused. Write `<bed>` for what only the user can fill in.
+  later step uses it only as `$PLAN` or `${PLAN}`, also inside quotes or `ssh`; forms such as
+  `${PLAN%/}` are refused, because they would run empty. Let the value be plain: see above. A
+  variable that no earlier step gives and the command does not set is refused. Write `<bed>` for what only the user can fill in.
 - More than four commands are hard to follow. Make them one script or a reviewed action.
 
 A decision has `options`, each with `label` and `outcome`, one of them

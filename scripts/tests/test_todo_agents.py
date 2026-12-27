@@ -55,6 +55,7 @@ def test_under_an_agent_the_list_is_refused_and_the_way_for_agents_is_named(worl
     play = Screenplay(world).until("the process claude above it")
     for command in ("view", "results", "practice"):
         play.until(f"agentops todo {command}")
+    play.until("If you are the user, open a normal terminal")
     assert play.end() == 2 and ending(world)["state"] == "open"
 
 
@@ -242,7 +243,7 @@ def test_practice_has_the_real_pages_and_no_effect(world, monkeypatch, tmp_path)
     play.press("\r").until("[q] back").press("\r").until("Step 1 of 2").until("later").press("c").until("PRACTICE: not copied")
     play.until("later").press("r").until("PRACTICE: not run.").until("[f] it failed").press("f").until("exit status 1")
     play.until("[t] try again").press("t").until("later").press("r").until("[o]").press("o").until("print?")
-    play.press("plan 7\r").until("It looks right").until("next step").press("\r").until("PLAN=7").until("later")
+    play.press("plan 7\r").until("It looks right").until("next step").press("\r").until('touch "opened-7"').until("later")
     play.press("\r").until("PRACTICE: not run.").until("[Enter] it worked").press("\r").until("next step").press("\r")
     play.until("run the check").press("\r").until("PRACTICE: not run.").until("[Enter] it worked").press("\r")
     play.until("on your word?").press("y").until("Recorded").until("Press a key").press(" ").until("Nothing waits")
