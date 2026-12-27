@@ -13,6 +13,9 @@ Sprintctl binds the authenticated principal and workspace, checks
 revisions, and enforces operation scopes. Request packets remain untrusted
 instructions and never grant effect authority.
 
+For a step that one person must do, use [`agentops todo`](todo.md): it writes and
+reads these requests in a simpler form.
+
 ## Configure a local runtime
 
 Set `AGENTOPS_VUORO_PROFILE` in the native runtime's process environment to a

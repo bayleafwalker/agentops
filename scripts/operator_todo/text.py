@@ -1,0 +1,134 @@
+"""Make text from requests safe to show, and turn times into plain words.
+
+Everything an agent wrote is untrusted: it may hold escape sequences, direction
+overrides or invisible characters that would let it paint over the tool's own words.
+"""
+from __future__ import annotations
+
+import re
+import textwrap
+import unicodedata
+from datetime import datetime, timedelta, timezone
+
+_ESCAPE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"      # OSC (titles, links, clipboard)
+    r"|\x1b[PX^_][^\x1b]*(?:\x1b\\)?"          # DCS, SOS, PM, APC
+    r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?"      # CSI
+    r"|\x1b[ -/]*[0-~]?"                       # other escapes
+)
+_MAX_MARKS = 3
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def clean(value: object, *, multiline: bool = False) -> str:
+    """Drop escape sequences and show every other invisible or control character as `?`."""
+    source = _ESCAPE.sub("?", str(value).replace("\r\n", "\n"))
+    out: list[str] = []
+    marks = 0
+    for char in source:
+        if char == "\n" and multiline:
+            out.append(char)
+            marks = 0
+            continue
+        if char in "\n\t":
+            out.append(" ")
+            continue
+        category = unicodedata.category(char)
+        if category[0] == "C" or category in ("Zl", "Zp"):
+            out.append("?")
+        elif category in ("Mn", "Me"):
+            marks += 1
+            if marks <= _MAX_MARKS:
+                out.append(char)
+        else:
+            marks = 0
+            out.append(" " if category == "Zs" else char)
+    return "".join(out)
+
+
+def cells(text: str) -> int:
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in text)
+
+
+def clip(text: str, width: int) -> str:
+    if cells(text) <= width:
+        return text
+    out, used = "", 0
+    for char in text:
+        used += cells(char)
+        if used > max(width - 3, 0):
+            break
+        out += char
+    return out.rstrip() + "..."
+
+
+def wrap(text: str, width: int, indent: str = "") -> list[str]:
+    lines: list[str] = []
+    for part in text.split("\n"):
+        lines += textwrap.wrap(part, max(width - len(indent), 20)) or [""]
+    return [indent + line for line in lines]
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def stamp(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_time(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("not a time")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("time without a timezone")
+    return parsed
+
+
+def ago(value: datetime, at: datetime | None = None) -> str:
+    seconds = max(((at or now()) - value).total_seconds(), 0)
+    for size, word in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            count = int(seconds // size)
+            return f"{count} {word}{'' if count == 1 else 's'} ago"
+    return "just now"
+
+
+def day(value: datetime) -> str:
+    local = value.astimezone()
+    return f"{local:%a} {local.day} {local:%b}" + ("" if local.year == now().year else f" {local.year}")
+
+
+def effort(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes} min"
+    hours = minutes / 60
+    return f"{hours:.0f} h" if minutes % 60 == 0 else f"{hours:.1f} h"
+
+
+def until(answer: str, at: datetime | None = None) -> datetime | None:
+    """`3d`, `2w`, `tomorrow`, `friday` or `2027-01-31`: that day at 06:00 local time."""
+    local = (at or now()).astimezone()
+    word = answer.strip().casefold()
+    days = None
+    match = re.fullmatch(r"(\d{1,3})\s*(d|w|day|days|week|weeks)", word)
+    if match:
+        days = int(match[1]) * (7 if match[2].startswith("w") else 1)
+    elif word == "tomorrow":
+        days = 1
+    else:
+        names = [name for name in WEEKDAYS if len(word) >= 3 and name.startswith(word)]
+        if len(names) == 1:
+            days = (WEEKDAYS.index(names[0]) - local.weekday() - 1) % 7 + 1
+    if days is not None:
+        target = local.date() + timedelta(days=days)
+    else:
+        try:
+            target = datetime.strptime(word, "%Y-%m-%d").date()
+        except ValueError:
+            return None
+    # A naive local time picks up the offset in force on that day, not today's.
+    result = datetime(target.year, target.month, target.day, 6).astimezone()
+    return result.astimezone(timezone.utc) if result > local else None

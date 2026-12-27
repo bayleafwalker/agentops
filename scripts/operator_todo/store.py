@@ -1,0 +1,359 @@
+"""The one durable list: operator requests at their owner, reached through the existing client.
+
+Nothing is decided locally. The copy of the last list is only for reading when the
+server cannot be reached.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import subprocess
+import threading
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+from . import entry as entries
+from . import text
+from .entry import Entry
+
+ROOT = Path(__file__).resolve().parents[2]
+Invoke = Callable[[str, dict[str, Any]], Any]
+
+
+class StoreError(RuntimeError):
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
+
+
+class Unreachable(StoreError):
+    pass
+
+
+class Owner:
+    """The existing `agentops operator-requests mcp` client, kept open for the session."""
+
+    def __init__(self, repo: str, profile: str = "", timeout: float = 25) -> None:
+        self.repo, self.timeout = repo, timeout
+        command = [str(ROOT / "bin" / "agentops"), "operator-requests", "mcp"]
+        if profile:
+            command += ["--profile", profile]
+        self._command = command
+        self._child: subprocess.Popen[str] | None = None
+        self._lines: queue.Queue[str] = queue.Queue()
+        self._number = 0
+
+    def _start(self) -> subprocess.Popen[str]:
+        if self._child is None:
+            child = subprocess.Popen(self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+
+            def read() -> None:
+                assert child.stdout is not None
+                for line in child.stdout:
+                    self._lines.put(line)
+                self._lines.put("")
+
+            threading.Thread(target=read, daemon=True).start()
+            self._child = child
+        return self._child
+
+    def __call__(self, operation: str, arguments: dict[str, Any]) -> Any:
+        self._number += 1
+        message = {"jsonrpc": "2.0", "id": self._number, "method": "tools/call", "params": {
+            "name": "operator_request_" + operation.replace("-", "_"),
+            "arguments": {"repo_id": self.repo, "arguments": arguments}}}
+        try:
+            child = self._start()
+            assert child.stdin is not None
+            child.stdin.write(json.dumps(message) + "\n")
+            child.stdin.flush()
+            line = self._lines.get(timeout=self.timeout)
+            answer = json.loads(line)
+        except (OSError, queue.Empty, ValueError):
+            self.close()
+            raise Unreachable("no-answer", "the server did not answer") from None
+        if answer.get("id") != self._number or "result" not in answer:
+            self.close()
+            raise Unreachable("no-answer", "the server gave an answer that does not fit")
+        value = answer["result"]["structuredContent"]
+        if answer["result"].get("isError"):
+            code = str(value.get("code", "refused"))
+            if code == "profile-required":
+                raise Unreachable(code, "no server profile is set; name it as `profile` in the settings file, "
+                                        "see docs/runbooks/todo.md")
+            kind = Unreachable if code in ("owner-initialization-refused", "owner-transport-failed") or "unavailable" in code else StoreError
+            raise kind(code, text.clean(value.get("message", "")))
+        return value
+
+    def close(self) -> None:
+        child, self._child = self._child, None
+        if child is not None:
+            try:
+                if child.stdin:
+                    child.stdin.close()
+                child.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                child.kill()
+                child.wait()
+        self._lines = queue.Queue()
+
+
+class Store:
+    def __init__(self, invoke: Invoke, repo: str = "agentops", session: str = "terminal",
+                 state_dir: Path | None = None) -> None:
+        self.invoke, self.repo, self.session = invoke, repo, session
+        base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+        self.state_dir = state_dir or Path(base) / "agentops" / "todo"
+
+    # Reading
+
+    def load(self) -> tuple[list[Entry], list[dict[str, Any]]]:
+        """Open entries with their history, and open requests written for other tools."""
+        snapshots: list[dict[str, Any]] = []
+        arguments: dict[str, Any] = {"limit": 100, "state": "open"}
+        while True:
+            page = self.invoke("list", arguments)
+            snapshots += page["requests"]
+            if len(page["requests"]) < 100:
+                break
+            arguments = {**arguments, "after_request_id": page["next_after_request_id"]}
+        found, others = [], []
+        for snapshot in snapshots:
+            entry = entries.from_snapshot(snapshot)
+            if entry is None:
+                others.append(snapshot)
+            else:
+                found.append(self._with_history(entry))
+        at = text.now()
+        found.sort(key=lambda e: (-e.score(at), e.created or at, e.key))
+        return found, others
+
+    def _events(self, request_id: str) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        after = 0
+        while True:
+            page = self.invoke("events", {"request_id": request_id, "after_revision": after, "limit": 100})
+            events += page["events"]
+            if len(page["events"]) < 100:
+                return events
+            after = page["next_after_revision"]
+
+    def _with_history(self, entry: Entry) -> Entry:
+        if entry.revision > 1:  # revision 1 has nothing but its publication
+            attention = self.invoke("attention", {"request_id": entry.request_id})
+            entries.add_history(entry, self._events(entry.request_id), attention["review"], attention["deferral"])
+        return entry
+
+    def reload(self, entry: Entry) -> Entry:
+        fresh = entries.from_snapshot(self.invoke("get", {"request_id": entry.request_id}))
+        if fresh is None:
+            raise StoreError("changed", "this entry was rewritten for another tool")
+        return self._with_history(fresh)
+
+    def generations(self, key: str) -> list[dict[str, Any]]:
+        """Every request that this key has had, oldest first."""
+        found = []
+        for generation in range(1, 200):
+            try:
+                found.append(self.invoke("get", {"request_id": entries.request_id(self.repo, key, generation)}))
+            except StoreError as exc:
+                if exc.code == "not-found":
+                    break
+                raise
+        return found
+
+    def ending(self, snapshot: dict[str, Any]) -> dict[str, str]:
+        """How a request ended: `done`, `not doing it`, `withdrawn` or `open`, with the note."""
+        if snapshot["state"] == "open":
+            return {"state": "open", "note": ""}
+        note, skipped = "", snapshot["state"] == "declined"
+        for event in self._events(snapshot["request_id"]):
+            details = event.get("details") or {}
+            if event["action"] == "performed-reported":
+                note = str(details.get("note", ""))
+            elif event["action"] == "declined":
+                note = str(details.get("reason", ""))
+            elif details.get("step_id") == "skip":
+                note, skipped = str(details.get("note", "")), details.get("status") == "blocked"
+        word = "not doing it" if skipped else "withdrawn" if snapshot["state"] in ("withdrawn", "superseded") else "done"
+        return {"state": word, "note": text.clean(note), "at": str(snapshot["updated_at"])}
+
+    # Writing. Every write names the revision that was read; a retry repeats the same key.
+
+    def _write(self, operation: str, request_id: str, revision: int, **arguments: Any) -> int:
+        body = {"request_id": request_id, "expected_revision": revision, **arguments}
+        digest = hashlib.sha256(json.dumps([operation, body], sort_keys=True).encode()).hexdigest()
+        return int(self.invoke(operation, {**body, "idempotency_key": f"todo-{digest[:40]}"})["revision"])
+
+    def _step(self, entry: Entry, step_id: str, status: str, note: str) -> None:
+        if not entry.links:
+            raise StoreError("no-link", "this entry is not linked to any work")
+        link = entry.links[0]
+        entry.revision = self._write("progress", entry.request_id, entry.revision, work_item_id=link["work_item_id"],
+                                     session_id=link["session_id"], step_id=step_id, status=status, note=note[:2048])
+
+    def _freshen(self, entry: Entry) -> None:
+        """The owner accepts a start or a deferral only on a fresh request.
+
+        A changed work item or an old check makes it stale for good, so link the item
+        again and extend the time. `checked_at` stays as it is: nothing was checked here.
+        """
+        if not entry.stale:
+            return
+        for link in [d for d in entry.links if d["source_changed"]]:
+            item = link["work_item_id"]
+            entry.revision = self._write("dependent-add", entry.request_id, entry.revision, dependant={
+                "work_item_id": item, "session_id": f"todo-refresh-{entry.revision}"})
+            entry.revision = self._write("dependent-withdraw", entry.request_id, entry.revision,
+                                         work_item_id=item, session_id=link["session_id"])
+        packet = self.invoke("get", {"request_id": entry.request_id})["packet"]
+        packet["blocker"]["fresh_until"] = text.stamp(text.now() + timedelta(days=14))
+        entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+        entry.links = [d for d in self.invoke("get", {"request_id": entry.request_id})["dependants"]
+                       if d["state"] == "active"]
+        entry.stale = False
+
+    def start(self, entry: Entry) -> None:
+        """Reserve the attempt before anything runs."""
+        self._freshen(entry)
+        if entry.started:
+            self._step(entry, "do", "blocked", "The earlier attempt ended without a result.")
+        self._step(entry, "do", "in-progress", "Started from the list.")
+        entry.started = True
+
+    def failed(self, entry: Entry, note: str) -> None:
+        self._step(entry, "do", "blocked", note)
+        entry.started = False
+
+    def done(self, entry: Entry, note: str, *, by_user: bool) -> None:
+        entry.revision = self._write("report-performed", entry.request_id, entry.revision, outcome="performed",
+                                     note=note[:2048])
+        if by_user:
+            # Confirms it for good where the profile may do that. Without that right the
+            # report above stands and the entry has left the list all the same.
+            try:
+                self._write("attest", entry.request_id, entry.revision, statement=note[:2048],
+                            performed_at=text.stamp(text.now()))
+            except StoreError:
+                pass
+
+    def later(self, entry: Entry, until: str) -> None:
+        self._freshen(entry)
+        entry.revision = self._write("defer", entry.request_id, entry.revision,
+                                     trigger={"kind": "until", "until": until})
+
+    def close_for_good(self, entry: Entry, reason: str) -> None:
+        try:
+            entry.revision = self._write("decline", entry.request_id, entry.revision, reason=reason)
+            return
+        except Unreachable:
+            raise
+        except StoreError as exc:
+            if exc.code == "revision-conflict":
+                raise
+        # This profile may not decline: keep the reason, then take the entry off the list.
+        self._step(entry, "skip", "blocked", reason)
+        self._unlink(entry)
+
+    def _unlink(self, entry: Entry) -> None:
+        for link in entry.links:
+            entry.revision = self._write("dependent-withdraw", entry.request_id, entry.revision,
+                                         work_item_id=link["work_item_id"], session_id=link["session_id"])
+
+    def ask(self, entry: Entry, question: str) -> None:
+        if entry.questions:  # the step is still marked from the last question
+            self._freshen(entry)
+            self._step(entry, "ask", "in-progress", "Another question.")
+        self._step(entry, "ask", "blocked", question)
+
+    # For agents
+
+    def answer(self, entry: Entry, reply: str) -> None:
+        question = entry.open_question
+        if question is None:
+            raise StoreError("no-question", "there is no open question on this entry")
+        entry.answers = [*entry.answers, {"to": question["revision"], "answer": reply,
+                                          "at": text.stamp(text.now())}][-5:]
+        packet = self.invoke("get", {"request_id": entry.request_id})["packet"]
+        for step in packet["procedure"]["steps"]:
+            if step["step_id"] == "ask":
+                step["partial_progress"] = json.dumps(entry.answers, sort_keys=True, ensure_ascii=False)
+                if len(step["partial_progress"]) > 4096:
+                    raise StoreError("too-long", "the answers are too long: keep this one short")
+        entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+
+    def withdraw(self, entry: Entry, reason: str) -> None:
+        self._step(entry, "skip", "completed", "Withdrawn by its author: " + reason)
+        self._unlink(entry)
+
+    def put(self, entry: Entry, again: str = "") -> str:
+        """Add or update by key. What the user closed comes back only with a new reason."""
+        entry.again = again
+        history = self.generations(entry.key)
+        if history and history[-1]["state"] != "open":
+            end = self.ending(history[-1])
+            if end["state"] != "withdrawn" and not again:
+                raise StoreError("closed-by-user", f"this was already closed ({end['state']}: {end['note']}). "
+                                                   "Add it again only with a new reason, using --again")
+        if not history or history[-1]["state"] != "open":
+            self._publish(entry, len(history) + 1)
+            return "added"
+        snapshot = history[-1]
+        old = entries.from_snapshot(snapshot)
+        if old is None:
+            raise StoreError("changed", "the stored entry cannot be read; use another key")
+        self._with_history(old)
+        entry.answers, entry.again = old.answers, again or old.again
+        for item in sorted(set(entry.items) - set(old.items)):
+            old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
+                "work_item_id": item, "session_id": self.session})
+        packet = entries.to_packet(entry)
+        if packet == snapshot["packet"]:
+            return "unchanged"
+        try:
+            self._write("revise", old.request_id, old.revision, packet=packet)
+            return "updated"
+        except StoreError as exc:
+            if exc.code != "step-unsettled":
+                raise
+        if old.open_question:
+            raise StoreError("question-open", "the user asked something about this entry; answer that first")
+        # A changed task after a failed attempt or a question is a new request at the owner.
+        entry.answers = []
+        self.withdraw(old, "replaced by a corrected version")
+        self._publish(entry, len(history) + 1)
+        return "replaced"
+
+    def _publish(self, entry: Entry, generation: int) -> None:
+        request_id = entries.request_id(self.repo, entry.key, generation)
+        self.invoke("publish", {
+            "request_id": request_id, "packet": entries.to_packet(entry),
+            "dependants": [{"work_item_id": item, "session_id": self.session} for item in entry.items],
+            "idempotency_key": f"todo-add-{request_id[4:]}"})
+
+    # The copy for when the server is away
+
+    def save_copy(self, found: list[Entry]) -> None:
+        try:
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = self.state_dir / "last-list.json"
+            part = path.with_suffix(f".{os.getpid()}")
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found]}, handle)
+            os.replace(part, path)
+        except OSError:
+            pass  # the copy is a convenience; the list itself was read
+
+    def read_copy(self) -> dict[str, Any] | None:
+        try:
+            doc = json.loads((self.state_dir / "last-list.json").read_text(encoding="utf-8"))
+            text.parse_time(doc["at"])
+            return doc if isinstance(doc["entries"], list) else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None

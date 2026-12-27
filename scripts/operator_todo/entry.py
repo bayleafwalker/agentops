@@ -1,0 +1,366 @@
+"""One entry of the list: its rules, and how it is written into an operator request.
+
+The owner (Sprintctl) keeps a closed `operator-request/v1` packet. An entry uses its
+fields as they are meant (reason, preconditions, verification, recovery) and keeps the
+few extra facts as JSON in the `do` step. Three kinds of step carry the history:
+`do` (attempts), `ask` (questions) and `skip` (not going to be done).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from . import text
+
+VERSION = "agentops-todo/1"
+KINDS = {"hands": "perform", "sign": "authorize", "decide": "decide", "sign-in": "perform", "look": "perform"}
+KEY = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,58})[a-z0-9]")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+ACTION_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+MAX_CHECK_AGE = timedelta(days=7)
+_RUN_MARK = "\n$ "
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_FIELDS = {
+    "key", "title", "why", "kind", "minutes", "waiting", "items", "by", "where", "action", "steps", "options",
+    "precondition", "expected", "check", "way_back", "fresh_days",
+    # Notes that a prepared file may carry; they are not sent.
+    "action_hint", "source",
+}
+
+
+class EntryError(ValueError):
+    """Every reason why an entry is refused, in words its author can act on."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+@dataclass
+class Entry:
+    key: str
+    title: str
+    why: str
+    kind: str
+    minutes: int
+    waiting: str
+    where: dict[str, str]
+    precondition: dict[str, str]
+    expected: str
+    way_back: str
+    items: list[int] = field(default_factory=list)
+    by: str = ""
+    action: dict[str, Any] | None = None
+    steps: list[dict[str, str]] = field(default_factory=list)
+    options: list[dict[str, Any]] = field(default_factory=list)
+    check: str = ""
+    fresh_days: int = 14
+    again: str = ""
+    answers: list[dict[str, Any]] = field(default_factory=list)
+    # From the owner's record, not from the author:
+    request_id: str = ""
+    revision: int = 0
+    state: str = "open"
+    stale: bool = False
+    created: datetime | None = None
+    links: list[dict[str, Any]] = field(default_factory=list)
+    questions: list[dict[str, Any]] = field(default_factory=list)
+    later: str = ""
+    failed: dict[str, str] | None = None
+    started: bool = False
+
+    @property
+    def open_question(self) -> dict[str, Any] | None:
+        if not self.questions:
+            return None
+        last = self.questions[-1]
+        return None if any(a["to"] == last["revision"] for a in self.answers) else last
+
+    def score(self, at: datetime) -> float:
+        """Most useful first: what it frees and how cheap it is; age only breaks near-ties."""
+        value = 4.0 * min(max(len(self.items), 1), 5)
+        value += 3 if self.minutes <= 5 else 2 if self.minutes <= 15 else 1 if self.minutes <= 30 else 0
+        if self.by:
+            left = (datetime.fromisoformat(self.by).date() - at.astimezone().date()).days
+            value += 12 if left <= 1 else 8 if left <= 3 else 4 if left <= 7 else 0
+        if self.questions and not self.open_question:
+            value += 3
+        if self.stale:
+            value -= 2
+        if self.created:
+            value += min((at - self.created).total_seconds() / 86400 / 14, 1.5)
+        return value
+
+
+def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
+    """Check what an author wrote. Refuses anything that would leave the user guessing."""
+    at = at or text.now()
+    problems: list[str] = []
+    if not isinstance(doc, dict):
+        raise EntryError(["the entry must be a JSON object"])
+    extra = sorted(str(k) for k in set(doc) - _FIELDS)
+    if extra:
+        problems.append("unknown fields: " + ", ".join(extra))
+
+    def words(source: Any, name: str, limit: int, missing: str = "") -> str:
+        value = source.get(name) if isinstance(source, dict) else None
+        if not isinstance(value, str) or not value.strip():
+            problems.append(missing or f"`{name}` is missing")
+            return ""
+        if len(value) > limit:
+            problems.append(f"`{name}` is longer than {limit} characters")
+        if text.clean(value, multiline=True) != value.replace("\t", " "):
+            problems.append(f"`{name}` holds control or invisible characters")
+        return value.strip()
+
+    key = words(doc, "key", 60)
+    if key and not KEY.fullmatch(key):
+        problems.append("`key` must be 3 to 60 of a-z, 0-9 and -")
+    title = words(doc, "title", 70)
+    if "\n" in title:
+        problems.append("`title` must be one line")
+    why = words(doc, "why", 300, "`why` is missing: say why only the user can do this and what it is for")
+    waiting = words(doc, "waiting", 200, "`waiting` is missing: say what waits on this")
+    expected = words(doc, "expected", 1000, "`expected` is missing: say what the user sees when it worked")
+    way_back = words(doc, "way_back", 1000,
+                     "`way_back` is missing: say how to undo it, or that it cannot be undone")
+    kind = doc.get("kind")
+    if not isinstance(kind, str) or kind not in KINDS:
+        problems.append("`kind` must be one of " + ", ".join(KINDS))
+    minutes = doc.get("minutes")
+    if type(minutes) is not int or not 1 <= minutes <= 480:
+        problems.append("`minutes` must be a whole number from 1 to 480")
+    fresh_days = doc.get("fresh_days", 14)
+    if type(fresh_days) is not int or not 1 <= fresh_days <= 60:
+        problems.append("`fresh_days` must be a whole number from 1 to 60")
+
+    where = doc.get("where")
+    if not isinstance(where, dict) or set(where) != {"host", "directory"}:
+        problems.append("`where` needs exactly host and directory (use - if it does not matter)")
+        where = {}
+    else:
+        where = {name: words(where, name, 300) for name in ("host", "directory")}
+
+    precondition = doc.get("precondition")
+    if not isinstance(precondition, dict) or set(precondition) != {"check", "result", "checked_at"}:
+        problems.append("`precondition` needs check, result and checked_at: check that it is still needed first")
+        precondition = {}
+    else:
+        precondition = {"check": words(precondition, "check", 500), "result": words(precondition, "result", 500),
+                        "checked_at": precondition["checked_at"]}
+        try:
+            checked = text.parse_time(precondition["checked_at"])
+            if not at - MAX_CHECK_AGE <= checked <= at + timedelta(minutes=5):
+                problems.append("`precondition.checked_at` must be within the last 7 days: check again")
+        except ValueError:
+            problems.append("`precondition.checked_at` must be a time such as 2026-05-01T09:00:00Z")
+
+    items = doc.get("items", [])
+    if (not isinstance(items, list) or len(items) > 32 or len(set(map(str, items))) != len(items)
+            or any(type(i) is not int or not 1 <= i < 2 ** 53 for i in items)):
+        problems.append("`items` must be a list of distinct tracker item numbers")
+        items = []
+    by = doc.get("by", "")
+    if by != "":
+        try:
+            if not isinstance(by, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", by):
+                raise ValueError
+            datetime.fromisoformat(by)
+        except ValueError:
+            problems.append("`by` must be a date such as 2026-05-31")
+            by = ""
+
+    action = doc.get("action")
+    if action is not None:
+        if (not isinstance(action, dict) or not {"repo", "id"} <= set(action) <= {"repo", "id", "params"}
+                or not isinstance(action["repo"], str) or not NAME.fullmatch(action["repo"])
+                or not isinstance(action["id"], str) or not ACTION_ID.fullmatch(action["id"])
+                or not isinstance(action.get("params", {}), dict)
+                or any(type(v) not in (str, int) for v in action.get("params", {}).values())):
+            problems.append("`action` must be {repo, id, params}: the name of a reviewed action, never a command")
+            action = None
+        else:
+            action = {"repo": action["repo"], "id": action["id"], "params": dict(action.get("params", {}))}
+
+    steps = _rows(doc.get("steps", []), "steps", {"say"}, {"run"}, 24, problems, words)
+    options = _rows(doc.get("options", []), "options", {"label", "outcome"}, {"recommended"}, 6, problems, words)
+    if kind == "decide":
+        if len(options) < 2 or sum(bool(o.get("recommended")) for o in options) != 1:
+            problems.append("a decision needs 2 to 6 `options` with their outcome, exactly one recommended")
+        if action:
+            problems.append("a decision cannot have an `action`")
+    elif options:
+        problems.append("only a decision has `options`")
+    elif not action and not steps:
+        problems.append("give a reviewed `action` or the `steps` to do by hand")
+    check = words(doc, "check", 1000) if doc.get("check") else ""
+    if problems:
+        raise EntryError(problems)
+    return Entry(key=key, title=title, why=why, kind=kind, minutes=minutes, waiting=waiting, where=where,
+                 precondition=precondition, expected=expected, way_back=way_back, items=items, by=by,
+                 action=action, steps=steps, options=options, check=check, fresh_days=fresh_days)
+
+
+def _rows(value: Any, name: str, required: set[str], optional: set[str], most: int,
+          problems: list[str], words: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > most:
+        problems.append(f"`{name}` must be a list of at most {most}")
+        return []
+    rows = []
+    for row in value:
+        if not isinstance(row, dict) or not required <= set(row) <= required | optional:
+            problems.append(f"each of `{name}` needs {' and '.join(sorted(required))}")
+            return []
+        clean_row: dict[str, Any] = {}
+        for part, item in row.items():
+            if part == "recommended":
+                clean_row[part] = item is True
+            else:
+                clean_row[part] = words(row, part, 1500)
+        if "run" in clean_row and _RUN_MARK in clean_row["say"] + "\n":
+            problems.append(f"`{name}` text looks like a command; put it in `run`")
+        rows.append(clean_row)
+    return rows
+
+
+def request_id(repo: str, key: str, generation: int) -> str:
+    """The stable identity: the same key always meets the same request."""
+    number = int.from_bytes(hashlib.sha256(f"agentops-todo/{repo}/{key}/{generation}".encode()).digest(), "big")
+    out = ""
+    for _ in range(26):
+        number, rest = divmod(number, 32)
+        out += _CROCKFORD[rest]
+    return "req_" + out
+
+
+def to_packet(entry: Entry) -> dict[str, Any]:
+    checked = text.parse_time(entry.precondition["checked_at"])
+    meta = {"key": entry.key, "kind": entry.kind, "minutes": entry.minutes, "by": entry.by,
+            "action": entry.action, "options": entry.options, "check": entry.check, "again": entry.again,
+            "fresh_days": entry.fresh_days}
+    if entry.action:
+        params = ", ".join(f"{k}={v}" for k, v in sorted(entry.action["params"].items()))
+        instruction = f"Reviewed action {entry.action['id']} of {entry.action['repo']}" + (f" with {params}" if params else "")
+    elif entry.kind == "decide":
+        instruction = "Choose one: " + " / ".join(o["label"] for o in entry.options)
+    else:
+        instruction = "Do the listed steps by hand."
+
+    def step(step_id: str, say: str, **over: Any) -> dict[str, Any]:
+        return {"step_id": step_id, "instruction": say[:4096], "expected_result": "See step do.",
+                "preconditions": [], "verification": "See step do.", "partial_progress": "None.",
+                "recovery": "See step do.", **over}
+
+    steps = [step("do", instruction, expected_result=entry.expected, recovery=entry.way_back,
+                  preconditions=[entry.precondition["check"], entry.precondition["result"]],
+                  verification=entry.check or "The user confirms it.",
+                  partial_progress=json.dumps(meta, sort_keys=True, ensure_ascii=False))]
+    steps += [step(f"text-{i}", row["say"] + (_RUN_MARK + row["run"] if row.get("run") else ""))
+              for i, row in enumerate(entry.steps, 1)]
+    steps.append(step("ask", "Ask a question instead of doing it.",
+                      partial_progress=json.dumps(entry.answers, sort_keys=True, ensure_ascii=False)))
+    steps.append(step("skip", "Record that this will not be done."))
+    if any(len(s["partial_progress"]) > 4096 for s in steps):
+        raise EntryError(["the entry is too long: shorten options, parameters or answers"])
+    return {
+        "schema": "operator-request/v1", "kind": KINDS[entry.kind],
+        "required_outcome": entry.title, "reason": entry.why,
+        "execution": {"host": entry.where["host"], "directory": entry.where["directory"],
+                      "intended_identity": "the user", "target": entry.key, "inputs": []},
+        "procedure": {"version": VERSION, "steps": steps},
+        "blocker": {"condition": entry.waiting, "checked_at": text.stamp(checked),
+                    "fresh_until": text.stamp(checked + timedelta(days=entry.fresh_days)),
+                    "source_revisions": []},
+    }
+
+
+def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
+    """Read a stored request as an entry; None if it was not written for this list."""
+    try:
+        packet = snapshot["packet"]
+        if packet["procedure"]["version"] != VERSION:
+            return None
+        steps = {s["step_id"]: s for s in packet["procedure"]["steps"]}
+        do = steps["do"]
+        meta = json.loads(do["partial_progress"])
+        answers = json.loads(steps["ask"]["partial_progress"])
+        if not isinstance(meta, dict) or not isinstance(answers, list) or not all(
+                isinstance(a, dict) and type(a.get("to")) is int and isinstance(a.get("answer"), str)
+                and isinstance(a.get("at"), str) for a in answers):
+            return None
+        rows = []
+        for step in packet["procedure"]["steps"]:
+            if step["step_id"].startswith("text-"):
+                say, _, run = step["instruction"].partition(_RUN_MARK)
+                rows.append({"say": say, **({"run": run} if run else {})})
+        links = [d for d in snapshot["dependants"] if d["state"] == "active"]
+        checked = text.parse_time(packet["blocker"]["checked_at"])
+        # The same rules as for a new entry, so a record written past `add` cannot
+        # bring text or fields the screen does not expect.
+        entry = from_input({
+            "key": meta["key"], "title": packet["required_outcome"], "why": packet["reason"], "kind": meta["kind"],
+            "minutes": meta["minutes"], "waiting": packet["blocker"]["condition"], "by": meta.get("by", ""),
+            "where": {k: packet["execution"][k] for k in ("host", "directory")}, "action": meta.get("action"),
+            "steps": rows, "options": meta.get("options", []), "check": meta.get("check", ""),
+            "precondition": {"check": do["preconditions"][0], "result": do["preconditions"][1],
+                             "checked_at": packet["blocker"]["checked_at"]},
+            "expected": do["expected_result"], "way_back": do["recovery"], "fresh_days": meta.get("fresh_days", 14),
+            "items": sorted({d["work_item_id"] for d in links}),
+        }, at=checked)
+        entry.again = text.clean(meta.get("again", ""))[:300]
+        entry.answers = [{"to": a["to"], "answer": a["answer"], "at": a["at"]} for a in answers]
+        entry.request_id, entry.revision = snapshot["request_id"], snapshot["revision"]
+        entry.state, entry.links = snapshot["state"], links
+        entry.created = text.parse_time(snapshot["created_at"])
+        entry.stale = snapshot["freshness"] != "current" or any(d["source_changed"] for d in links)
+        return entry
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def add_history(entry: Entry, events: list[dict[str, Any]], review: str, deferral: dict[str, Any] | None) -> None:
+    """Questions, the last failed attempt and `later`, from the owner's events."""
+    for event in events:
+        details = event.get("details") or {}
+        if event.get("action") != "step-progress":
+            continue
+        note = str(details.get("note", ""))
+        if details.get("step_id") == "ask" and details.get("status") == "blocked":
+            entry.questions.append({"revision": event["revision"], "question": note, "at": event["recorded_at"]})
+        elif details.get("step_id") == "do":
+            entry.started = details.get("status") == "in-progress"
+            entry.failed = ({"note": note, "at": event["recorded_at"]}
+                            if details.get("status") in ("blocked", "uncertain") else None)
+    if review == "deferred":
+        entry.later = str((deferral or {}).get("until", ""))
+
+
+def as_json(entry: Entry) -> dict[str, Any]:
+    """For programs: the same facts as on the screen, cleaned the same way."""
+    def tidy(value: Any) -> Any:
+        if isinstance(value, str):
+            return text.clean(value, multiline=True)
+        if isinstance(value, dict):
+            return {text.clean(k): tidy(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [tidy(v) for v in value]
+        return value
+
+    question = entry.open_question
+    return tidy({
+        "key": entry.key, "title": entry.title, "why": entry.why, "kind": entry.kind, "minutes": entry.minutes,
+        "waiting": entry.waiting, "waiting_items": entry.items, "by": entry.by or None,
+        "since": text.stamp(entry.created) if entry.created else None, "state": entry.state,
+        "may_be_outdated": entry.stale, "later_until": entry.later or None, "where": entry.where,
+        "action": entry.action, "steps": entry.steps, "steps_reviewed": False if entry.steps else None,
+        "options": entry.options, "precondition": entry.precondition, "expected": entry.expected,
+        "way_back": entry.way_back, "again": entry.again or None,
+        "questions": [{"question": q["question"], "at": q["at"],
+                       "answer": next((a["answer"] for a in entry.answers if a["to"] == q["revision"]), None)}
+                      for q in entry.questions],
+        "waiting_for_answer": bool(question), "last_attempt_failed": entry.failed,
+    })
