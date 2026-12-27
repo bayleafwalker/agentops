@@ -293,15 +293,20 @@ def test_a_value_that_an_earlier_step_gives_is_not_missing(tmp_path):
     assert settled._missing(entries.from_input(doc)) == ["The variable NO_SUCH_VALUE has no value here."]
 
 
-# One rule for the sweep and for opening the list
+# One rule for the sweep, for opening the list and for reading it again
+
+BEGUN = {  # back at the first step, or still in it
+    "first step may still run": {"running": {"step": 1, "at": "2026-05-01T09:00:00Z"}},
+    "back after two steps": {"done": [1, 2]}, "back after it failed": {"failed": {"1": "exit status 9"}}}
+
 
 @pytest.mark.parametrize("case, leaves", [
     ("hands", True), ("sign-in", True), ("sign", False), ("look", False), ("asked", False), ("last step", False),
-    ("cannot_check", False), ("brought back", False), ("failed", False), ("started", False), ("blank", False)])
-@pytest.mark.parametrize("way", ["sweep", "opening"])
+    *((case, False) for case in BEGUN), ("cannot_check", False), ("brought back", False), ("failed", False), ("started", False), ("blank", False)])
+@pytest.mark.parametrize("way", ["sweep", "opening", "r"])
 def test_a_passing_action_check_means_the_same_everywhere(world, case, leaves, way):  # noqa: F811
     over = {"kind": case} if case in ("hands", "sign-in", "sign", "look") else {}
-    if case == "last step":
+    if case == "last step" or case in BEGUN:
         over = {"steps": [{"say": "Open the tap."}, {"say": "Close it."}]}
     if case == "cannot_check":
         over = {"done_when": {"cannot_check": "Only the user can smell it."}}
@@ -311,6 +316,13 @@ def test_a_passing_action_check_means_the_same_everywhere(world, case, leaves, w
         world.store.ask(e, "Which tap?")
     if case == "last step":
         world.store.save_walk(e, {"at": 1, "done": [0], "values": {}})
+    app = screen.App(world.store, world.library)
+    if way == "r":  # the list was open before the steps were begun
+        app.refresh()
+    if case in BEGUN:
+        world.store.save_walk(e, {"at": 0, "done": [], "values": {}, **BEGUN[case]})
+        with pytest.raises(StoreError, match="in the middle"):  # also if it began after the list was read
+            world.store.settle(e, "x")
     if case in ("failed", "started"):
         world.store.start(e)
     if case == "failed":
@@ -321,7 +333,6 @@ def test_a_passing_action_check_means_the_same_everywhere(world, case, leaves, w
         world.store.settle(e, "x")
         world.store.bring_back(world.store.recently_settled()[0][0])
     (world.bed / "herbs").touch()
-    app = screen.App(world.store, world.library)
     if way == "sweep":
         settled.sweep(world.store, StandIn(world.library))
     else:
@@ -331,7 +342,7 @@ def test_a_passing_action_check_means_the_same_everywhere(world, case, leaves, w
     found = world.load()
     assert len(found) == (not leaves)
     if not leaves and case != "cannot_check":
-        shown = app.entries[0] if way == "opening" else found[0]
+        shown = app.entries[0] if way != "sweep" else found[0]
         assert shown.doubt["reason"].startswith("Probably no longer needed: the check of its reviewed action")
 
 
@@ -427,11 +438,3 @@ def test_the_sweep_command_tells_and_fails_honestly(world, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["rows"][0]["what"] == "settled" and world.load() == []
     monkeypatch.setattr(world.store, "load", lambda: (_ for _ in ()).throw(Unreachable("x", "no route")))
     assert world.main("sweep") == 3
-
-
-def test_an_entry_whose_first_step_may_still_run_is_not_taken_off(world):  # noqa: F811
-    world.add(**BY_HAND)
-    (entry,) = world.load()
-    world.store.save_walk(entry, {**world.store.walk(entry), "running": {"step": 1, "at": text.stamp(text.now())}})
-    with pytest.raises(StoreError, match="in the middle"):
-        world.store.settle(entry, "it is done")

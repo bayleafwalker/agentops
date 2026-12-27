@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from . import shell, text
 from .entry import Entry
 from .screen import bold, command_rows, dim, foreign_rows
+from .store import follow
 from .text import quote
 
 if TYPE_CHECKING:
@@ -56,7 +57,7 @@ class Walk:
 
     def save(self) -> None:
         self.app.store.save_walk(self.entry, self.state)
-        self.entry.at_step = self.state["at"]
+        follow(self.entry, self.state)
 
     def go(self) -> bool:
         """True if the entry changed or left the list."""
