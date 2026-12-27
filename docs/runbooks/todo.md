@@ -257,7 +257,8 @@ website or on no particular machine; never guess a host.
   to stop and what to send. `expect_match` is text or a pattern that must be in the output.
 - `gives` names a value in the output, by a pattern whose first group is the value. A
   later step uses it only as `$PLAN` or `${PLAN}`, also inside quotes or `ssh`; forms such as
-  `${PLAN%/}` are refused, because they would run empty. Let the value be plain: see above. A
+  `${PLAN%/}` are refused, because they would run empty, and so is `$PLAN>file`, where bash takes a number for a file
+  descriptor: write a space before `<` or `>`. Let the value be plain: see above. A
   variable that no earlier step gives and the command does not set is refused. Write `<bed>` for what only the user can fill in.
 - More than four commands are hard to follow. Make them one script or a reviewed action.
 
