@@ -1031,12 +1031,11 @@ class App:
                 return False
             if answer == "r":
                 typed = term.line("Your remark, q goes back > ", paste=True)
-                if len(typed) > 600 or shell.mask(typed) != typed:
-                    term.say("It was not taken: " + ("it is longer than 600 characters." if len(typed) > 600
-                                                     else "it holds what looks like a secret."))
+                if len(typed) > 600:
+                    term.say("It was not taken: it is longer than 600 characters.")
                     term.pause()
-                else:
-                    remark = typed or remark
+                else:  # the page shows it as it will be kept
+                    remark = shell.mask(typed) or remark
             elif answer in ("y", "Y"):
                 break
         self.store.delegate(entry, record, could_have=key == "2", remark=remark)

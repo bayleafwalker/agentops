@@ -333,9 +333,9 @@ def test_what_needs_the_person_cannot_be_left_to_an_agent(world, kind):  # noqa:
     assert end["could_have_decided"] and "Find a way that does not need the user" in end["note"]
 
 
-def test_a_remark_with_a_secret_is_not_taken(world):  # noqa: F811
+def test_a_secret_in_a_remark_is_masked(world):  # noqa: F811
     decision(world)
     play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] or [2]").press("1")
-    play.until("add a remark").press("r").until("Your remark").press("password=hunter2hunter2\r").until("looks like a secret")
-    play.until("Press a key").press(" ").until("add a remark").press("y").until("Recorded").press(" ").until("q quit")
+    play.until("add a remark").press("r").until("Your remark").press("password=hunter2hunter2\r").until("password [masked]")
+    play.until("change the remark").press("y").until("Recorded").press(" ").until("q quit")
     assert play.press("q").end() == 0 and "hunter2" not in json.dumps([world.owner.requests, world.owner.history])
