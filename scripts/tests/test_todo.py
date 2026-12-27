@@ -1261,7 +1261,9 @@ def test_a_command_can_ask_and_ctrl_c_stops_only_the_command(world):
     ask = "read -p 'Which bed? ' bed; echo \"wet: $bed\" > result; echo waiting; sleep 30"
     with_commands(world, ask)
     play = opened(world).press("\r").until(ask).until("run it here").press("\r").until("Which bed? ").press("roses\r")
-    play.until("waiting\n").press("\x03").until("Stopped").until("[q] leave").press("q").until("q quit").press("q")
+    play.until("waiting\n")
+    time.sleep(0.5)  # bash can lose a Ctrl-C in the moment in which it starts the next program
+    play.press("\x03").until("Stopped").until("[q] leave").press("q").until("q quit").press("q")
     assert play.end() == 0
     assert (world.bed / "result").read_text() == "wet: roses\n"
 
