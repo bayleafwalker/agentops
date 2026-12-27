@@ -12,6 +12,9 @@ files are judged here: a cache may go only when every file in it is recognisably
 Limits: a process in another mount namespace is found by device and inode, which an overlay
 file system can hide; other users' processes hide their folder (see `process_uses`); and an
 ignored file created between the last look and Git's own deletion would go with the worktree.
+Some caches are known by name alone: files in .mypy_cache and .ruff_cache, and a virtual
+environment's own scripts (bin/activate*, _virtualenv.py). A person's text under exactly such a
+name, or listed in a rewritten RECORD, is not recognised.
 """
 from __future__ import annotations
 
@@ -48,18 +51,24 @@ TOOL_FILES = {  # every path a tool writes in its cache directory
     ".mypy_cache": re.compile(r"^(\.gitignore|CACHEDIR\.TAG|missing_stubs|\d+\.\d+/(@plugins_snapshot\.json|"
                               r"cache(\.\d+)?\.db|([\w@.-]+/)*[\w@.-]+\.(data|meta(_ex)?)\.(json|ff)))$"),
 }
-PACKAGES = (".venv", "node_modules")  # checked against the installer's record
-# In installed packages any of these names keeps the worktree, at every depth.
+# No installer records what it put in node_modules, so nothing there can be told from a person's file.
+NODE = "node_modules"
+NODE_TEXT = "delete that folder yourself if nothing in it is yours"
+# In a virtual environment any of these names keeps the worktree, at every depth.
 PROTECTED = re.compile(
     r"^\.env(rc|\..*)?$|\.env$|^id_(rsa|dsa|ecdsa|ed25519)|^(credentials?|secrets?|tokens?|kubeconfig|"
     r"talosconfig)([_-][\w-]*)?(\.(json|ya?ml|toml|txt|ini|cfg|conf))?$|\.(db|sqlite3?|db3)(-wal|-shm|-journal)?$|"
     r"\.(key|pem|p12|pfx|kdbx|age|gpg|asc|log|jsonl|ndjson|dump|sql|bak)$", re.I)
-# What creating a virtual environment writes besides packages, all within a minute.
+# What creating a virtual environment writes besides packages. No checksum covers these, so the
+# scripts among them are taken by their exact name; `written` close together is only an extra check.
 VENV_FILES = re.compile(
-    r"^(\.gitignore|\.lock|CACHEDIR\.TAG|pyvenv\.cfg|bin/(python[\d.]*|activate(\.(csh|fish|nu|xsh|ps1|bat))?|"
+    r"^(\.gitignore|\.lock|CACHEDIR\.TAG|pyvenv\.cfg|bin/(python(3(\.\d+)?)?|activate(\.(csh|fish|nu|xsh|ps1|bat))?|"
     r"Activate\.ps1|activate_this\.py|deactivate\.bat|pydoc\.bat)|lib64|"
     r"lib/python[\d.]+/site-packages/_virtualenv\.(py|pth))$")
-VENV_LINKS = re.compile(r"^(bin/python[\d.]*|lib64)$")
+VENV_LINKS = re.compile(r"^(bin/python(3(\.\d+)?)?|lib64)$")
+VENV_SETTINGS = {"home", "implementation", "version", "version_info", "include-system-site-packages", "executable",
+                 "command", "prompt", "uv", "virtualenv", "relocatable", "seed", "extends-environment", "base-prefix",
+                 "base-exec-prefix", "base-executable"}
 INSTALL_SECONDS = 120
 
 # What Git (and the Claude clients) keep per worktree in .git/worktrees/<name>. Anything else
@@ -350,7 +359,7 @@ def cache_root(rel: str) -> str:
     """The outermost part of an ignored path that has a cache's name, or the path itself."""
     parts = rel.rstrip("/").split("/")
     for i, part in enumerate(parts):
-        if part in TOOL_FILES or part in PACKAGES:
+        if part in TOOL_FILES or part in (".venv", NODE):
             return "/".join(parts[:i + 1])
     return "/".join(parts)
 
@@ -371,17 +380,15 @@ def cache_problem(root: Path, rel: str, deep: bool = True) -> str | None:
     if name == "result" or name.startswith("result-"):
         nix = path.is_symlink() and os.readlink(path).startswith("/nix/store/")
         return None if nix else "not on the reviewed list"
-    if name not in TOOL_FILES and name not in PACKAGES:
+    if name not in TOOL_FILES and name != ".venv":
         return "not on the reviewed list"
     if path.is_symlink() or not path.is_dir():
         return "not a folder"
-    if name in PACKAGES and not deep:
+    if name == ".venv" and not deep:
         return None
     entries = below(path)
     if name == ".venv":
         return venv_problem(path, entries)
-    if name == "node_modules":
-        return node_problem(path, entries)
     for file, info in entries:
         if stat.S_ISDIR(info.st_mode):
             if name == "__pycache__":
@@ -402,6 +409,11 @@ def genuine(file: Path) -> bool:
             json.loads(file.read_bytes())
         except ValueError:
             return False
+    if name == ".lock":
+        return file.stat().st_size == 0
+    if name == "pyvenv.cfg":
+        lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+        return all(line.partition("=")[0].strip() in VENV_SETTINGS for line in lines if line.strip())
     if name in ("README.md", ".gitignore", "CACHEDIR.TAG"):
         with open(file, "rb") as handle:
             text = handle.read(401)
@@ -417,8 +429,8 @@ def written(info: os.stat_result) -> float:
     return max(info.st_mtime, info.st_ctime)
 
 
-def shared_problem(entries: list[tuple[str, os.stat_result]]) -> str | None:
-    """Protected names and repositories (bare ones too) in installed packages."""
+def foreign_problem(entries: list[tuple[str, os.stat_result]]) -> str | None:
+    """Protected names and repositories (bare ones too) in an environment."""
     names = {rel for rel, _ in entries}
     for rel, info in entries:
         name = rel.rsplit("/", 1)[-1]
@@ -432,7 +444,7 @@ def shared_problem(entries: list[tuple[str, os.stat_result]]) -> str | None:
 def venv_problem(path: Path, entries: list[tuple[str, os.stat_result]]) -> str | None:
     """Every file is the environment's own, compiled Python, or has the checksum its package's
     RECORD gives."""
-    if why := shared_problem(entries):
+    if why := foreign_problem(entries):
         return why
     if not (path / "pyvenv.cfg").is_file():
         return "not a Python environment"
@@ -452,6 +464,8 @@ def venv_problem(path: Path, entries: list[tuple[str, os.stat_result]]) -> str |
             if not VENV_LINKS.search(rel):
                 return f"holds a link its installer did not make ({rel})"
         elif VENV_FILES.search(rel):
+            if not stat.S_ISREG(info.st_mode) or not genuine(path / rel):
+                return f"holds a file its installer did not write ({rel})"
             made.append(written(info))
         elif re.search(r"(^|/)__pycache__/[^/]+$", rel) and PYC.search(rel.rsplit("/", 1)[-1]):
             if not genuine(path / rel):
@@ -466,36 +480,6 @@ def venv_problem(path: Path, entries: list[tuple[str, os.stat_result]]) -> str |
                 return f"holds a file changed since its installation ({rel})"
     if max(made) - min(made) > INSTALL_SECONDS:
         return "its own files changed after it was made"
-    return None
-
-
-def node_problem(path: Path, entries: list[tuple[str, os.stat_result]]) -> str | None:
-    """Every file lies in a package npm's own record names, is no newer than that record, and was
-    written together with its package's package.json. Other installers leave no such record."""
-    if why := shared_problem(entries):
-        return why
-    lock = path / ".package-lock.json"
-    try:
-        packages = json.loads(lock.read_bytes())["packages"]
-    except (FileNotFoundError, ValueError, KeyError, TypeError):
-        return "no record by npm tells what was installed"
-    known = {key.removeprefix("node_modules/"): value for key, value in packages.items()
-             if key.startswith("node_modules/") and isinstance(value, dict)}
-    end = written(os.lstat(lock))
-    times = {rel: written(info) for rel, info in entries}
-    for rel, info in entries:
-        if stat.S_ISDIR(info.st_mode) or rel == ".package-lock.json":
-            continue
-        parts = rel.split("/")
-        if stat.S_ISLNK(info.st_mode):
-            if (len(parts) > 1 and parts[-2] == ".bin") or known.get(rel, {}).get("link"):
-                continue
-            return f"holds a link its installer did not make ({rel})"
-        owner = next((o for n in range(len(parts) - 1, 0, -1) if (o := "/".join(parts[:n])) in known), None)
-        if owner is None or f"{owner}/package.json" not in times:
-            return f"holds a file its installer did not record ({rel})"
-        if times[rel] > end or times[rel] > times[f"{owner}/package.json"] + INSTALL_SECONDS:
-            return f"holds a file changed since its installation ({rel})"
     return None
 
 
@@ -720,7 +704,11 @@ class Survey:
         if new:
             row.stay("new-files", f"{len(new)} new file(s)")
         problems = []
-        for rel in sorted({cache_root(r[2:]) for r in records if r[0] == "!"}):
+        rels = {cache_root(r[2:]) for r in records if r[0] == "!"}
+        for rel in sorted(rels):
+            if rel.rsplit("/", 1)[-1] == NODE:
+                row.stay("node-modules", f"{rel}; {NODE_TEXT}")
+                continue
             why = cache_problem(path, rel, deep=not row.keep)
             if why:
                 problems.append(f"{rel}: {why}")

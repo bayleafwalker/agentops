@@ -278,28 +278,14 @@ def environment(root: Path) -> None:
     make(root, f"{site}/demo/__pycache__/__init__.cpython-313.pyc", PYC_BYTES)
 
 
-def packages(root: Path) -> None:
-    make(root, "node_modules/pkg/package.json", "{}")
-    make(root, "node_modules/pkg/index.js")
-    make(root, "node_modules/pkg/node_modules/inner/package.json", "{}")
-    (root / "node_modules/.bin").mkdir()
-    (root / "node_modules/.bin/pkg").symlink_to("../pkg/index.js")
-    time.sleep(0.02)
-    make(root, "node_modules/.package-lock.json", json.dumps(
-        {"packages": {"node_modules/pkg": {}, "node_modules/pkg/node_modules/inner": {}}}))
-    time.sleep(0.02)
-
-
 def test_what_the_tools_made_may_go(dev: Dev):
     path = dev.add("caches")
     tool_caches(path)
     environment(path)
-    packages(path)
     (path / "result").symlink_to("/nix/store/abc-demo")
     row = dev.judge()["caches"]
     assert row.state == "removable", row.keep + row.unknown
-    assert row.drops == [".mypy_cache", ".pytest_cache", ".ruff_cache", ".venv", "a/__pycache__", "node_modules",
-                         "result"]
+    assert row.drops == [".mypy_cache", ".pytest_cache", ".ruff_cache", ".venv", "a/__pycache__", "result"]
 
 
 def bare(path: Path) -> None:
@@ -322,12 +308,9 @@ OWN_FILES = {
     "changed package in .venv": lambda p: rewrite(p / ".venv/lib/python3.13/site-packages/demo/__init__.py"),
     "module in .venv": lambda p: make(p, ".venv/lib/python3.13/site-packages/mine.py"),
     "source named pyc in .venv": lambda p: make(p, ".venv/lib/python3.13/site-packages/__pycache__/a.cpython-313.pyc"),
-    "env in node_modules": lambda p: make(p, "node_modules/pkg/.env"),
-    "changed file in node_modules": lambda p: make(p, "node_modules/pkg/index.js", "mine"),
-    "changed file with its old time": lambda p: rewrite(p / "node_modules/pkg/index.js"),
-    "new package in node_modules": lambda p: make(p, "node_modules/mine/index.js"),
-    "bare repository in node_modules": lambda p: bare(p / "node_modules/pkg/backup.git"),
-    "no npm record": lambda p: (p / "node_modules/.package-lock.json").unlink(),
+    "own setting in pyvenv.cfg": lambda p: make(p, ".venv/pyvenv.cfg", "home = /usr\nmy note\n"),
+    "text in .lock": lambda p: make(p, ".venv/.lock", "mine"),
+    "own script beside activate": lambda p: make(p, ".venv/bin/activate_mine"),
     "notes in .mypy_cache": lambda p: make(p, ".mypy_cache/notes.md"),
     "data in .mypy_cache": lambda p: make(p, ".mypy_cache/data.json"),
     "log in .pytest_cache": lambda p: make(p, ".pytest_cache/run.log"),
@@ -348,9 +331,43 @@ def test_a_persons_file_inside_a_cache_keeps_the_worktree(dev: Dev, case):
     path = dev.add("w")
     tool_caches(path)
     environment(path)
-    packages(path)
     OWN_FILES[case](path)
     assert dev.codes("w") == ("keep", {"ignored-files"})
+
+
+def own_files(path: Path) -> None:
+    make(path, "web/node_modules/pkg/package.json", "{}")
+    make(path, "web/node_modules/pkg/index.js", "mine")
+
+
+@pytest.mark.parametrize("case", ["as installed", "cp -a", "cp -r", "rewritten record", "odd record", "no record"])
+def test_node_modules_always_keeps_the_worktree(dev: Dev, cli, case):
+    path = dev.add("w")
+    source = dev.base / "source" if case.startswith("cp") else path
+    own_files(source)
+    record = {"packages": [] if case == "odd record" else {"node_modules/pkg": {}}}
+    if case != "no record":
+        make(source, "web/node_modules/.package-lock.json", json.dumps(record))
+    if case.startswith("cp"):
+        subprocess.run([*case.split(), str(source / "web"), str(path / "web")], check=True)
+    dev.add("other")
+    code, out, _ = cli("report", "--worktrees")
+    assert code == 0 and "1 removable, 1 keep" in out
+    assert "web/node_modules; delete that folder yourself if nothing in it is yours" in out
+
+
+@pytest.mark.parametrize("copy", ["cp -a", "cp -r"])
+def test_a_copied_environment_is_judged_by_content_not_by_time(dev: Dev, copy):
+    source = dev.base / "source"
+    environment(source)
+    dev.add("clean")
+    subprocess.run([*copy.split(), str(source / ".venv"), str(dev.dev / "demo.worktrees/clean/.venv")], check=True)
+    rewrite(source / ".venv/lib/python3.13/site-packages/demo/__init__.py")
+    dev.add("mine")
+    subprocess.run([*copy.split(), str(source / ".venv"), str(dev.dev / "demo.worktrees/mine/.venv")], check=True)
+    rows = dev.judge()
+    assert rows["clean"].state == "removable", rows["clean"].keep
+    assert rows["mine"].keep[0]["code"] == "ignored-files" and "changed since" in rows["mine"].keep[0]["text"]
 
 
 def test_an_environment_edited_later_is_kept(tmp_path: Path, monkeypatch):
