@@ -100,6 +100,32 @@ to stop. A line of marks shows how far you are.
 - In a report, what looks like a secret is replaced by `[masked]`. That catches the usual
   forms, not every one, so read the text before you send it.
 
+## What it notices by itself
+
+`agentops todo sweep` looks once at every entry and starts nothing that changes
+something else. `--dry-run` only tells.
+
+- Settled, by `done_when`: the entry leaves the list with the evidence. `u` on the list, or
+  `agentops todo --settled`, shows what left without you in the last 7 days. There you can
+  bring it back, and then no program takes it off again.
+- Only marked, never taken off: decisions and things to look at, an entry you have started,
+  tried or asked about, and one you brought back.
+- Marked "probably not needed" or "may be out of date": its pull request was closed without
+  a merge, its work items are closed, or its author has not confirmed it for `fresh_days`
+  (14 if not given). Adding the entry again confirms it.
+- A source that fails or does not answer counts as unknown. It settles nothing.
+
+When you open an entry it looks again. If the entry is settled, it says so before you
+start. It also names folders, programs and variables that the steps need and that are not
+here. That is a hint: it reads simple commands only.
+
+To do this every hour, once, from the main checkout:
+
+```sh
+agentops todo timer install   # a systemd user timer; way back: agentops todo timer remove
+agentops todo timer status
+```
+
 ## Settings, once
 
 `~/.config/agentops/todo.json`:
@@ -151,7 +177,9 @@ Add only what needs the person. An entry looks like this:
   "action": {"repo": "garden", "id": "water-plants", "params": {"bed": "herbs", "minutes": 3}},
   "precondition": {"check": "Read the soil sensor", "result": "dry", "checked_at": "2026-05-01T09:00:00Z"},
   "expected": "The sensor says wet.",
-  "way_back": "None needed; the valve closes by itself."
+  "way_back": "None needed; the valve closes by itself.",
+  "done_when": {"action_check": true},
+  "no_routine": "The timers on garden-pi only read sensors; none waters this bed."
 }
 ```
 
@@ -180,6 +208,23 @@ website or on no particular machine; never guess a host.
 A decision has `options`, each with `label` and `outcome`, one of them
 `recommended`. Optional: `by` (a real deadline), `check` (a command shown as text)
 and `fresh_days`.
+
+`done_when` says how a program can see that the entry is settled. It is one of these
+forms, or a list of up to four that must all hold. It is never a command.
+
+| Form | Settled when |
+| --- | --- |
+| `{"item_closed": 12}` | the work item is done |
+| `{"pull_request": "github:garden/tools#5"}` | it is merged; with `"is": "closed"`, closed is enough. Also `forgejo:owner/name#5`. |
+| `{"release": "github:garden/tools", "at_least": "1.2.0"}` | that release or a later one is published; `"tag_prefix"` if its tags have one other than `v` |
+| `{"installed": "gardenctl", "at_least": "1.2.0", "host": "workstation"}` | the uv tool has that version |
+| `{"file": "~/status.json", "host": "workstation"}` | the file exists; with `"json": "/disks/0/ok"` and `"equals": true`, it holds that value |
+| `{"action_check": true}` | the check of its own reviewed action passes; the action needs `auto_check = true` |
+| `{"cannot_check": "Only the user can see the colour."}` | never by itself |
+
+`no_routine` says where you looked for a timer, backup or other routine that already does
+this. A decision does not need it. Entries from before these two fields keep working; add
+them again with `done_when` so that the list can notice when they are settled.
 
 An entry is refused without a reason, a precondition checked in the last seven
 days, an expected result and a way back. It is also refused if its check already

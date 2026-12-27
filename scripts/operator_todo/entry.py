@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import shell, text
+from . import settled, shell, text
 
 VERSION = "agentops-todo/1"
 KINDS = {"hands": "perform", "sign": "authorize", "decide": "decide", "sign-in": "perform", "look": "perform"}
@@ -34,7 +34,7 @@ QUICK = 10  # minutes
 _PLACEHOLDER = re.compile(r"\s*<[^<>]+>\s*")
 _FIELDS = {
     "key", "title", "why", "kind", "minutes", "waiting", "items", "by", "where", "action", "steps", "options",
-    "precondition", "expected", "check", "way_back", "fresh_days",
+    "precondition", "expected", "check", "way_back", "fresh_days", "done_when", "no_routine",
     # Notes that a prepared file may carry; they are not sent.
     "action_hint", "source",
 }
@@ -59,6 +59,10 @@ def example(form: str = "steps") -> dict[str, Any]:
                         {"say": "<what to do next>"}]
     return {**doc, "precondition": {"check": "<what you checked to know that it is still needed>",
                                     "result": "<what you found>", "checked_at": "<when, as 2026-05-01T09:00:00Z>"},
+            "done_when": {"action_check": True} if form == "action" else
+                         {"cannot_check": "<why no program can tell; or use another form, see the guide>"},
+            **({} if form == "decide" else
+               {"no_routine": "<where you looked for a timer, backup or other routine that already does this>"}),
             "expected": "<what the user sees when it worked>",
             "way_back": "<how to undo it, or that it cannot be undone>"}
 
@@ -96,9 +100,13 @@ class Entry:
     options: list[dict[str, Any]] = field(default_factory=list)
     check: str = ""
     fresh_days: int = 14
+    done_when: list[dict[str, Any]] = field(default_factory=list)
+    no_routine: str = ""
     again: str = ""
     answers: list[dict[str, Any]] = field(default_factory=list)
     # From the owner's record, not from the author:
+    doubt: dict[str, str] | None = None  # why it may no longer be needed, and when that was seen
+    kept: bool = False  # the user brought it back, so no program takes it off again
     request_id: str = ""
     revision: int = 0
     state: str = "open"
@@ -135,8 +143,11 @@ class Entry:
         return value
 
 
-def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
-    """Check what an author wrote. Refuses anything that would leave the user guessing."""
+def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) -> Entry:
+    """Check what an author wrote. Refuses anything that would leave the user guessing.
+
+    A `stored` entry may be older than a rule about what must be there.
+    """
     at = at or text.now()
     problems: list[str] = []
     if not isinstance(doc, dict):
@@ -243,11 +254,25 @@ def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
     elif not doc.get("action") and not doc.get("steps"):
         problems.append("give a reviewed `action` or the `steps` to do by hand")
     check = words(doc, "check", 1000) if doc.get("check") else ""
+    done_when: list[dict[str, Any]] = []
+    if "done_when" in doc:
+        try:
+            done_when = settled.parse(doc["done_when"], has_action=bool(action))
+        except ValueError as exc:
+            problems.append(f"`done_when` {exc}. Its forms, or a list of them that must all hold: {settled.FORMS}")
+    elif not stored:
+        problems.append("`done_when` is missing: say how a program can see that this is settled, so that the user does "
+                        f"not get it when it is already done. Its forms, or a list of them that must all hold: {settled.FORMS}")
+    no_routine = words(doc, "no_routine", 300) if doc.get("no_routine") else ""
+    if not no_routine and kind != "decide" and not stored:
+        problems.append("`no_routine` is missing: look for a timer, backup or other routine that already does this, and "
+                        "write what you looked at, such as \"The nightly backup job copies only the photos.\"")
     if problems:
         raise EntryError(problems)
     return Entry(key=key, title=title, why=why, kind=kind, minutes=minutes, waiting=waiting, where=where,
                  precondition=precondition, expected=expected, way_back=way_back, items=items, by=by,
-                 action=action, steps=steps, options=options, check=check, fresh_days=fresh_days)
+                 action=action, steps=steps, options=options, check=check, fresh_days=fresh_days,
+                 done_when=done_when, no_routine=no_routine)
 
 
 def _rows(value: Any, name: str, required: set[str], optional: set[str], most: int,
@@ -336,6 +361,9 @@ def to_packet(entry: Entry) -> dict[str, Any]:
     meta = {"key": entry.key, "kind": entry.kind, "minutes": entry.minutes, "by": entry.by,
             "action": entry.action, "options": entry.options, "check": entry.check, "again": entry.again,
             "fresh_days": entry.fresh_days}
+    for name in ("done_when", "no_routine", "doubt", "kept"):  # entries without them keep the packet they had
+        if getattr(entry, name):
+            meta[name] = getattr(entry, name)
     if entry.action:
         params = ", ".join(f"{k}={v}" for k, v in sorted(entry.action["params"].items()))
         instruction = f"Reviewed action {entry.action['id']} of {entry.action['repo']}" + (f" with {params}" if params else "")
@@ -419,7 +447,12 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
                              "checked_at": packet["blocker"]["checked_at"]},
             "expected": do["expected_result"], "way_back": do["recovery"], "fresh_days": meta.get("fresh_days", 14),
             "items": sorted({d["work_item_id"] for d in links}),
-        }, at=checked)
+            **{k: meta[k] for k in ("done_when", "no_routine") if meta.get(k)},
+        }, at=checked, stored=True)
+        if meta.get("doubt"):
+            entry.doubt = {"reason": text.clean(meta["doubt"]["reason"])[:600],
+                           "at": text.stamp(text.parse_time(meta["doubt"]["at"]))}
+        entry.kept = meta.get("kept") is True
         entry.again = text.clean(meta.get("again", ""))[:300]
         entry.answers = [{"to": a["to"], "answer": a["answer"], "at": a["at"]} for a in answers]
         entry.request_id, entry.revision = snapshot["request_id"], snapshot["revision"]
@@ -470,7 +503,9 @@ def as_json(entry: Entry) -> dict[str, Any]:
         "may_be_outdated": entry.stale, "later_until": entry.later or None, "where": entry.where,
         "action": entry.action, "steps": entry.steps, "steps_reviewed": False if entry.steps else None,
         "options": entry.options, "precondition": entry.precondition, "expected": entry.expected,
-        "way_back": entry.way_back, "again": entry.again or None,
+        "way_back": entry.way_back, "again": entry.again or None, "done_when": entry.done_when or None,
+        "no_routine": entry.no_routine or None, "doubt": entry.doubt, "brought_back": entry.kept,
+        "review_by": text.stamp(settled.review_by(entry)),
         "questions": [{"question": q["question"], "at": q["at"],
                        "answer": next((a["answer"] for a in entry.answers if a["to"] == q["revision"]), None)}
                       for q in entry.questions],

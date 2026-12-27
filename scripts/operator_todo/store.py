@@ -16,8 +16,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import entry as entries, shell, text
-from . import text
+from . import entry as entries
+from . import settled, shell, text
 from .entry import Entry
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -324,7 +324,7 @@ class Store:
             self._write("revise", snapshot["request_id"], snapshot["revision"], packet=entries.to_packet(entry))
             return "repaired"
         self._with_history(old)
-        entry.answers, entry.again = old.answers, again or old.again
+        entry.answers, entry.again, entry.kept = old.answers, again or old.again, old.kept
         for item in sorted(set(entry.items) - set(old.items)):
             old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
                 "work_item_id": item, "session_id": self.session})
@@ -345,11 +345,13 @@ class Store:
         self._publish(entry, len(history) + 1)
         return "replaced"
 
-    def _publish(self, entry: Entry, generation: int) -> None:
+    def _publish(self, entry: Entry, generation: int, packet: dict[str, Any] | None = None) -> None:
         request_id = entries.request_id(self.repo, entry.key, generation)
         self.invoke("publish", {
-            "request_id": request_id, "packet": entries.to_packet(entry),
-            "dependants": [{"work_item_id": item, "session_id": self.session} for item in entry.items],
+            "request_id": request_id, "packet": packet or entries.to_packet(entry),
+            # An entry that comes back stays with the sessions that asked for it.
+            "dependants": [{"work_item_id": d["work_item_id"], "session_id": d["session_id"]} for d in entry.links]
+            or [{"work_item_id": item, "session_id": self.session} for item in entry.items],
             "idempotency_key": f"todo-add-{request_id[4:]}"})
 
     # Where the user is in the steps. It stays on this machine, because it holds values from the output.
@@ -379,6 +381,56 @@ class Store:
             self._walk_file(entry).unlink(missing_ok=True)
         except OSError:
             pass
+
+    # What a program found out by itself
+
+    def settle(self, entry: Entry, evidence: str) -> None:
+        if self.walk(entry)["at"]:  # the user has begun with its steps since the list was read
+            raise StoreError("changed", "the user is in the middle of its steps")
+        self.done(entry, settled.MARK + evidence, by_user=False)
+        self.forget_walk(entry)
+
+    def mark(self, entry: Entry, reason: str) -> None:
+        """Keep why an entry may no longer be needed, or take that back with an empty reason."""
+        if entry.later:  # a change of the request would end the wait that the user chose
+            return
+        snapshot = self.invoke("get", {"request_id": entry.request_id})
+        if snapshot["revision"] != entry.revision:
+            raise StoreError("changed", "this entry changed in the meantime")
+        packet = snapshot["packet"]
+        do = next(s for s in packet["procedure"]["steps"] if s["step_id"] == "do")
+        meta = json.loads(do["partial_progress"])
+        entry.doubt = meta["doubt"] = {"reason": reason[:600], "at": text.stamp(text.now())} if reason else None
+        do["partial_progress"] = json.dumps(meta, sort_keys=True, ensure_ascii=False)
+        if len(do["partial_progress"]) > 4096:
+            raise StoreError("too-long", "there is no room to keep the reason")
+        entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+
+    def recently_settled(self, days: int = 7) -> list[tuple[Entry, str]]:
+        """Entries that left the list without the user, newest first, with the evidence."""
+        rows, after, since = [], "", text.now() - timedelta(days=days)
+        waiting = {e.key for e in self.load().entries}
+        while True:
+            page = self.invoke("list", {"limit": 100, "state": "reported-performed",
+                                        **({"after_request_id": after} if after else {})})
+            rows += [s for s in page["requests"] if entries.is_entry(s) and text.parse_time(s["updated_at"]) >= since]
+            if len(page["requests"]) < 100:
+                break
+            after = page["next_after_request_id"]
+        found = []
+        for snapshot in sorted(rows, key=lambda s: s["updated_at"], reverse=True):
+            entry, note = entries.from_snapshot(snapshot), self.ending(snapshot)["note"]
+            if entry and entry.key not in waiting and note.startswith((settled.MARK, "Already done, found by the check of:")):
+                waiting.add(entry.key)  # only the last request of a key counts
+                found.append((entry, note))
+        return found
+
+    def bring_back(self, entry: Entry) -> None:
+        """The user says that it is still needed. No program takes it off again."""
+        entry.kept, entry.doubt, entry.again = True, None, "You brought it back after a program found it settled."
+        packet = entries.to_packet(entry)
+        packet["blocker"]["fresh_until"] = text.stamp(text.now() + timedelta(days=14))
+        self._publish(entry, len(self.generations(entry.key)) + 1, packet)
 
     # The copy for when the server is away
 

@@ -83,6 +83,8 @@ def entry(**over):
         "precondition": {"check": "Read the soil sensor", "result": "dry",
                          "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
         "expected": "The sensor says wet.", "way_back": "None needed.",
+        "done_when": {"cannot_check": "The sensor has no line to this place."},
+        "no_routine": "No timer waters this bed.",
     }
     doc.update(over)
     return {k: v for k, v in doc.items() if v is not None}

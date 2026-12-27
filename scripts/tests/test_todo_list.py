@@ -26,7 +26,7 @@ def test_the_example_is_refused_until_every_blank_is_filled(world, capsys, form)
     with pytest.raises(EntryError):
         entries.from_input(doc)
     full = support.entry()
-    filled = {**doc, **{k: full[k] for k in ("key", "title", "why", "waiting", "precondition", "expected", "way_back")}}
+    filled = {**doc, **{k: full[k] for k in ("key", "title", "why", "waiting", "precondition", "expected", "way_back", "done_when", "no_routine")}}
     filled |= {"steps": [{"say": "Open the tap."}]} if form == "steps" else {"action": full["action"]} if form == "action" else {
         "options": [{**o, "label": f"Bed {n}", "outcome": "It is watered."} for n, o in enumerate(doc["options"])]}
     assert entries.from_input(filled).key == "water-the-herbs"
