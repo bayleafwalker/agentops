@@ -357,3 +357,11 @@ def test_the_sweep_command_tells_and_fails_honestly(world, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["rows"][0]["what"] == "settled" and world.load() == []
     monkeypatch.setattr(world.store, "load", lambda: (_ for _ in ()).throw(Unreachable("x", "no route")))
     assert world.main("sweep") == 3
+
+
+def test_an_entry_whose_first_step_may_still_run_is_not_taken_off(world):  # noqa: F811
+    world.add(**BY_HAND)
+    (entry,) = world.load()
+    world.store.save_walk(entry, {**world.store.walk(entry), "running": {"step": 1, "at": text.stamp(text.now())}})
+    with pytest.raises(StoreError, match="in the middle"):
+        world.store.settle(entry, "it is done")
