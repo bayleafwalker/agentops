@@ -36,8 +36,10 @@ $ agentops undo list
 $ agentops undo turn 4f1c9a20:3
 ```
 
-If one folder stops the undo, nothing changes anywhere; `--except shed` leaves it out.
- 
+If one folder stops the undo, nothing changes anywhere; `--except shed` leaves it out. If an
+undo fails in a later folder, the earlier ones stay taken back. Each further preview and
+receipt of that turn names them and the command that brings them back.
+
 Without a terminal, `undo turn` prints the
 preview and the command with a code that applies exactly that preview.
 
@@ -62,28 +64,40 @@ too, or when only the agent's file tools were involved.
 
 ## Switching it on
 
-Nothing is recorded until the hooks are set. Keep `|| true`: a hook that exits with 2
-blocks the prompt or the tool call, and Python does that when the file is missing.
+Nothing is recorded until the hooks are set, for Claude Code and Codex together:
 
-Claude Code, merged into `hooks` in `~/.claude/settings.json`:
-
-```json
-{
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/touch.py 2>/dev/null || true", "timeout": 15}]}],
-  "PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|mcp__.*", "hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/touch.py 2>/dev/null || true", "timeout": 15}]}],
-  "Stop": [{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/touch.py 2>/dev/null || true", "timeout": 15}]}],
-  "StopFailure": [{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/touch.py 2>/dev/null || true", "timeout": 15}]}],
-  "Interrupt": [{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/touch.py 2>/dev/null || true", "timeout": 15}]}],
-  "SessionEnd": [{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/touch.py 2>/dev/null || true", "timeout": 15}]}]
-}
+```
+agentops undo switch on --dry-run   # shows the entries, changes nothing
+agentops undo switch on             # shows them, asks once, keeps a copy, writes
+agentops undo switch status
+agentops undo switch off            # the way back: takes out exactly these entries
 ```
 
-Codex, merged into `hooks` in `~/.codex/hooks.json`: the same `UserPromptSubmit`, `Stop`
-and `SessionEnd` entries, and `PreToolUse` with the matcher `Bash|apply_patch|mcp__.*`.
-Then trust them with `/hooks`.
+`agentops todo` offers the same as the reviewed action `undo-switch`.
 
-To switch it off, remove the entries. To remove everything saved, delete
-`~/.local/state/agentops/undo`.
+It adds entries of its own to `~/.claude/settings.json` and `~/.codex/hooks.json`
+(`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected; `--tool` picks one), each at the end of
+its event's list. Every other byte stays, and `off` gives back the same file. The copies are
+in `~/.local/state/agentops/settings-copies`. If one of the files is not plain JSON in the
+known form, or changes meanwhile, it says so; an unreadable file leaves both unchanged. It
+needs a person at a terminal, except for `--dry-run`, `status` and `check`.
+
+The hooks start from the folder that the `agentops` command leads to, so they follow what is
+checked out there. In Codex, trust the 4 new entries once with `/hooks`; `status` can't see that.
+
+An entry looks like this. `|| true` matters: a hook that exits with 2 blocks the prompt or
+the tool call, and Python does that when the file is missing.
+
+```json
+{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/hook.py 2>/dev/null || true", "timeout": 5}]}
+```
+
+| | Events | `PreToolUse` matcher |
+| --- | --- | --- |
+| Claude Code | `UserPromptSubmit`, `PreToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd` | `Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|Monitor\|mcp__.*` |
+| Codex | `UserPromptSubmit`, `PreToolUse`, `Stop`, `SessionEnd` | `Bash\|apply_patch\|mcp__.*` |
+
+To remove everything saved, delete `~/.local/state/agentops/undo`.
 
 ## How it decides
 
@@ -95,9 +109,15 @@ To switch it off, remove the entries. To remove everything saved, delete
   left them.
 - A path that changed again stops the undo. Take back later turns first, or leave it out
   with `--except PATH`.
-- When another session worked in the same folder during the turn, their changes can't be
-  told apart. Name the files with `--only PATH`. Worktrees are separate folders. A session
-  that crashed in the middle of a turn counts as still working until its next stop.
+- When another session's turn was open in the same folder, only the paths that changed
+  during that time stop the undo. Its save points divide the turn, so what changed before it
+  began or after it ended is not affected. `--only PATH` takes a path back anyway; `--except PATH`
+  leaves it. Worktrees are separate folders.
+- A turn whose end is missing, after a crash or a failed save, counts as open until that
+  session's next recorded end.
+- Shell commands made only of `cat`, `ls`, `head`, `tail`, `wc`, `grep`, `rg`, `stat`, `pwd`, `echo`,
+  `cd`, `true` and `git status`, `log`, `diff`, `show`, `rev-parse`, `ls-files` and `blame` don't count
+  as work in a folder. With a redirection, a substitution or another program in the line they do.
 - What an agent does after its turn has ended, for example in a background task, is a turn
   of its own from the next tool call on.
 - After an undo that was killed, the next one cleans up. If files are still half exchanged,
@@ -119,6 +139,9 @@ To switch it off, remove the entries. To remove everything saved, delete
 - Repositories that no command names: one that a script or program changes by itself, or
   one under a path that is only known when the command runs. In Codex also one that is
   given only as the working folder of a single command, because hooks do not see that.
+- From a folder above the repositories, commands that find their files themselves:
+  `find . -delete`, `fd -x rm`, `ls | xargs rm`. They name no repository, so none is saved,
+  unless the same turn named it before. `rm */x` and `rm garden/x` are covered.
 - Changes made before the first command that names the repository.
 - Files in no Git working folder. The first edit of one is reported once per session.
 - Files marked `assume-unchanged` or `skip-worktree`, owners, extended attributes, and
@@ -140,6 +163,14 @@ turn. One save takes about 140 ms with 5,000 files and 300 ms with 50,000.
 Turns are kept for 7 days, at most 200 per folder; undos for 30 days, at most 100 per
 folder. When all folders together exceed 1 GB, the oldest turns go first. The limits are
 applied by the first hook or undo after six hours, for every folder, in the background;
-`agentops undo prune` applies them at once. A turn that
-cannot be saved continues; the reason is shown once per session. If a save takes over 5
-seconds, it stops and stays off for that folder until the next session.
+`agentops undo prune` applies them at once.
+
+A hook call takes at most 2 seconds, whatever hangs: work stops after 1.4, and what is left
+is killed after 1.75. Looking for paths in a command stops after 0.5. The tool call then goes
+ahead. A repository without a save point counts as not saved for that turn, and the next
+prompt and the preview say so. After the second save that is too slow, the folder is left out until
+the next session. Any other reason for not saving is shown once per session.
+
+Measured: 1.45 s for 40 repositories in which Git hangs and for a session lock that is
+never released, 0.5 s for `/nix/store/*/*/*/zzz*`, 0.1 to 0.2 s for 200 KB on one line, and
+0.04 to 0.05 s for the next call to the same repositories.

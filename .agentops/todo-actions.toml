@@ -7,3 +7,11 @@ run = ["python3", "@/scripts/tool_updates.py", "go"]
 check = ["python3", "@/scripts/tool_updates.py", "check"]
 check_seconds = 180
 needs_terminal = true
+
+[actions.undo-switch]
+effect = "Adds the hooks of `agentops undo` to the settings of Claude Code and Codex, at the end of each list, after showing them and asking once. From then on file changes of an agent's turn can be taken back. In Codex, trust the 4 new entries with /hooks afterwards."
+way_back = "`agentops undo switch off` takes exactly these entries out again. A copy of each file is kept in ~/.local/state/agentops/settings-copies."
+run = ["python3", "@/scripts/undo.py", "switch", "on"]
+check = ["python3", "@/scripts/undo.py", "switch", "check"]
+auto_check = true
+needs_terminal = true

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Hook entry of `agentops undo`: save a repository just before a turn first touches it.
 
 It runs before every tool call that can change files, so it stays small: when nothing new
@@ -7,6 +6,10 @@ is touched it reads one file and exits, without Git and without the rest of the 
 A session file holds the turns of one session and, for each, the folders it touched with
 the number of their save point: {"turns": [{"n", "time", "key", "folders": {top: id or null}}],
 "current": n or null, "told": [...], "paused": [...]}. null means that saving failed.
+
+A call takes at most LIMIT seconds, whatever hangs: a child does the work and is killed when
+the time is up. What was not looked at or saved is noted next to the session file, without a
+lock, and told with the next prompt and in the preview of an undo.
 """
 import contextlib
 import fcntl
@@ -15,9 +18,14 @@ import hashlib
 import json
 import os
 import re
+import select
+import signal
 import sys
 import time
 
+START = time.monotonic()
+LIMIT = 2.0  # for the whole call
+HARD, SOFT, SEARCH = LIMIT - 0.25, LIMIT - 0.6, 0.5  # child killed; work stopped; looking for paths stopped
 KEEP_TURNS = 50
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_ONLY = {"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch", "AskUserQuestion", "Agent", "Task"}
@@ -28,8 +36,63 @@ WORD = re.compile(r"(?:\\.|[^\s\"'`;|&()<>{}=,\[\]\\])+")
 ASSIGNED = re.compile(r"\b([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 
-# A lone star is mostly a product, a bullet or a patch marker; here it means every file.
-EVERYTHING = re.compile(r"\b(?:rm|mv|chmod|chown|sed|for\s+\w+\s+in)\b[^\n;|&]*?\s\*(?=[\s;]|$)")
+# A lone star is mostly a product, a bullet or a patch marker; after these it means every file.
+TAKES_ALL = {"rm", "mv", "cp", "chmod", "chown", "sed", "in", "touch"}
+# Shell programs that only read, whatever their arguments are, except the listed options.
+READERS = {"cat": (), "ls": (), "head": (), "tail": (), "wc": (), "grep": (), "stat": (), "pwd": (), "echo": (), "cd": (),
+           "true": (), "rg": ("--pre", "--hostname-bin"), "git": ("--ou", "--ex", "--te")}
+GIT_READERS = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame"}
+SILENCED = re.compile(r"(?:(?<=\s)|(?<=^))(?:[012&]?>\s?/dev/null|2>&1)(?=[\s;|)]|$)")
+
+
+class TooSlow(BaseException):
+    pass
+
+
+@contextlib.contextmanager
+def until(moment: float):
+    """Raise TooSlow at this moment of the monotonic clock."""
+    def stop(*_):
+        raise TooSlow
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, max(moment - time.monotonic(), 0.001))
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def only_reads(command: str) -> bool:
+    """Whether a shell command is made of known readers only. In doubt it is not."""
+    if len(command) > 5000 or any(sign in command for sign in ("`", "$(", "${", "$'", '$"', "\0")):
+        return False
+    import shlex
+    lexer = shlex.shlex(SILENCED.sub(" ", command), posix=True, punctuation_chars=";|&<>()\n")
+    lexer.whitespace, lexer.commenters, lexer.whitespace_split = " \t", "", True
+    parts: list = [[]]
+    try:
+        for word in lexer:
+            if word and not word.strip(";|&\n"):
+                parts.append([])
+            elif set(word) & set("<>()"):
+                if not word.strip(";|&<>()\n"):
+                    return False
+                parts[-1].append(word)
+            else:
+                parts[-1].append(word)
+    except ValueError:
+        return False
+    parts = [part for part in parts if part]
+    for program, *given in parts:
+        if program not in READERS or READERS[program] and any("$" in word or word.startswith(READERS[program]) for word in given):
+            return False
+        if program == "git":
+            while given[:1] == ["-C"] or given[:1] == ["--no-pager"]:
+                given = given[2 if given[0] == "-C" else 1:]
+            if not given or given[0] not in GIT_READERS:
+                return False
+    return bool(parts)
 
 
 def root() -> str:
@@ -53,21 +116,25 @@ def repository(path: str) -> str:
         path = above
 
 
-def named(text: str, cwd: str) -> set:
+def named(text: str, cwd: str, found: set) -> None:
     """Repositories around the paths that a command names.
 
     Folders named earlier count as starting points for later relative paths, because of
     `cd` and `git -C`. Variables are replaced when the command or the environment sets them.
+    Adds to `found` as it goes, so that a search that is cut off is not lost.
     """
     text = text[:MAX_TEXT]
     values = dict(os.environ)
     values.update((name, value.strip("\"'")) for name, value in ASSIGNED.findall(text))
     for _ in range(3):
-        text = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0])[:4096], text)[:MAX_TEXT]
+        text = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0])[:512], text)[:MAX_TEXT]
     words = [a or b for a, b in QUOTED.findall(text)] + [re.sub(r"\\(.)", r"\1", w) for w in WORD.findall(text)]
     words += [part for w in words if ":" in w for part in w.split(":")]
-    bases, seen, found = [cwd], set() if EVERYTHING.search(text) else {"*"}, set()
-    seen |= {"**", "***"}
+    bases, seen = [cwd], {"*", "**", "***"}
+    for part in re.split(r"[;|&\n]", text):
+        before, star, _ = part.partition(" *")
+        if star and TAKES_ALL & set(before.split()) and "*" in part.split():
+            seen.discard("*")
     for word in words[:MAX_WORDS]:
         word = os.path.expanduser(word) if word.startswith("~") else word
         if not word or word in seen or len(word) > 4096 or "\0" in word:
@@ -90,7 +157,6 @@ def named(text: str, cwd: str) -> set:
                 found |= around(match)
                 if len(matches) == 1 and os.path.isdir(match) and os.path.normpath(match) not in bases:
                     bases.append(os.path.normpath(match))
-    return found
 
 
 def around(path: str) -> set:
@@ -111,17 +177,24 @@ def strings(value) -> list:
 
 
 def touched(event: dict) -> tuple:
-    """Repositories of a tool call, and a file it writes that is in none."""
+    """Repositories a tool call can change, a file it writes that is in none, and whether all was looked at."""
     tool, given = str(event.get("tool_name", "")), event.get("tool_input") or {}
     cwd = str(event.get("cwd") or os.getcwd())
-    if tool in READ_ONLY:
-        return set(), ""
-    if tool in FILE_TOOLS and isinstance(given, dict):
-        path = os.path.join(cwd, str(given.get("file_path") or given.get("notebook_path") or ""))
-        found = around(path)
-        temporary = tuple({"/tmp/", os.path.realpath(os.environ.get("TMPDIR") or "/tmp") + "/"})
-        return found, "" if found or path.startswith(temporary) else path
-    return around(cwd) | named("\n".join(strings(given)), cwd), ""
+    found: set = set()
+    try:
+        with until(min(time.monotonic() + SEARCH, START + SOFT)):
+            if tool in READ_ONLY or tool == "Bash" and isinstance(given, dict) and only_reads(str(given.get("command", ""))):
+                return set(), "", True
+            if tool in FILE_TOOLS and isinstance(given, dict):
+                path = os.path.join(cwd, str(given.get("file_path") or given.get("notebook_path") or ""))
+                found |= around(path)
+                temporary = tuple({"/tmp/", os.path.realpath(os.environ.get("TMPDIR") or "/tmp") + "/"})
+                return found, "" if found or path.startswith(temporary) else path, True
+            found |= around(cwd)
+            named("\n".join(strings(given)), cwd, found)
+    except TooSlow:
+        return found, "", False
+    return found, "", True
 
 
 # --- The session file ---------------------------------------------------------------
@@ -136,15 +209,57 @@ def load(path: str) -> dict:
             data = json.load(handle)
     except (OSError, ValueError):
         data = {}
-    return {"turns": [], "current": None, "told": [], "paused": [], **data}
+    data = {"turns": [], "current": None, "told": [], "paused": [], "slow": {}, **data}
+    data["taken"] = []
+    for name in sorted(glob.glob(glob.escape(path) + ".missed.*")):
+        if name.endswith(".new"):
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            with open(name) as handle:
+                missed = json.load(handle)
+            turn = next((t for t in data["turns"] if t["n"] == missed["n"]), None) or next(iter(data["turns"][-1:]), None)
+            if turn is None:
+                continue  # nothing to attach it to yet
+            data["taken"].append(name)
+            for top in missed.get("folders", []):
+                if top not in turn["folders"]:
+                    turn["folders"][top] = None
+                    turn.setdefault("late_folders", []).append(top)
+            turn.setdefault("late_ends", []).extend(missed.get("ends", []))
+            turn["unchecked"] = turn.get("unchecked", 0) + missed.get("unchecked", 0)
+    return data
+
+
+def put(name: str, data: dict) -> None:
+    """A small file of its own: needs no lock."""
+    with contextlib.suppress(OSError):
+        os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
+        with open(name + ".new", "w") as handle:
+            json.dump(data, handle)
+        os.replace(name + ".new", name)
+
+
+def miss(session: str, number, **what) -> None:
+    """Note a call that could not be handled in time: `folders`, `ends` or `unchecked`."""
+    put(f"{session_path(session)}.missed.{time.time_ns()}.{os.getpid()}", {"n": number, **what})
+
+
+def mark(top: str, session: str, kind: str = "blind") -> None:
+    """Note work without a save point in the repository's store, so that no other turn claims it."""
+    put(os.path.join(root(), hashlib.sha256(os.fsencode(os.path.realpath(top))).hexdigest()[:16], "missed",
+                     f"{time.time_ns()}.{os.getpid()}.json"), {"time": time.time(), "session": session, "kind": kind})
 
 
 def write(path: str, data: dict) -> None:
     data["turns"] = data["turns"][-KEEP_TURNS:]
+    taken = data.pop("taken", [])
     new = f"{path}.{os.getpid()}.new"
     with open(new, "w") as handle:
         json.dump(data, handle)
     os.replace(new, path)
+    for name in taken:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
 
 
 @contextlib.contextmanager
@@ -160,7 +275,7 @@ def current(data: dict):
 
 
 def add_turn(data: dict, **more) -> dict:
-    data["turns"] = [t for t in data["turns"] if t["folders"] or t["n"] == data["current"]]  # not the empty ones
+    data["turns"] = [t for t in data["turns"] if t["folders"] or t.get("unchecked") or t["n"] == data["current"]]  # not the empty ones
     data["last"] = max([data.get("last", 0)] + [t["n"] for t in data["turns"]]) + 1
     turn = {"n": data["last"], "time": time.time(), "folders": {}, **more}
     data["turns"].append(turn)
@@ -169,25 +284,36 @@ def add_turn(data: dict, **more) -> dict:
 
 # --- Events -------------------------------------------------------------------------
 
-def handle(event: dict) -> str:
+def handle(event: dict, tell) -> str:
+    """Do what an event asks for. `tell` passes on what is known about the call, in case it is cut off."""
     name, session = str(event.get("hook_event_name", "")), str(event["session_id"])
     if name != "PreToolUse" and (event.get("agent_id") or (name not in ENDS and name != "UserPromptSubmit")):
         return ""
     path, key = session_path(session), str(event.get("prompt_id") or event.get("turn_id") or "")
-    tops, outside = touched(event) if name == "PreToolUse" else (set(), "")
+    tops, outside, complete = touched(event) if name == "PreToolUse" else (set(), "", True)
+    data = load(path)
+    turn = current(data)
     if name == "PreToolUse":
-        data = load(path)
-        turn = current(data)
+        if not complete:
+            miss(session, turn and turn["n"], unchecked=1)
         if turn and not tops - set(turn["folders"]) and (not outside or "outside" in data["told"]) or not (tops or outside):
             return ""
-    with locked(path):
+        tell({"number": turn and turn["n"], "folders": sorted(tops - set(turn["folders"] if turn else ()))})
+    elif turn:
+        tell({"number": turn["n"], "ends": [top for top, number in turn["folders"].items() if number]})
+    with until(START + SOFT), locked(path):
         data = load(path)
         data["session"] = session
         turn = current(data)
-        work = []
+        work, unsaved = [], ""
         if name == "UserPromptSubmit":
             if turn:  # its end was never reported
                 work = [("end", top, number, {"late": True}) for top, number in turn["folders"].items()]
+            for old in data["turns"]:
+                if old is not turn:
+                    work += [("end", top, old["folders"].get(top), {"late": True}) for top in old.pop("again", [])]
+                if shortfall(old) and not old.get("said"):
+                    old["said"], unsaved = True, f"an earlier turn was not saved in time: {shortfall(old)}"
             data["current"] = None
             data["current"] = add_turn(data, key=key)["n"]
         elif name == "PreToolUse":
@@ -206,18 +332,27 @@ def handle(event: dict) -> str:
                     else:
                         before["folders"][top] = number
                         work.append(("end", top, number, {}))
+                turn = before
             else:
                 work = [("end", top, number, {}) for top, number in turn["folders"].items()]
             data["current"] = None
         problems = []
+        signal.setitimer(signal.ITIMER_REAL, 0)  # from here on the jobs watch the time, so that this is written down
         if work:
             undo = heavy()
-            for (kind, top, _, _), result in zip(work, undo.save_points(work, session, key, data["paused"])):
+            for (kind, top, number, more), result in zip(work, undo.save_points(work, session, key, data["paused"], START + SOFT)):
                 if kind == "turn":
                     turn["folders"][top] = result.get("id")
-                if result.get("pause") and top not in data["paused"]:
-                    data["paused"].append(top)
-                if result.get("problem"):
+                if result.get("late"):
+                    whose = turn if kind == "turn" else next(t for t in data["turns"] if t["folders"].get(top) == number)
+                    whose.setdefault("late_folders" if kind == "turn" else "late_ends", []).append(top)
+                    if kind == "end" and not more.get("late"):
+                        whose.setdefault("again", []).append(top)
+                    data["slow"][top] = data["slow"].get(top, 0) + (result["late"] == "slow")
+                    if data["slow"][top] > 1 and top not in data["paused"]:
+                        data["paused"].append(top)
+                        problems.append((f"{top}: slow", f"{top} was too slow to save twice, so it is no longer saved in this session"))
+                elif result.get("problem"):
                     problems.append((f"{top}: {result['problem']}", f"{top} can't be taken back: {result['problem']}"))
         if outside:
             problems.append(("outside", f"{os.path.dirname(outside)} can't be taken back: it is in no Git working folder"))
@@ -226,7 +361,19 @@ def handle(event: dict) -> str:
         write(path, data)
     if work:
         undo.prune_soon()
-    return "; ".join(text for _, text in fresh)
+    return "; ".join(([unsaved] if unsaved else []) + [text for _, text in fresh])
+
+
+def shortfall(turn: dict) -> str:
+    """What a turn did that could not be recorded in time."""
+    parts = []
+    for where, text in (("late_folders", "can't be taken back there"), ("late_ends", "the end was saved later or not at all")):
+        tops = sorted(set(turn.get(where, [])))
+        if tops:
+            parts.append(", ".join(tops[:3]) + (f" and {len(tops) - 3} more" if len(tops) > 3 else "") + f": {text}")
+    if turn.get("unchecked"):
+        parts.append(f"{turn['unchecked']} command(s) could not be looked through, so repositories may be missing")
+    return "; ".join(parts)
 
 
 def heavy():
@@ -235,20 +382,64 @@ def heavy():
     return undo
 
 
-def main() -> int:
-    """Never stops a turn: a failure is one message per session, and the exit status is 0."""
-    event = None
+def work_on(event: dict, pipe: int) -> None:
+    """The child: sends lines of JSON, what it knows first and its message last."""
+    def tell(facts) -> None:
+        os.write(pipe, json.dumps(facts).encode() + b"\n")
+
+    message = ""
     try:
-        event = json.load(sys.stdin)
-        message = handle(event) if isinstance(event, dict) and event.get("session_id") else ""
+        message = handle(event, tell)
+    except TooSlow:
+        return  # as if it had been killed: the parent makes a note of it
     except Exception as exc:
         # Nothing could be written down, so say it where it comes once per turn.
-        begins = isinstance(event, dict) and event.get("hook_event_name") == "UserPromptSubmit"
-        message = f"this turn can't be taken back: {getattr(exc, 'strerror', None) or type(exc).__name__}" if begins else ""
+        if event.get("hook_event_name") != "UserPromptSubmit":
+            return
+        message = f"this turn can't be taken back: {getattr(exc, 'strerror', None) or type(exc).__name__}"
+    tell({"message": message})
+
+
+def main() -> int:
+    """Never stops a turn: the exit status is 0, and the call is over within LIMIT."""
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    if not isinstance(event, dict) or not event.get("session_id"):
+        return 0
+    readable, writable = os.pipe()
+    child = os.fork()
+    if not child:
+        try:
+            os.setpgid(0, 0)
+            os.close(readable)
+            nothing = os.open(os.devnull, os.O_RDWR)
+            for number in (0, 1, 2):  # whoever waits for the output must not wait for this process
+                os.dup2(nothing, number)
+            work_on(event, writable)
+        finally:
+            os._exit(0)
+    os.close(writable)
+    raw, over = b"", False
+    while not over and not (raw.endswith(b"\n") and b'\n{"message"' in b"\n" + raw) and (left := START + HARD - time.monotonic()) > 0:
+        if select.select([readable], [], [], left)[0]:
+            piece = os.read(readable, 65536)
+            raw, over = raw + piece, not piece
+    for stop, number in ((os.kill, child), (os.killpg, child)):  # what hangs goes with it
+        with contextlib.suppress(OSError):
+            stop(number, signal.SIGKILL)
+    facts = [json.loads(line) for line in raw.split(b"\n")[:-1]]
+    name, session = event.get("hook_event_name"), str(event["session_id"])
+    message = facts[-1].get("message") if facts else None
+    if message is None and name in {"PreToolUse", "UserPromptSubmit", *ENDS} and not (event.get("agent_id") and name != "PreToolUse"):
+        known = facts[0] if facts else {"number": None, "unchecked": 1} if name == "PreToolUse" else {}
+        if known:
+            miss(session, **known)
+        for top in known.get("folders", []):
+            mark(top, session)
+        if name == "UserPromptSubmit":
+            message = "this hook took too long, so the last turn and this one may not be saved completely"
     if message:
         print(json.dumps({"systemMessage": f"agentops undo: {message}."}))
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

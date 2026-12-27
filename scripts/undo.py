@@ -3,6 +3,7 @@
 
   agentops undo list               turns that can be taken back
   agentops undo turn [ID]          show what would change, ask, then put the files back
+  agentops undo switch on          start saving turns, for Claude Code and Codex (off, status; --dry-run)
   agentops undo prune              remove old save points now (happens by itself)
 
 In a repository this is about that folder. Elsewhere it is about sessions and all the
@@ -32,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -50,7 +52,6 @@ MAX_NEW = 100 * 1024 * 1024  # bytes one save point may add
 MAX_FOLDER_FILES = 1000  # new files in one folder before the folder is left out
 MAX_NEW_FILES = 5000  # new files in all
 MIN_FREE = 200 * 1024 * 1024
-HOOK_SECONDS = 5
 TURN_DAYS, TURN_MAX = 7, 200  # per folder
 UNDO_DAYS, UNDO_MAX = 30, 100
 STORE_MAX = 1024 * 1024 * 1024  # all folders together
@@ -85,10 +86,6 @@ class Refused(Exception):
     def __init__(self, message: str, why: str = "", fix: str = "", code: int = 5):
         super().__init__(message)
         self.why, self.fix, self.code = why, fix, code
-
-
-class TooSlow(BaseException):
-    pass
 
 
 # --- Git and the folder -------------------------------------------------------------
@@ -260,6 +257,17 @@ class Store:
                 found.append(json.loads(path.read_bytes()))
         return found
 
+    def history(self) -> list[dict]:
+        """The save points, and between them the turns that could not be saved (written without the lock)."""
+        found = [(s["id"], s["id"], s) for s in self.saves()]
+        times = [(s["id"], s["time"]) for _, _, s in found]
+        for path in (self.dir / "missed").glob("*.json"):
+            with contextlib.suppress(OSError, ValueError, KeyError):
+                record = json.loads(path.read_bytes())
+                number = max((i for i, when in times if when <= record["time"]), default=0) + 0.5
+                found.append((number, record["time"], {"id": number, "state": None, "kind": "blind", **record}))
+        return [record for _, _, record in sorted(found, key=lambda row: row[:2])]
+
     def save(self, state: dict, goal: dict | None = None, full: bool = True, **record) -> dict:
         """Record a state. With a goal it is an undo: open until `close`, so that a kill can be told."""
         record = {"id": self.next(), "time": time.time(), "state": self._keep(state), **record}
@@ -283,12 +291,6 @@ class Store:
 
     def close(self, record: dict) -> None:
         os.replace(self._path(record["id"]).with_suffix(".done"), self._path(record["id"]))
-
-    def mark(self, kind: str, session: str) -> None:
-        """Note work that has no save point, so that another turn does not claim it."""
-        number = self.next()
-        write_atomic(self._path(number), json.dumps(
-            {"id": number, "time": time.time(), "state": None, "kind": kind, "session": session}).encode())
 
     def next(self) -> int:
         return max((int(p.stem) for p in (self.dir / "saves").glob("*.json")), default=0) + 1
@@ -323,6 +325,9 @@ class Store:
             kept += fresh
             for record in (r for g in mine if g not in fresh for r in g):
                 self.drop(record["id"])
+        for path in (self.dir / "missed").glob("*"):
+            if path.stat().st_mtime < now - TURN_DAYS * 86400:
+                path.unlink(missing_ok=True)
         return self.sweep(kept), kept
 
     def sweep(self, groups: list[list[dict]]) -> int:
@@ -750,24 +755,43 @@ class Turn:
             until = "the next message" if later else "now"
             self.notes.append(f"The end was not recorded, so everything changed until {until} is included, "
                               "also by you or a program.")
-        stop = self.last["id"] if self.last else float("inf")
-        self.others = {s["session"] for s in saves
-                       if self.id < s["id"] < stop and s.get("of") != self.id and s["session"] != first["session"]}
-        if any(self.id < s["id"] < stop and s["kind"] == "undo" for s in saves):
-            self.others.add("an undo")
-        if any(self.id < s["id"] < stop and s["kind"] == "blind" and s["session"] == first["session"] for s in saves):
-            self.others.add("a turn that could not be saved")
-        if self.kind == "turn":  # turns of other sessions that were still open when this one began
-            open_turns: dict[str, dict] = {}
-            for s in saves:
-                if s["id"] < self.id and s["session"] != first["session"] and s["kind"] in ("turn", "end", "blind", "blind-end"):
-                    open_turns[s["session"]] = s
-            self.others |= {k for k, s in open_turns.items()
-                            if s["kind"] in ("turn", "blind")}
-        if self.repair:
-            self.others = set()
+        self.steps = self._steps(saves) if self.kind == "turn" else []
         self.undone_by = next((s["id"] for s in reversed(saves) if s["kind"] == "undo" and s.get("target") == self.id
                                and s.get("complete")), None)
+
+
+    def _steps(self, saves: list[dict]) -> list[tuple[dict | None, set[str]]]:
+        """The save points up to the end (None: now), each with whoever else worked here since the one before."""
+        steps, active, since = [], set(), set()
+        final = {s["of"]: s["id"] for s in saves if s["kind"] == "end"}  # an agent may go on after its first stop
+        for s in saves:
+            if s["id"] > self.id and s.get("state"):
+                steps.append((s, since))
+                if self.last and s["id"] == self.last["id"]:
+                    return steps
+                since = set()
+            mine, who = s["session"] == self.first["session"], s["session"]
+            if s["kind"] == "blind" and mine:
+                who = "an unsaved turn of this session" if s["id"] > self.id else ""
+            elif s["kind"] == "undo":
+                since.add("an undo")
+                who = "" if "complete" in s else "an undo"
+            elif s["kind"] == "undone":
+                active.discard("an undo")
+                who = ""
+            elif s["kind"] == "blind-end":
+                active.discard(who)  # but it counts up to the next save point
+                who = ""
+            elif s["kind"] == "end":
+                if s["id"] == final[s["of"]]:
+                    active.discard(who)
+                who = ""
+            elif mine:
+                who = ""
+            if who:  # until its end is recorded, or for good
+                active.add(who)
+            since = set(active) if s["id"] == self.id else since | active
+        return steps + [(None, since)]
 
 
 def find_turn(saves: list[dict], wanted: int) -> Turn:
@@ -838,17 +862,34 @@ class Plan:
             reason = self._in_the_way(path, target, present, removing)
             if reason:
                 self.blocked[path] = reason
-        if turn.others and (not only or "." in only):
-            who = ", ".join(sorted(s if " " in s else short(s) for s in turn.others))
-            self.blocked["(another session)"] = (
-                f"{who} also worked here during this turn, so its changes can't be told apart. "
-                "Name the files that belong to this turn with --only PATH")
+        named = [name for name in only if name != "."]
+        for path, others in self._shared().items():
+            if (path in self.wt or path in self.idx) and path not in self.blocked and not within(path, named):
+                who = ", ".join(sorted(o if " " in o else short(o) for o in others))
+                self.blocked[path] = f"{who} also worked here when this changed; --only PATH takes it back anyway"
         self._content()
         linked = [p for p, (_, present) in self.wt.items() if present and present[0] == "f"
                   and os.lstat(repo.abs(p)).st_nlink > 1]
         if linked:
             self.notes.append("Has a second name (hard link) that keeps the present content: "
                               + ", ".join(show(p) for p in linked[:5]))
+
+    def _shared(self) -> dict[str, set[str]]:
+        """Paths that changed while another session's turn was open here, with those sessions."""
+        found: dict[str, set[str]] = {}
+        if not any(others for _, others in self.turn.steps):
+            return found
+        last, since = self.before, set()
+        for save, others in self.turn.steps:
+            since |= others
+            try:
+                view = View(self.repo, self.store.state(save)) if save else self.now
+            except Refused:
+                continue  # without this save point the two stretches are one
+            for path in differing(last, view) if since else []:
+                found.setdefault(path, set()).update(since)
+            last, since = view, set()
+        return found
 
     def _branch(self) -> None:
         was, now = self.before.state, self.now.state
@@ -1332,63 +1373,62 @@ def iso(when: float) -> str:
 
 # --- Commands -----------------------------------------------------------------------
 
-def save_points(work: list[tuple], session: str, key: str, paused: list[str]) -> list[dict]:
-    """Do the hook's jobs, several folders at the same time."""
-    results: list[dict] = []
+def save_points(work: list[tuple], session: str, key: str, paused: list[str], stop: float) -> list[dict]:
+    """Do the hook's jobs, several folders at the same time, until `stop` on the monotonic clock."""
     if len(work) == 1:
-        return [save_point(*work[0], session, key, paused)]
-    for start in range(0, len(work), 16):
-        children = []
-        for job in work[start:start + 16]:
+        return [save_point(*work[0], session, key, paused, stop)]
+    results: list[dict] = [{"late": "wait"} for _ in work]
+    waiting, running = list(enumerate(work)), {}
+    while waiting or running:
+        while waiting and len(running) < 16:
+            number, job = waiting.pop(0)
             readable, writable = os.pipe()
             child = os.fork()
             if not child:
                 try:
-                    os.write(writable, json.dumps(save_point(*job, session, key, paused)).encode())
+                    os.write(writable, json.dumps(save_point(*job, session, key, paused, stop)).encode())
                 finally:
                     os._exit(0)
             os.close(writable)
-            children.append((child, readable))
-        for child, readable in children:
+            running[readable] = number, child
+        for readable in select.select(list(running), [], [])[0]:
+            number, child = running.pop(readable)
             with os.fdopen(readable, "rb") as handle:
                 raw = handle.read()
             os.waitpid(child, 0)
-            results.append(json.loads(raw) if raw else {"problem": "saving failed"})
+            results[number] = json.loads(raw) if raw else {"problem": "saving failed"}
     return results
 
 
-def save_point(kind: str, top: str, number: int | None, more: dict, session: str, key: str, paused: list[str]) -> dict:
+def save_point(kind: str, top: str, number: int | None, more: dict, session: str, key: str, paused: list[str], stop: float) -> dict:
     """One save point: before a turn touches this folder, or at the turn's end."""
-    begins, result, store = kind == "turn", {}, Store(top)
-
-    def too_slow(*_):
-        raise TooSlow
-
-    signal.signal(signal.SIGALRM, too_slow)
+    begins, result, store, queued = kind == "turn", {}, Store(top), False
+    if not begins and not number:
+        touch.mark(top, session, kind="blind-end")
+        return {}
     try:
-        signal.setitimer(signal.ITIMER_REAL, HOOK_SECONDS)
-        if top not in paused and (begins or number):
-            repo = Repo(top)
-            with store.locked():
-                IndexLock(repo, store).clear()
-                if shutil.disk_usage(store.dir).free < MIN_FREE:
-                    raise Refused("the disk is almost full")
-                if more.get("instead"):
-                    store.drop(more.pop("instead"))
-                fields = {"key": key} if begins else {"of": number}
-                state = Scanner(repo, store, write=True).scan()
-                return {"id": store.save(state, kind=kind, session=session, **fields, **more)["id"]}
+        if top not in paused:
+            with touch.until(stop):
+                repo = Repo(top)
+                queued = True
+                with store.locked():
+                    queued = False
+                    IndexLock(repo, store).clear()
+                    if shutil.disk_usage(store.dir).free < MIN_FREE:
+                        raise Refused("the disk is almost full")
+                    if more.get("instead"):
+                        store.drop(more.pop("instead"))
+                    fields = {"key": key} if begins else {"of": number}
+                    state = Scanner(repo, store, write=True).scan()
+                    return {"id": store.save(state, kind=kind, session=session, **fields, **more)["id"]}
     except Refused as exc:
         result = {"problem": str(exc)}
-    except TooSlow:
-        result = {"problem": f"saving took over {HOOK_SECONDS} seconds, so it is off for this folder in this session",
-                  "pause": True}
+    except touch.TooSlow:
+        result = {"late": "wait" if queued else "slow"}
     except Exception as exc:  # the turn matters more than its save point
         result = {"problem": getattr(exc, "strerror", None) or type(exc).__name__}
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-    with contextlib.suppress(Refused, OSError), store.locked():
-        store.mark("blind" if begins else "blind-end", session)
+    if begins:
+        touch.mark(top, session)
     return result
 
 
@@ -1414,7 +1454,7 @@ def taken_back(turn: dict) -> bool:
     """Whether every folder of a session's turn is back as it was."""
     numbers = [(top, n) for top, n in turn["folders"].items() if n]
     for top, number in numbers:
-        saves = Store(top).saves()
+        saves = Store(top).history()
         first = next((s for s in saves if s["id"] == number), None)
         if first is None or not still_undone(saves, Turn(saves, first)):
             return False
@@ -1430,7 +1470,7 @@ class Look:
     def files(self, top: str, number: int | None) -> int | None:
         try:
             repo, store = Repo(top), Store(top)
-            turn = find_turn(store.saves(), number or 0)
+            turn = find_turn(store.history(), number or 0)
             if turn.last is None and top not in self.now:
                 self.now[top] = View(repo, Scanner(repo, store, write=False).scan())
             last = View(repo, store.state(turn.last)) if turn.last else self.now[top]
@@ -1442,7 +1482,7 @@ class Look:
 def cmd_list(args) -> int:
     repo, look = None if args.everywhere else here(), Look()
     if repo:
-        saves = Store(repo.top).saves()
+        saves = Store(repo.top).history()
         starts = [s for s in saves if s["kind"] in ("turn", "undo") and s["session"].startswith(args.session or "")][::-1]
         shown = starts if args.all else starts[:args.limit]
         rows = []
@@ -1499,6 +1539,7 @@ class Job:
 
     def prepare(self, only: list[str], leave: list[str]) -> None:
         self.unsaved = [top for top, number in self.folders.items() if not number]
+        self.earlier = self._earlier() if self.data else {}
         for top, number in self.folders.items():
             mine, not_mine = self._inside(top, only), self._inside(top, leave)
             if not number or (self.data and (only and not mine or "." in not_mine)):
@@ -1511,6 +1552,20 @@ class Job:
                     raise Refused(f"{show(top)}: {exc}", exc.why, exc.fix or f"leave it out with --except {shlex.quote(top)}",
                                   exc.code) from None
                 raise
+
+    def _earlier(self) -> dict[str, list[str]]:
+        """Folders that an undo took back before, under the command that brings them back."""
+        found: dict[str, list[str]] = {}
+        for top, number in self.folders.items():
+            saves = Store(top).history()
+            first = next((s for s in saves if s["id"] == number), None)
+            turn = Turn(saves, first) if first else None
+            if turn and still_undone(saves, turn):
+                whole = next((t for t in self.data["turns"] if t.get("undo_of") and t["folders"].get(top) == turn.undone_by), None)
+                command = (f"agentops undo turn {reference(self.data, whole)}" if whole
+                           else f"cd {shlex.quote(top)} && agentops undo turn {turn.undone_by}")
+                found.setdefault(command, []).append(top)
+        return found
 
     def _inside(self, top: str, paths: list[str]) -> list[str]:
         """Chosen paths relative to this folder; those of other folders only count when it is alone."""
@@ -1534,14 +1589,21 @@ class Job:
                 raise Refused("an earlier undo was cut off halfway", "some files may be missing until it is taken back",
                               ("" if here() and here().top == repo.top else f"cd {shlex.quote(top)} && ")
                               + f"agentops undo turn {broken}")
-            turn = find_turn(store.saves(), number)
+            saves = store.history()
+            turn = find_turn(saves, number)
             plan = Plan(repo, store, turn, Scanner(repo, store, write=False).scan(), only, leave)
+        missed = [s for s in saves if s["kind"] == "blind" and s["id"] > (turn.last or turn.first)["id"]]
+        if missed and not self.data:
+            plan.notes.append(f"{len(missed)} later turn(s) could not be saved here and can't be taken back, the last one "
+                              f"{ago(missed[-1]['time'])}.")
         if not self.data:
             for data in sessions(turn.first["session"]):
                 for t in data["turns"]:
                     if t["folders"].get(top) == number and len(t["folders"]) > 1:
                         plan.notes.append(f"This turn also worked in {len(t['folders']) - 1} other folder(s): "
                                           f"`agentops undo turn {reference(data, t)}` takes back all.")
+                    if t["folders"].get(top) == number and touch.shortfall(t):
+                        plan.notes.append(f"Not saved in time: {touch.shortfall(t)}.")
         return plan
 
     @property
@@ -1562,18 +1624,26 @@ class Job:
             print(json.dumps(self.plans[0].data()) if args.json else self.plans[0].render(args.all))
         elif args.json:
             print(json.dumps({"schema": "agentops.undo-group/v1", "turn": self.name, "confirm": self.code(),
-                              "folders": [p.data() for p in self.plans], "not_saved": self.unsaved}))
+                              "folders": [p.data() for p in self.plans], "not_saved": self.unsaved,
+                              "not_saved_in_time": touch.shortfall(self.turn), "earlier": self.earlier}))
         else:
             what = f"Undo {self.name} (of {self.turn['undo_of']})" if self.turn.get("undo_of") else f"Turn {self.name}"
             print(f"{what}, {ago(self.turn['time'])}, {len(self.folders)} folder(s)\n")
             for plan in self.plans:
                 if not plan.silent:
                     print(plan.render(args.all, alone=False) + "\n")
-            for title, tops in (("Nothing changed in", [p.repo.top for p in self.plans if p.silent]),
+            for title, tops in (("Nothing to change in", [p.repo.top for p in self.plans if p.silent]),
                                 ("Could not be saved, so not covered", self.unsaved)):
                 if tops:
                     print(f"{title}: {', '.join(show(t) for t in tops)}")
+            if touch.shortfall(self.turn):
+                print(f"Not saved in time: {touch.shortfall(self.turn)}")
+            self.say_earlier()
             print(NOT_COVERED)
+
+    def say_earlier(self) -> None:
+        for command, tops in self.earlier.items():
+            print(f"Taken back earlier: {', '.join(show(t) for t in tops)}\n  {command}   # brings that back")
 
     def apply(self) -> tuple[list[tuple[Plan, dict, str]], tuple[Plan, Refused | None] | None]:
         """Folder by folder. Stops at the first that fails; what is done before stays done."""
@@ -1625,7 +1695,7 @@ def jobs(args):
         return
     repo = here()
     if repo:
-        saves = Store(repo.top).saves()
+        saves = Store(repo.top).history()
         for first in reversed(saves):
             if first["kind"] == "turn" and first["session"].startswith(args.session or "") \
                     and not still_undone(saves, Turn(saves, first)):
@@ -1644,10 +1714,14 @@ def cmd_turn(args) -> int:
         if args.id or job.blocked or not job.empty:
             break  # "the latest" means the latest that changed something
     if job is None:
+        missed = [s for s in Store(here().top).history() if s["kind"] == "blind"] if here() else []
+        if missed:
+            raise Refused(f"no turn could be saved in this folder; the last try was {ago(missed[-1]['time'])}", code=3)
         raise Refused("no turn is recorded " + ("in this folder" if here() else "here"),
                       "save points come from the hooks, and only from now on", "see docs/runbooks/undo.md for the setting", code=3)
     if not job.plans:
-        raise Refused(f"no folder of turn {job.name} is left to take back", code=3)
+        raise Refused(f"no folder of turn {job.name} is left to take back",
+                      "not saved: " + ", ".join(show(t) for t in job.unsaved) if job.unsaved else "", code=3)
     if not args.confirm or job.blocked or job.empty:
         job.show(args)
     if job.blocked:
@@ -1709,11 +1783,13 @@ def report(args, job: Job, done: list[tuple], number: str) -> None:
         print(json.dumps({"schema": "agentops.undo-receipt/v1", "files": files,
                           "turn": job.name if job.data else int(job.name), "undo": number if job.data else int(number),
                           "staged": sum(len(p.idx) for p, _, _ in done), "cannot_take_back": sorted(stays),
-                          "folders": {p.repo.top: r["id"] for p, r, _ in done}, "trouble": [t for _, _, t in done if t]}))
+                          "folders": {p.repo.top: r["id"] for p, r, _ in done}, "earlier": job.earlier if job.data else {}, "trouble": [t for _, _, t in done if t]}))
         return
     kind = "undo" if done[0][0].turn.kind == "undo" else "turn"
     where = f" in {len(done)} folder(s)" if job.data else ""
     print(f"● took back {kind} {job.name}{where}: {files} file(s) put back" + (f", {len(stays)} could not be" if stays else ""))
+    if job.data:
+        print("  " + ", ".join(show(p.repo.top) for p, _, _ in done))
     for plan, _, trouble in done:
         if trouble:
             print(f"The files in {show(plan.repo.top)} are back, but recording the end failed: {trouble}")
@@ -1722,12 +1798,14 @@ def report(args, job: Job, done: list[tuple], number: str) -> None:
     else:
         for plan, record, _ in done:
             print(f"next: cd {shlex.quote(plan.repo.top)} && agentops undo turn {record['id']}   # brings the changes back")
+    if job.data:
+        job.say_earlier()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agentops undo", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest="command", metavar="{list,turn,prune,hook}")
+    sub = parser.add_subparsers(dest="command", metavar="{list,turn,switch,prune,hook}")
     p = sub.add_parser("list", aliases=["ls"], help="turns in this folder that can be taken back")
     p.add_argument("--session", help="only this session (the first characters are enough)")
     p.add_argument("--everywhere", action="store_true", help="turns of sessions with all their folders, also inside a repository")
@@ -1745,9 +1823,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="name every file in the preview")
     p.add_argument("--json", action="store_true")
     p.set_defaults(run=cmd_turn)
+    p = sub.add_parser("switch", help="switch the hooks that save turns on or off, for Claude Code and Codex")
+    p.add_argument("action", choices=("on", "off", "status", "check"),
+                   help="check: like status, and ends with 0 when they are on and 10 when not")
+    p.add_argument("--tool", choices=("claude", "codex"), help="only this one")
+    p.add_argument("--dry-run", action="store_true", help="only show what would change")
+    p.add_argument("--checkout", help="the lasting agentops folder that the hooks start from (default: where `agentops` leads)")
+    p.set_defaults(run=lambda args: __import__("turn_undo.switch", fromlist=["run"]).run(args))
     p = sub.add_parser("prune", help="remove old save points of all folders now (happens by itself)")
     p.set_defaults(run=lambda _args: prune_all() or 0)
-    p = sub.add_parser("hook", help="one hook event on stdin; scripts/turn_undo/touch.py does the same and starts faster")
+    p = sub.add_parser("hook", help="one hook event on stdin; scripts/turn_undo/hook.py does the same and starts faster")
     p.set_defaults(run=lambda _args: touch.main())
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
