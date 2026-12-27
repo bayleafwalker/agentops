@@ -13,7 +13,6 @@ import codecs
 import os
 import re
 import select
-import shutil
 import socket
 import subprocess
 import sys
@@ -92,7 +91,16 @@ class Terminal:
 
     @property
     def columns(self) -> int:
-        return max(shutil.get_terminal_size((80, 24)).columns, 1)
+        return self.size.columns
+
+    @property
+    def size(self) -> os.terminal_size:
+        """The window as it is now, however small. COLUMNS and LINES may be old, so they do not count."""
+        try:
+            size = os.get_terminal_size(sys.stdout.fileno())
+        except (OSError, ValueError):
+            size = os.terminal_size((0, 0))
+        return os.terminal_size((size.columns or 80, size.lines or 24))
 
     def rows(self, row: str) -> int:
         """How many rows of the screen it takes."""
@@ -102,7 +110,7 @@ class Terminal:
 
     @property
     def height(self) -> int:
-        return max(shutil.get_terminal_size((80, 24)).lines, 10)
+        return self.size.lines
 
     def clear(self) -> None:
         sys.stdout.write("\n" if self.simple else "\x1b[H\x1b[2J")
@@ -543,7 +551,7 @@ class App:
                   *map(dim, text.beside([*keys, "r read again", "q quit"], width))]
         self.term.clear()
         self.term.say(*list_lines(self.entries, width, shown=shown, place=self.place,
-                                  room=self.term.height - 1 - len(after)), *after)
+                                  room=max(self.term.height - 1 - len(after), 1)), *after)
 
     # One entry
 
@@ -659,7 +667,8 @@ class App:
         self.term.clear()
         self.term.say(*head, *body[top:end], *foot)
         # Which lines are really on the screen: one that is higher than the window has lost its beginning.
-        self.on_screen = range(top, end) if sum(tall[top:end]) <= room else range(0)
+        used = sum(map(self.term.rows, [*head, *body[top:end], *foot]))
+        self.on_screen = range(top, end) if used < self.term.height else range(0)
         return top, max(fits(tall[:top][::-1]) - 1, 1), max(end - top - 1, 1)
 
     def copy(self, entry: Entry) -> bool:
@@ -726,11 +735,10 @@ class App:
         self.page(entry)
         term.say("This will be sent to the server, where agents can read it:")
         term.quote(words)
-        if "\n[...]\n" in words:
-            term.say("It is too long to keep whole, so its middle is left out.")
-        if shell.MASK in words:
-            term.say("What looked like a secret is masked.")
-        if not term.yes("Read it for secrets that are left. Send it?"):
+        # Beside the question, because a long text pushes everything above it off the screen.
+        facts = "It is too long to keep whole, so its middle is left out. " if "\n[...]\n" in words else ""
+        facts += "What looked like a secret is masked. " if shell.MASK in words else ""
+        if not term.yes(facts + "Read it for secrets that are left. Send it?"):
             term.say("Nothing was sent.")
             term.pause()
             return False
@@ -797,9 +805,14 @@ class App:
             term.pause()
             return False
         self.page(entry)
+        size = term.size
         say(*plan)
         if term.key(fresh=True) != "enter":
             say("Nothing was run.")
+            term.pause()
+            return False
+        if term.size != size:
+            say("The window changed its size, so you may not have seen all of it. Nothing was run; try again.")
             term.pause()
             return False
         # What runs is what was shown: the same entry, and main still at the same commit.
@@ -945,8 +958,12 @@ class App:
         if not self.fits(entry, rows):
             term.say("This window is too small to show all of the entry's check, so it was not run.")
             return ""
+        size = term.size
         term.say(*rows)
         if term.key(fresh=True) != "enter":
+            return ""
+        if term.size != size:
+            term.say("The window changed its size, so you may not have seen all of the check. It was not run.")
             return ""
         self.current(entry)
         code, _ = self.execute(entry.check, folder, "The check")

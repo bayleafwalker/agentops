@@ -1,14 +1,17 @@
 """`agentops todo`: hostile text, reviewed actions only, honest recording, and the screens."""
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import os
 import pty
 import re
 import select
+import struct
 import subprocess
 import sys
+import termios
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -302,9 +305,6 @@ class Screenplay:
     def __init__(self, world, *argv, size=(34, 90), env=None):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:  # pragma: no cover - the child
-            import fcntl
-            import struct
-            import termios
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
             os.environ.update({"TERM": "xterm", **(env or {})})
             # The parent keeps its own stand-in for the server, so hand the result back as a file.
@@ -969,7 +969,8 @@ def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, size, run
     mark = world.bed / "ran"
     command = f"touch {mark}; : "
     command += "x" * (length - len(command))
-    with_commands(world, command)
+    # Not the temporary directory: how long its name is decides how many rows the page has.
+    with_commands(world, command, where={"host": "-", "directory": "/"})
     play = Screenplay(world, size=size).until("read again").press("\r").until("[a] ask").press("\r").until("something is")
     play.until("later").press("\r")
     if runs:
@@ -985,6 +986,55 @@ def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, size, run
         play.until("scroll up and read")
     play.until("Press a key").press(" ").until("[a] ask").press("qq")
     assert play.end() == 0 and mark.exists() == runs
+
+
+def resize(play, *size):
+    fcntl.ioctl(play.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
+
+
+def test_nothing_runs_in_a_window_of_a_few_rows(world):
+    with_commands(world, f"touch {world.bed / 'ran'}")
+    # LINES says otherwise, as it does in a shell that exported it before the window shrank.
+    play = Screenplay(world, size=(6, 80), env={"LINES": "50", "COLUMNS": "80"}).until("q quit").press("\r")
+    play.until("[q] back").press("\r")
+    for _ in range(3):
+        play.until("later").press("\r").until("The whole command must be")
+    play.until("later").press("q").until("q quit").press("q")
+    assert play.end() == 0 and not (world.bed / "ran").exists()
+
+
+def test_a_window_that_changes_while_the_question_is_open_runs_nothing(world):
+    with_commands(world, f"touch {world.bed / 'ran'}", check=f"touch {world.bed / 'checked'}")
+    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("\r").until("later")
+    resize(play, 6, 80)
+    play.press("\r").until("window changed its size").until("later")
+    assert not (world.bed / "ran").exists()
+    resize(play, 34, 90)
+    play.press("\r").until("window changed its size").until("later").press("\r").until("[Enter] next step").press("\r")
+    play.until("[Enter] run the check")
+    resize(play, 8, 80)
+    play.press("\r").until("changed its size").until("on your word?").press("n").until("Press a key").press("q")
+    play.until("q quit").press("q")
+    assert play.end() == 0 and (world.bed / "ran").exists() and not (world.bed / "checked").exists()
+
+
+def test_a_reviewed_plan_is_not_run_after_the_window_changed(world):
+    world.add()
+    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("[Enter] run it")
+    resize(play, 8, 80)
+    play.press("\r").until("changed its size").until("Press a key").press(" ").until("[q] back").press("qq").end()
+    assert not (world.bed / "herbs").exists() and ending(world)["state"] == "open"
+
+
+def test_what_is_left_out_is_said_beside_the_question(world):
+    with_commands(world, "seq 1 2000; exit 3")
+    play = Screenplay(world, size=(24, 80)).until("q quit").press("\r").until("[q] back").press("\r").until("later")
+    play.press("\r").until("[x] report it").press("x").until("of your own?").press("n").until("Send it?")
+    page = play.seen.split("\x1b[H\x1b[2J")[-1]
+    assert "its middle is left out. Read it for secrets" in " ".join(page.split())
+    play.until("[n] no").press("n").until("Press a key").press(" ")
+    os.kill(play.pid, 9)
+    os.waitpid(play.pid, 0)
 
 
 def test_the_reviewed_plan_must_fit_with_its_title(world):
