@@ -1,8 +1,8 @@
 """Reviewed actions: read from the main branch of an allowed repository, never from a request.
 
 A request names an action id and typed parameters. The definition and every script it
-uses are fetched from the repository's own server at one commit into a private bare
-cache and unpacked from there, so a changed working copy or branch has no effect.
+uses are fetched from the repository's own server at one commit and kept in memory. Every
+check and run gets a new private copy, so a changed checkout, branch or old copy has no effect.
 """
 from __future__ import annotations
 
@@ -12,11 +12,14 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import tarfile
 import tempfile
 import threading
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -64,14 +67,15 @@ class Ready:
     repo: str
     commit: str
     params: dict[str, str]
-    root: Path
     url: str
+    files: bytes = field(repr=False)  # the commit as a tar
+    base: Path = field(repr=False)
 
-    def argv(self, part: str) -> list[str]:
+    def argv(self, part: str, root: Path) -> list[str]:
         out = []
         for word in getattr(self.action, part):
             # Only the reviewed definition can name a file; a parameter value cannot.
-            out.append(str(self.root / word[2:]) if word.startswith("@/")
+            out.append(str(root / word[2:]) if word.startswith("@/")
                        else _PLACE.sub(lambda m: self.params[m[1]], word))
         return out
 
@@ -258,16 +262,42 @@ def _own_account() -> list[str]:
     return [url[:max(url.rfind("/"), url.rfind(":")) + 1]] if "/" in url or ":" in url else []
 
 
+def _private_place() -> Path:
+    """A directory that only this user can enter: the session's own, else the user's cache."""
+    given = os.environ.get("XDG_RUNTIME_DIR")
+    if given:
+        try:
+            found = os.stat(given)
+            if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o077:
+                return Path(given)
+        except OSError:
+            pass
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agentops"
+
+
+@contextmanager
+def _private_directory(base: Path) -> Iterator[Path]:
+    """A new directory with mode 700 that is gone afterwards."""
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="todo-", dir=base, ignore_cleanup_errors=True) as made:
+        yield Path(made)
+
+
+@contextmanager
+def _unpacked(files: bytes, base: Path) -> Iterator[Path]:
+    with _private_directory(base) as root:
+        with tarfile.open(fileobj=io.BytesIO(files)) as archive:
+            archive.extractall(root, filter=_safe_member)
+        yield root
+
+
 class Library:
     """Actions of the allowed repositories, each repository at one fetched commit."""
 
-    def __init__(self, config: Config, scratch: Path | None = None) -> None:
+    def __init__(self, config: Config, base: Path | None = None) -> None:
         self.config = config
-        cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-        self.cache = scratch or Path(cache) / "agentops" / "todo"
-        self._temp: tempfile.TemporaryDirectory[str] | None = None
-        self._roots: dict[tuple[str, str], Path] = {}
-        self._tips: dict[str, str] = {}
+        self.base = base or _private_place()
+        self._tips: dict[str, tuple[str, bytes]] = {}
         self._lock = threading.RLock()
 
     def url(self, repo: str) -> str:
@@ -290,31 +320,18 @@ class Library:
         """The commit that main has on the server right now."""
         with self._lock:
             url = self.url(repo)
-            bare = self.cache / f"{repo}.git"
-            if not bare.is_dir():
-                self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-                _git("init", "--quiet", "--bare", str(bare))
-            _git("fetch", "--quiet", "--depth", "1", "--no-tags", url, "+refs/heads/main:refs/heads/main", cwd=bare,
-                 timeout=120)
-            commit = _git("rev-parse", "--verify", "refs/heads/main^{commit}", cwd=bare).decode().strip()
-            self._tips[repo] = commit
+            # A new repository each time: the settings of an old one could have been changed.
+            with _private_directory(self.base) as bare:
+                _git("init", "--quiet", "--bare", "--template=", cwd=bare)
+                used = _git("ls-remote", "--get-url", url, cwd=bare).decode().strip()
+                if used != url:
+                    raise ActionError(f"your Git settings (insteadOf) send {text.clean(url)} to {text.clean(used)}, "
+                                      "which is not the approved address")
+                _git("fetch", "--quiet", "--depth", "1", "--no-tags", url, "+refs/heads/main:refs/heads/main",
+                     cwd=bare, timeout=120)
+                commit = _git("rev-parse", "--verify", "refs/heads/main^{commit}", cwd=bare).decode().strip()
+                self._tips[repo] = commit, _git("archive", "--format=tar", commit, cwd=bare)
             return commit
-
-    def tip(self, repo: str) -> str:
-        with self._lock:
-            return self._tips.get(repo) or self.fetch(repo)
-
-    def _unpack(self, repo: str, commit: str) -> Path:
-        with self._lock:
-            if (repo, commit) not in self._roots:
-                if self._temp is None:
-                    self._temp = tempfile.TemporaryDirectory(prefix="agentops-todo-")
-                root = Path(self._temp.name) / f"{repo}-{commit[:12]}"
-                raw = _git("archive", "--format=tar", commit, cwd=self.cache / f"{repo}.git")
-                with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-                    archive.extractall(root, filter=_safe_member)
-                self._roots[repo, commit] = root
-            return self._roots[repo, commit]
 
     def prepare(self, wanted: dict[str, Any], *, fresh: bool = False) -> Ready:
         """Bind a request's action to the reviewed definition; `fresh` asks the server again."""
@@ -332,26 +349,23 @@ class Library:
 
     def _prepare(self, wanted: dict[str, Any], fresh: bool) -> Ready:
         repo, name = wanted["repo"], wanted["id"]
-        commit = self.fetch(repo) if fresh else self.tip(repo)
-        root = self._unpack(repo, commit)
-        path = root / ACTION_FILE
-        if path.is_symlink() or not path.is_file():
-            raise ActionError(f"{repo} has no reviewed actions on main")
-        action = parse(path.read_text(encoding="utf-8")).get(name)
-        if action is None:
-            raise ActionError(f"{repo} has no reviewed action called {name} on main")
-        for word in (*action.check, *action.run, *action.ready):
-            path = root / word[2:]
-            if word.startswith("@/") and not (path.is_file() and path.resolve().is_relative_to(root.resolve())):
-                raise ActionError(f"action {name} uses {word}, which is not on main")
+        with self._lock:
+            if fresh or repo not in self._tips:
+                self.fetch(repo)
+            commit, files = self._tips[repo]
+        with _unpacked(files, self.base) as root:
+            path = root / ACTION_FILE
+            if path.is_symlink() or not path.is_file():
+                raise ActionError(f"{repo} has no reviewed actions on main")
+            action = parse(path.read_text(encoding="utf-8")).get(name)
+            if action is None:
+                raise ActionError(f"{repo} has no reviewed action called {name} on main")
+            for word in (*action.check, *action.run, *action.ready):
+                path = root / word[2:]
+                if word.startswith("@/") and not (path.is_file() and path.resolve().is_relative_to(root.resolve())):
+                    raise ActionError(f"action {name} uses {word}, which is not on main")
         params = bind(action, wanted["params"])
-        return Ready(action, repo, commit, params, root, self.url(repo))
-
-    def close(self) -> None:
-        if self._temp is not None:
-            self._temp.cleanup()
-            self._temp = None
-            self._roots.clear()
+        return Ready(action, repo, commit, params, self.url(repo), files, self.base)
 
 
 def _safe_member(member: tarfile.TarInfo, root: str) -> tarfile.TarInfo | None:
@@ -375,10 +389,10 @@ class Outcome:
 
 def check(ready: Ready, part: str = "check") -> Outcome:
     """Run a read-only command without a terminal. Only 0 is yes and only 10 is no."""
-    argv = ready.argv(part)
     try:
-        with subprocess.Popen(argv, cwd=ready.root, env=environment(_CHECK_ENV), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as child:
+        with _unpacked(ready.files, ready.base) as root, subprocess.Popen(
+                ready.argv(part, root), cwd=root, env=environment(_CHECK_ENV), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as child:
             try:
                 raw, _ = child.communicate(timeout=ready.action.check_seconds)
             except subprocess.TimeoutExpired:
@@ -396,11 +410,11 @@ def check(ready: Ready, part: str = "check") -> Outcome:
 
 def run(ready: Ready) -> int:
     """Run the action in the user's terminal. Ctrl-C reaches the action, not this program."""
-    argv = ready.argv("run")
     before = signal.signal(signal.SIGINT, lambda *_: None)
     try:
-        return subprocess.run(argv, cwd=ready.root, env=environment(_RUN_ENV), check=False,
-                              stdin=None if ready.action.needs_terminal else subprocess.DEVNULL).returncode
+        with _unpacked(ready.files, ready.base) as root:
+            return subprocess.run(ready.argv("run", root), cwd=root, env=environment(_RUN_ENV), check=False,
+                                  stdin=None if ready.action.needs_terminal else subprocess.DEVNULL).returncode
     except OSError as exc:
         raise ActionError(f"it could not start: {exc.strerror}") from None
     finally:

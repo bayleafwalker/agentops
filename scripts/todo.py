@@ -258,8 +258,6 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         print(f"todo: {exc}", file=sys.stderr)
         return 2
     finally:
-        if library is not None:
-            library.close()
         if owner is not None:
             owner.close()
 

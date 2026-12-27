@@ -144,13 +144,16 @@ max = 10
 - Each command is a script of the same commit: `@/path`, or `python3`, `bash`, `sh` or
   `node` followed directly by `@/path`. Inline code, options before the script and
   other programs are refused; put them in the script.
+- If looking is the whole step, let `run` keep a short note of what it found and let
+  `check` read that note: the step is done when the look was made, whatever it found.
 - `run` may be missing: then the user does it by hand and the check is automatic.
 - `ready` is an optional second check: 0 means that it can be done now.
 - A parameter is one argument, or part of one. It
   is never a shell line, a file name after `@/`, or a value that starts with `-`.
 - Parameters are `choice` (`values`), `integer` (`min`, `max`) or `text`
   (`pattern`, `max_length`).
-- Commands start in an unpacked copy of the commit, not in a checkout, and get only a
+- Each command starts in its own new copy of the commit, which is deleted afterwards,
+  so it cannot leave files there for the next one. It gets only a
   few variables such as `PATH`, `HOME` and `SSH_AUTH_SOCK`. A script sets the rest.
 - `auto_check = true` lets the check run when the list opens. Use it only for a quick
   check that needs no person and has no side effects.
@@ -162,9 +165,11 @@ max = 10
 ## What is protected, and what is not
 
 - A request can only name an action and its parameters. The definition and its
-  scripts are fetched from `main` on the allowed server, unpacked apart from every
-  checkout, and run from there. If `main` moves between showing and running, or the
-  entry changes, nothing runs.
+  scripts are fetched from `main` on the allowed server into memory. Every check and
+  run gets a new copy in a directory that only you can enter. If `main` moves
+  between showing and running, or the entry changes, nothing runs.
+- If your Git settings send the approved address to another one (`insteadOf`), the
+  action is refused.
 - "Reviewed" means "on `main` of an allowed repository". It is as good as the rules
   for getting there. Interpreters, and programs that a script calls, come from your
   `PATH`.
@@ -174,8 +179,9 @@ max = 10
 - Acting needs a real terminal, and a session that is marked as an agent's is
   refused. This stops accidents and non-interactive callers. It does not stop a
   program that runs as the same user and wants to pretend: it can open a
-  pseudo-terminal, clear the markers, change the settings file, or run the script
-  itself. What an account must never do has to be prevented by the rights of its
+  pseudo-terminal, clear the markers, change the settings file, change the
+  new copy in the moment before it runs, or run the script itself. What an account
+  must never do has to be prevented by the rights of its
   credentials or a hardware key, not by this list.
 - Everything with the same profile writes under one identity, so the record cannot
   prove that a person pressed the key.

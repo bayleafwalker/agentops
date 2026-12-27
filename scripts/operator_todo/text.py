@@ -139,7 +139,10 @@ def ago(value: datetime, at: datetime | None = None) -> str:
 
 
 def day(value: datetime) -> str:
-    local = value.astimezone()
+    try:
+        local = value.astimezone()
+    except OverflowError:  # the last or first day that a date can have
+        local = value
     return f"{local:%a} {local.day} {local:%b}" + ("" if local.year == now().year else f" {local.year}")
 
 
@@ -172,5 +175,8 @@ def until(answer: str, at: datetime | None = None) -> datetime | None:
         except ValueError:
             return None
     # A naive local time picks up the offset in force on that day, not today's.
-    result = datetime(target.year, target.month, target.day, 6).astimezone()
+    try:
+        result = datetime(target.year, target.month, target.day, 6).astimezone()
+    except (OverflowError, ValueError):  # too close to the last or first day that a date can have
+        return None
     return result.astimezone(timezone.utc) if result > local else None

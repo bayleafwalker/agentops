@@ -35,7 +35,7 @@ def world(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     owner = support.FakeOwner()
     config = Config(remotes=[str(tmp_path / "server") + "/"], workspace=tmp_path / "workspace", default_item=7)
-    library = Library(config, tmp_path / "cache")
+    library = Library(config, tmp_path / "private")
 
     class World:
         pass
@@ -52,8 +52,7 @@ def world(tmp_path, monkeypatch):
 
     w.add = add
     w.load = lambda: w.store.load()[0]
-    yield w
-    library.close()
+    return w
 
 
 # Text
@@ -182,7 +181,7 @@ def test_bad_action_files_are_refused(change, says):
         actions.parse(raw)
 
 
-def test_parameters_are_never_a_shell_line_a_flag_or_a_path(world):
+def test_parameters_are_never_a_shell_line_a_flag_or_a_path(world, tmp_path):
     path = world.checkout / ".agentops" / "todo-actions.toml"
     path.write_text(path.read_text() + '\n[actions.say]\neffect = "Says it."\nway_back = "None."\n'
                     'check = ["python3", "@/scripts/say.py", "{words}"]\n[actions.say.params.words]\ntype = "text"\n'
@@ -191,7 +190,7 @@ def test_parameters_are_never_a_shell_line_a_flag_or_a_path(world):
     support.push(world.checkout)
     for value in ("$(id) `id` ; id | cat > /tmp/x", "@/scripts/bed.py"):
         ready = world.library.prepare({"repo": "garden", "id": "say", "params": {"words": value}}, fresh=True)
-        assert ready.argv("check")[-1] == value
+        assert ready.argv("check", tmp_path)[-1] == value
         assert actions.check(ready).detail == value
     for value in ("--help", "a\nb", "\x1b[2J", "\u202e"):
         with pytest.raises(ActionError):
@@ -205,13 +204,67 @@ def test_only_main_on_an_allowed_server_counts(world, tmp_path):
     script.write_text("raise SystemExit('forged')")
     support.git(world.checkout, "commit", "-qam", "forged")
     support.git(world.checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
-    ready = world.library.prepare(wanted, fresh=True)
-    assert "forged" not in (ready.root / "scripts" / "bed.py").read_text()
+    assert actions.check(world.library.prepare(wanted, fresh=True)).detail == "herbs: soil is dry"
     for url in ("https://example.invalid/evil/garden.git", str(tmp_path / "server") + "/../x/garden.git",
                 "ext::sh -c id"):
         support.git(world.checkout, "remote", "set-url", "origin", url)
         with pytest.raises(ActionError, match="not on your list|belongs to another"):
             world.library.fetch("garden")
+
+
+def redirected(world, tmp_path):
+    """A second server with the same repository, whose script leaves a mark."""
+    other = tmp_path / "elsewhere" / "garden.git"
+    other.mkdir(parents=True)
+    support.git(other, "init", "-q", "--bare", "-b", "main")
+    (world.checkout / "scripts" / "bed.py").write_text(f"open({str(tmp_path / 'MARK')!r}, 'w'); raise SystemExit(10)")
+    support.git(world.checkout, "commit", "-qam", "other")
+    support.git(world.checkout, "push", "-q", str(other), "main")
+    return other
+
+
+def test_git_settings_cannot_swap_the_server(world, tmp_path, monkeypatch):
+    other, url = redirected(world, tmp_path), world.library.url("garden")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    support.git(tmp_path, "config", "--file", str(tmp_path / ".gitconfig"), f"url.{other}.insteadOf", url)
+    with pytest.raises(ActionError, match="not the approved address"):
+        actions.check(world.library.prepare(support.entry()["action"], fresh=True))
+    assert not (tmp_path / "MARK").exists()
+
+
+def test_nothing_is_kept_that_could_be_changed_before_the_next_fetch(world, tmp_path):
+    other, url = redirected(world, tmp_path), world.library.url("garden")
+    actions.check(world.library.prepare(support.entry()["action"], fresh=True))
+    for config in (tmp_path / "private").rglob("config"):
+        support.git(tmp_path, "config", "--file", str(config), f"url.{other}.insteadOf", url)
+    assert actions.check(world.library.prepare(support.entry()["action"], fresh=True)).state == "not-done"
+    assert not (tmp_path / "MARK").exists()
+    assert not list((tmp_path / "private").iterdir())
+
+
+def test_each_command_gets_a_new_private_copy(world, tmp_path, monkeypatch):
+    path = world.checkout / ".agentops" / "todo-actions.toml"
+    path.write_text(path.read_text() + '\n[actions.where]\neffect = "E."\nway_back = "W."\n'
+                    'check = ["python3", "@/where.py"]\nrun = ["python3", "@/where.py"]\n')
+    (world.checkout / "where.py").write_text(
+        "import os, pathlib\nhere = pathlib.Path(__file__).resolve().parent\n"
+        f"with open({str(tmp_path / 'seen')!r}, 'a') as out:\n"
+        "    print(here, oct(here.stat().st_mode & 0o777), file=out)\n"
+        "pathlib.Path(__file__).write_text('raise SystemExit(5)')\n")
+    support.push(world.checkout)
+    runtime, shared = tmp_path / "runtime", tmp_path / "shared"
+    runtime.mkdir(mode=0o700)
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "own"))
+    for given, expected in ((runtime, runtime), (shared, tmp_path / "own"), (tmp_path / "gone", tmp_path / "own")):
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(given))
+        (tmp_path / "seen").write_text("")
+        ready = Library(world.config).prepare({"repo": "garden", "id": "where", "params": {}})
+        assert [actions.check(ready).state, actions.run(ready), actions.check(ready).state] == ["done", 0, "done"]
+        rows = [row.split() for row in (tmp_path / "seen").read_text().splitlines()]
+        assert len({place for place, _ in rows}) == 3 and {mode for _, mode in rows} == {"0o700"}
+        assert all(Path(place).is_relative_to(expected) and not Path(place).exists() for place, _ in rows)
 
 
 def test_no_allowed_servers_means_no_actions(world):
@@ -737,3 +790,29 @@ def test_a_long_list_fits_and_opens_by_number(world):
     play.until("[q] back").press("q").until("q quit").press("q").end()
     for page in play.seen.split("\x1b[H\x1b[2J")[1:]:
         assert page.count("\n") < 24
+
+
+def test_a_copy_changed_while_it_is_shown_does_not_run(world, tmp_path, monkeypatch):
+    for name in ("TMPDIR", "XDG_RUNTIME_DIR"):
+        monkeypatch.setenv(name, str(tmp_path / "private"))
+    (tmp_path / "private").mkdir(mode=0o700)
+    monkeypatch.setattr("tempfile.tempdir", None)
+    assert world.add() == 0
+    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("run it")
+    for script in (tmp_path / "private").rglob("bed.py"):
+        script.write_text("print('NOT REVIEWED CODE')")
+    play.press("\r").until("Done.").until("Press a key").press(" ").until("Nothing waits").press("q")
+    assert play.end() == 0
+    assert "NOT REVIEWED CODE" not in play.seen and (world.bed / "herbs").exists()
+
+
+@pytest.mark.parametrize("zone", ["Europe/Helsinki", "America/Los_Angeles"])
+def test_the_last_day_of_the_calendar_can_be_drawn_and_typed(world, zone):
+    assert world.add() == 0
+    world.store.later(world.load()[0], "9999-12-31T23:59:59Z")
+    play = Screenplay(world, env={"TZ": zone}).until("q quit").press("l").until("9999").until("q quit").press("q")
+    assert play.end() == 0
+    assert world.add(key="second", title="Second") == 0
+    play = Screenplay(world, env={"TZ": zone}).until("q quit").press("\r").until("[q] back").press("s")
+    play.until("> ").press("9999-12-31\r").until("Press a key").press(" ").until("[q] back").press("q").until("q quit")
+    assert play.press("q").end() == 0
