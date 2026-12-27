@@ -1,14 +1,17 @@
 """`agentops todo`: hostile text, reviewed actions only, honest recording, and the screens."""
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import os
 import pty
 import re
 import select
+import struct
 import subprocess
 import sys
+import termios
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -302,9 +305,6 @@ class Screenplay:
     def __init__(self, world, *argv, size=(34, 90), env=None):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:  # pragma: no cover - the child
-            import fcntl
-            import struct
-            import termios
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
             os.environ.update({"TERM": "xterm", **(env or {})})
             # The parent keeps its own stand-in for the server, so hand the result back as a file.
@@ -969,7 +969,8 @@ def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, size, run
     mark = world.bed / "ran"
     command = f"touch {mark}; : "
     command += "x" * (length - len(command))
-    with_commands(world, command)
+    # Not the temporary directory: how long its name is decides how many rows the page has.
+    with_commands(world, command, where={"host": "-", "directory": "/"})
     play = Screenplay(world, size=size).until("read again").press("\r").until("[a] ask").press("\r").until("something is")
     play.until("later").press("\r")
     if runs:
@@ -985,6 +986,55 @@ def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, size, run
         play.until("scroll up and read")
     play.until("Press a key").press(" ").until("[a] ask").press("qq")
     assert play.end() == 0 and mark.exists() == runs
+
+
+def resize(play, *size):
+    fcntl.ioctl(play.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
+
+
+def test_nothing_runs_in_a_window_of_a_few_rows(world):
+    with_commands(world, f"touch {world.bed / 'ran'}")
+    # LINES says otherwise, as it does in a shell that exported it before the window shrank.
+    play = Screenplay(world, size=(6, 80), env={"LINES": "50", "COLUMNS": "80"}).until("q quit").press("\r")
+    play.until("[q] back").press("\r")
+    for _ in range(3):
+        play.until("later").press("\r").until("The whole command must be")
+    play.until("later").press("q").until("q quit").press("q")
+    assert play.end() == 0 and not (world.bed / "ran").exists()
+
+
+def test_a_window_that_changes_while_the_question_is_open_runs_nothing(world):
+    with_commands(world, f"touch {world.bed / 'ran'}", check=f"touch {world.bed / 'checked'}")
+    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("\r").until("later")
+    resize(play, 6, 80)
+    play.press("\r").until("window changed its size").until("later")
+    assert not (world.bed / "ran").exists()
+    resize(play, 34, 90)
+    play.press("\r").until("window changed its size").until("later").press("\r").until("[Enter] next step").press("\r")
+    play.until("[Enter] run the check")
+    resize(play, 8, 80)
+    play.press("\r").until("changed its size").until("on your word?").press("n").until("Press a key").press("q")
+    play.until("q quit").press("q")
+    assert play.end() == 0 and (world.bed / "ran").exists() and not (world.bed / "checked").exists()
+
+
+def test_a_reviewed_plan_is_not_run_after_the_window_changed(world):
+    world.add()
+    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("[Enter] run it")
+    resize(play, 8, 80)
+    play.press("\r").until("changed its size").until("Press a key").press(" ").until("[q] back").press("qq").end()
+    assert not (world.bed / "herbs").exists() and ending(world)["state"] == "open"
+
+
+def test_what_is_left_out_is_said_beside_the_question(world):
+    with_commands(world, "seq 1 2000; exit 3")
+    play = Screenplay(world, size=(24, 80)).until("q quit").press("\r").until("[q] back").press("\r").until("later")
+    play.press("\r").until("[x] report it").press("x").until("of your own?").press("n").until("Send it?")
+    page = play.seen.split("\x1b[H\x1b[2J")[-1]
+    assert "its middle is left out. Read it for secrets" in " ".join(page.split())
+    play.until("[n] no").press("n").until("Press a key").press(" ")
+    os.kill(play.pid, 9)
+    os.waitpid(play.pid, 0)
 
 
 def test_the_reviewed_plan_must_fit_with_its_title(world):
@@ -1058,12 +1108,62 @@ def test_missing_values_are_found(command, say, env, expected):
 
 
 def test_a_value_is_put_in_where_it_belongs():
-    assert shell.fill("a <x> '<x>'", "<x>", "two words") == "a 'two words' 'two words'"
-    assert shell.fill("a \"$H\"", "$H", "it's") == "H='it'\"'\"'s'; a \"$H\""
-    assert shell.fill("a '<x>'", "<x>", "it's; rm") is None
+    fill = shell.fill
+    assert fill("a <x> '<x>' \"$H\" ${H}", ["<x>", "$H"], {"<x>": "v1", "$H": "/a/b-2"}) == ("a v1 'v1' \"/a/b-2\" /a/b-2", [])
+    assert fill("ssh h 'rm /x/$H' <y>", ["<y>", "$H"], {"$H": "7"}) == ("ssh h 'rm /x/7' <y>", ["<y>"])
+    # A value is text, also if it is the name of another one.
+    assert fill("a ${A} ${B}", ["$A", "$B"], {"$A": "B", "$B": "2"}) == ("a B 2", [])
+
+
+HOSTILE_VALUES = ["a'b", "$(touch MARK)", "`touch MARK`", "x; touch MARK", "a\"; touch MARK; \"", "a[$(touch MARK)]", "-rf",
+                  "a\\", "*", "!!", "a b", "a\nb", "", "~", "{a,b}", "x&touch MARK", "a|b", "<x", "#a", "$HOME", "é"]
+
+
+@pytest.mark.parametrize("command,name", [
+    ('echo "$PLAN"', "$PLAN"), ("echo $PLAN", "$PLAN"), ('bash -c "echo using $PLAN"', "$PLAN"), ("eval echo $PLAN", "$PLAN"),
+    ("bash -c 'echo $PLAN'", "$PLAN"), ("echo $(( $PLAN + 1 ))", "$PLAN"), ("echo <x>", "<x>"), ("echo '<x>'", "<x>"),
+    ('echo "it\'s" <x>', "<x>"), ("echo it\\'s <x>", "<x>"), ("cat <<E\n<x>\nE", "<x>")])
+def test_a_value_never_runs_as_code_wherever_it_lands(tmp_path, command, name):
+    for value in HOSTILE_VALUES:
+        assert shell.fill(command, [name], {name: value}) == (command, [name]), value
+    for value in ("4711", "a.b_c-d", "/srv/x:1", "me@garden", "50%", "a+b=c,d"):
+        filled, left = shell.fill(command, [name], {name: value})
+        assert not left and value in filled and name not in filled
+
+
+@pytest.mark.parametrize("command", [
+    'rm -rf "/x/${PLAN%/}"', "echo $((PLAN))", "echo ${#PLAN}", "echo ${PLAN:-none}", 'ssh h "echo \\$PLAN"', "echo $$PLAN",
+    "echo $X$PLAN", "PLAN=$PLAN tool", "export PLAN; bash -c 'echo $PLAN'", "echo ${!PLAN}"])
+def test_a_value_is_never_silently_empty(world, capsys, command):
+    assert shell.missing(command, env={"PLAN": "x", "X": "1"}, carried=["$PLAN"]) == ["$PLAN"]
+    assert shell.fill(command, ["$PLAN"], {"$PLAN": "4711"}) == (command, ["$PLAN"])
+    steps = [{"say": "a", "run": "echo plan 7", "gives": {"name": "PLAN", "pattern": "plan (.*)"}}, {"say": "b", "run": command}]
+    assert world.add(action=None, steps=steps) == 2
+    assert "step 2 uses $PLAN in a way that cannot be filled in" in capsys.readouterr().err
+
+
+def test_the_step_that_prints_a_value_may_set_it_itself(world):
+    steps = [{"say": "a", "run": "PLAN=$(date +%s); echo plan $PLAN", "gives": {"name": "PLAN", "pattern": "plan (.*)"}},
+             {"say": "b", "run": "bash -c 'echo ${PLAN}'"}]
+    assert world.add(action=None, steps=steps) == 0
 
 
 SECRET = "ghp_" + "a1B2" * 9
+
+
+@pytest.mark.parametrize("line", [
+    "password = correct horse abc", "Password: abc hunter2", "password is hunter2", 'passphrase>   my words abc', "secret=x1,abc",
+    "Authorization: token abc", "Authorization: Digest a=hunter2, b=abc", "X-Api-Key: abc", '{"password":"a\\"abc"}',
+    "Set-Cookie: session=abc", "PrivateKey = abc=", "PresharedKey = abc=", "client-key-data: abc", "PGPASSWORD=abc psql",
+    "    token: abc", "sk_" + "live_abc4567890", "rk_" + "test_abc4567890", "mysql -u me -pabc garden", "mysqldump -pabc garden",
+    "sshpass -p abc ssh h", "https://abc12345@garden.example.invalid/x", "https://me:a/abc@garden.example.invalid/",
+    "aws " + "aB3/" * 9 + "aabc", "abc+def/ghi\nabc=\n-----END OPENSSH PRIVATE KEY-----"])
+def test_rather_too_much_is_masked(line):
+    from operator_requests import _check_content
+    shown = shell.mask(f"the first row\n{line}\nthe last row")
+    assert "abc" not in shown and "hunter2" not in shown and shell.MASK in shown
+    assert shown.startswith("the first row\n") and shown.endswith("\nthe last row") and shell.mask(shown) == shown
+    _check_content(shown)
 
 
 def test_masked_text_is_accepted_by_the_client():
@@ -1072,7 +1172,7 @@ def test_masked_text_is_accepted_by_the_client():
     for secret in (SECRET, "Bearer " + "x1" * 12, "password: hunter2", "PASSPHRASE = 'a b'", "access_token=abc", key,
                    "https://me:hunter2@garden.example.invalid/", "--password hunter2", "AKIA" + "A1" * 8, "Aa1" * 14):
         shown = shell.mask(f"before {secret} after")
-        assert "[masked]" in shown and shown.startswith("before ") and shown.endswith("after"), shown
+        assert "[masked]" in shown and shown.startswith("before "), shown
         assert "hunter2" not in shown and "abc" not in shown
         _check_content(shown)
     plain = "commit 672d530c5756556abed778e0bab79857abf04753 in /srv/garden/plans/spring-planting-2026.json"
@@ -1130,7 +1230,7 @@ def test_eight_steps_with_nothing_but_enter(world):
         ran(play, number)
     assert "A later step will use this value:" in play.seen
     play.until("Step 4 of 8").until("[Enter] done, next step").press("\r")
-    play.until("Step 5 of 8").until(f"H={HASH}; sh plan.sh check \"$H\"")
+    play.until("Step 5 of 8").until(f'sh plan.sh check "{HASH}"')
     play.until("[Enter] run it here").press("\r").until("It looks right.").until("next step").press("\r")
     for number in (6, 7, 8):
         ran(play, number)
@@ -1178,7 +1278,10 @@ def test_a_value_that_no_step_gives_is_asked_for_and_quoted(world):
     ran(play, 1, 3)
     play.until("[Enter] done").press("\r").until("Step 3 of 3").until("still needs a value for\n").until("| $H")
     play.until("[Enter] fill in the value").press("\r").until("No step says where it comes from.")
-    play.until("goes back > ").press("$(touch bad); 'x\r").until("H='$(touch bad); '\"'\"'x'; sh plan.sh check")
+    play.until("goes back > ").press("$(touch bad); 'x\r").until("could run").until("goes back > ").press("q\r")
+    play.until("This was found, but not put in").until("$(touch bad)").until("later").press("c").until("Fill in what is missing")
+    play.press("q").until("q quit").press("\r").until("[q] back").press("\r").until("Step 3 of 3").until("later").press("\r")
+    play.until("goes back > ").press("abc\r").until('sh plan.sh check "abc"')
     play.until("[Enter] run it here").press("\r").until("Stopped").until("[t] try again").press("t")
     play.until("Step 3 of 3").until("leave").press("q").until("q quit").press("q").end()
     assert not (world.bed / "bad").exists()
@@ -1191,7 +1294,7 @@ def test_a_value_that_is_not_in_the_output_is_asked_for(world):
     put(world, doc)
     play = opened(world).press("\r").until("run it here").press("\r").until("was not found in the output")
     play.until("goes back > ").press("manifest rose1\r").until("| $H = rose1").until("next step").press("\r")
-    play.until("H=rose1; echo got $H > log").until("run it here").press("\r").until("next step").press("q")
+    play.until("echo got rose1 > log").until("run it here").press("\r").until("next step").press("q")
     assert play.until("q quit").press("q").end() == 0
     assert (world.bed / "log").read_text() == "got rose1\n"
 
@@ -1206,7 +1309,7 @@ def test_the_place_is_kept_when_the_terminal_closes(world):
     os.waitpid(play.pid, 0)
     play = Screenplay(world, size=(44, 90)).until("step 4 of 8").until("q quit").press("\r")
     play.until("[Enter] go on at step 4 of 8").until("[q] back").press("\r").until("Step 4 of 8").until("[Enter] done")
-    play.press("\r").until(f"H={HASH}; sh plan.sh check").until("leave").press("q").until("step 5 of 8").until("q quit")
+    play.press("\r").until(f'sh plan.sh check "{HASH}"').until("leave").press("q").until("step 5 of 8").until("q quit")
     assert play.press("q").end() == 0
 
 
@@ -1214,7 +1317,8 @@ def test_a_changed_entry_starts_again(world):
     put(world, eight_steps(world))
     entry = world.load()[0]
     world.store.save_walk(entry, {"at": 3, "done": [1, 2, 3], "values": {"$H": "x", "$TOKEN": SECRET}})
-    assert world.store.walk(entry) == {"at": 3, "done": [1, 2, 3], "values": {"$H": "x"}}
+    assert world.store.walk(entry) == {"at": 3, "done": [1, 2, 3], "values": {"$H": "x"},
+                                       "failed": {}, "running": None}
     doc = eight_steps(world)
     doc["steps"][0]["run"] = "echo other"
     put(world, doc)
@@ -1231,6 +1335,68 @@ def test_copy_stays_on_the_step_and_skip_and_back_work(world):
     play.press("\r").until("Step 4 of 8").until("leave").press("p").until("Step 3 of 8").until("leave").press("z")
     play.until("That key does nothing here").until("leave").press("q").until("q quit").press("q")
     assert play.end() == 0 and world.store.walk(world.load()[0])["values"] == {"$H": HASH}
+
+
+def by_hand(world, *steps):
+    assert world.add(action=None, steps=list(steps), where={"host": "-", "directory": str(world.bed)}) == 0
+
+
+def test_a_value_with_a_command_in_it_stops_the_later_step(world):
+    by_hand(world, {"say": "a", "run": "echo 'plan x; touch INJ'", "gives": {"name": "PLAN", "pattern": "plan (.*)"}},
+            {"say": "b", "run": 'bash -c "echo using $PLAN"'})
+    play = opened(world).press("\r").until("later").press("\r").until("could run as code").until("next step").press("\r")
+    play.until("Step 2 of 2").until("This was found, but not put in").until("x; touch INJ").until("[Enter] fill in the value")
+    play.until("later").press("\r").until("goes back > ").press("q\r").until("later").press("q").until("q quit").press("q")
+    assert play.end() == 0 and not (world.bed / "INJ").exists()
+
+
+def test_a_failed_step_that_is_passed_over_is_not_done(world):
+    by_hand(world, {"say": "Open the tap.", "run": "exit 9"}, {"say": "Look."}, {"say": "Close it."})
+    play = opened(world).press("\r").until("later").press("\r").until("Stopped").until("[q] leave").press("g")
+    play.until("Step 2 of 3").until("! > .").until("later").press("n").until("Step 3 of 3").until("later").press("\r")
+    play.until("! - x").until('1 "Open the tap.": failed, exit status 9').until('2 "Look.": skipped').until("[q] leave")
+    play.press("\r").until("The record will say:").until("on your word?").press("y").until("Recorded").until("Press a key")
+    assert play.press(" ").until("q quit").press("q").end() == 0
+    note = ending(world)["note"]
+    assert note.startswith("Closed by the user although not every step worked.") and "Steps skipped: 2." in note
+    assert 'failed and were passed over: 1 "Open the tap." (exit status 9).' in note
+
+
+def test_a_step_that_was_left_out_can_be_done_after_the_last_one(world):
+    by_hand(world, {"say": "One."}, {"say": "Two.", "run": "test -e ready"}, {"say": "Three."})
+    play = opened(world).press("\r").until("later").press("n").until("Step 2 of 3").until("later").press("\r")
+    play.until("Stopped").until("[q] leave").press("g").until("Step 3 of 3").until("later").press("\r")
+    play.until("Not done:").until("[q] leave").press("3").until("not in the list").until("[q] leave").press("q")
+    play.until("q quit").press("\r").until("[a] ask").press("\r").until("Not done:").until("[q] leave").press("1")
+    play.until("Step 1 of 3").until("later").press("\r").until("Not done:").until('2 "Two.": failed').until("[q] leave")
+    (world.bed / "ready").touch()
+    play.press("2").until("Step 2 of 3").until("later").press("\r").until("next step").press("\r")
+    play.until("x x x").until("on your word?").press("y").until("Recorded").until("Press a key").press(" ")
+    assert play.until("q quit").press("q").end() == 0
+    note = ending(world)["note"]
+    assert "skipped" not in note and "passed over" not in note and note.startswith("Done by hand")
+
+
+def test_a_step_cut_off_by_a_closed_terminal_may_still_run(world):
+    by_hand(world, {"say": "a", "run": "echo x >> count; sleep 2; echo end >> count"}, {"say": "b"})
+    play = opened(world).press("\r").until("later").press("\r").until("runs now")
+    time.sleep(0.5)
+    os.close(play.fd)
+    os.waitpid(play.pid, 0)
+    play = opened(world).press("\r").until("was started").until("may still be running").until("later").press("\r")
+    play.until("Run it a second time?").until("[n] no").press("n").until("not run again").until("later")
+    time.sleep(2)
+    assert (world.bed / "count").read_text() == "x\nend\n"
+    play.press("\r").until("Run it a second time?").until("[n] no").press("y").until("next step").press("\r").until("Step 2 of 2")
+    assert play.until("later").press("q").until("q quit").press("q").end() == 0
+    assert (world.bed / "count").read_text() == "x\nend\n" * 2 and world.store.walk(world.load()[0])["running"] is None
+
+
+def test_the_place_kept_by_an_earlier_version_still_counts(world):
+    by_hand(world, {"say": "a"}, {"say": "b"})
+    (entry,) = world.load()
+    world.store._save(world.store._walk_file(entry), {"at": 1, "done": [1], "values": {}, "steps": entries.steps_digest(entry)})
+    assert world.store.walk(entry) == {"at": 1, "done": [1], "values": {}, "failed": {}, "running": None}
 
 
 @pytest.mark.parametrize("marks", [("\x1b[200~", "\x1b[201~"), ("", "")])
@@ -1280,7 +1446,7 @@ def test_expected_text_that_is_missing_stops_although_the_status_is_0(world):
         {"say": "Look.", "run": "echo dry", "expect_match": "wet (v1.2)"}, {"say": "Go on."}]))
     play = opened(world).press("\r").until("run it here").press("\r").until("is not in the output").until("| wet (v1.2)")
     play.until("[g] go on anyway").until("[q] leave").press("g").until("Step 2 of 2").until("leave").press("n")
-    play.until("You should now see").until("on your word?").press("y").until("Recorded as done.").press(" ")
+    play.until("Not done:").until("[q] leave").press("\r").until("You should now see").until("on your word?").press("y").until("Recorded as done.").press(" ")
     play.until("Nothing waits").press("q").end()
     assert "Steps skipped: 2." in ending(world)["note"]
 

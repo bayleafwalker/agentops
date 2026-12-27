@@ -360,16 +360,24 @@ class Store:
         return self.state_dir / f"steps-{entry.request_id}.json"
 
     def walk(self, entry: Entry) -> dict[str, Any]:
-        """The next step (from 0), the numbers of the steps that are done, and the values found so far."""
+        """The next step (from 0), the numbers of the steps that are done, and the values found so far.
+
+        `failed` has the steps that failed and were passed over, with how; `running` a step whose end was not seen.
+        """
         try:
             doc = json.loads(self._walk_file(entry).read_text(encoding="utf-8"))
             if (doc["steps"] == entries.steps_digest(entry) and type(doc["at"]) is int
                     and 0 <= doc["at"] <= len(entry.steps) and all(type(n) is int for n in doc["done"])
                     and all(isinstance(v, str) for v in doc["values"].values())):
-                return {"at": doc["at"], "done": doc["done"], "values": doc["values"]}
+                failed = {str(int(n)): str(how) for n, how in doc.get("failed", {}).items()}
+                running = doc.get("running")
+                if running:
+                    running = {"step": int(running["step"]), "at": text.stamp(text.parse_time(running["at"]))}
+                return {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
+                        "running": running or None}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
-        return {"at": 0, "done": [], "values": {}}
+        return {"at": 0, "done": [], "values": {}, "failed": {}, "running": None}
 
     def save_walk(self, entry: Entry, state: dict[str, Any]) -> None:
         # A value that looks like a secret is asked for again instead of being kept.
