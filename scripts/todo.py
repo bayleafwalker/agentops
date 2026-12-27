@@ -216,7 +216,8 @@ def results(store: Store, args: argparse.Namespace) -> int:
         raise EntryError(["--mine needs a session, and this terminal has none; leave it out"])
     rows = lane.results(store, start, store.session if args.mine else "")
     if getattr(args, "json", False):
-        _print_json({"schema": "agentops-todo-results/v1", "since": text.stamp(start), "results": rows})
+        _print_json({"schema": "agentops-todo-results/v1", "since": text.stamp(start), "results": rows,
+                     "could_have_decided": lane.needless(rows)})
     else:
         print("\n".join(lane.result_lines(rows, 100)))
     return 0

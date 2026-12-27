@@ -21,6 +21,11 @@ from . import origin, settled, shell, text
 from .entry import Entry
 
 ROOT = Path(__file__).resolve().parents[2]
+DELEGATED = "Not decided by the user: its author decides. "
+COULD_HAVE = "The author could have done this without asking. "
+LIMIT = ("This covers only this entry and what it showed. It is no general permission, and it lifts no guard, "
+         "permission rule or protected path.")
+_REMARK = "\nRemark: "
 FOUND_BY_CHECK = "Already done, found by the check of:"
 Invoke = Callable[[str, dict[str, Any]], Any]
 
@@ -186,7 +191,8 @@ class Store:
     def ending(self, snapshot: dict[str, Any]) -> dict[str, Any]:
         """How a request ended: `done`, `not doing it`, `withdrawn` or `open`, with the note and who recorded it.
 
-        `kind` is finer: a program found it `settled`, or the user `decided`, `dropped` it or has it `done`.
+        `kind` is finer: a program found it `settled`, or the user `decided`, `dropped` it, has it `done`
+        or left it to the author, `delegated`.
         """
         if snapshot["state"] == "open":
             return {"state": "open", "note": "", "kind": "open"}
@@ -208,7 +214,12 @@ class Store:
             kind = "settled"
         elif kind == "done" and note.startswith("Decision: "):
             kind = "decided"
-        return {"state": word, "note": text.clean(note), "at": str(snapshot["updated_at"]), "kind": kind, "by": by}
+        end = {"state": word, "note": text.clean(note, multiline=True), "at": str(snapshot["updated_at"]), "kind": kind,
+               "by": by}
+        if word != "withdrawn" and note.startswith(DELEGATED):
+            end |= {"state": "delegated", "kind": "delegated", "could_have_decided": note.startswith(DELEGATED + COULD_HAVE),
+                    "remark": text.clean(note.partition(_REMARK)[2], multiline=True)}
+        return end
 
     # Writing. Every write names the revision that was read; a retry repeats the same key.
 
@@ -288,6 +299,15 @@ class Store:
         # This profile may not decline: keep the reason, then take the entry off the list.
         self._step(entry, "skip", "blocked", reason)
         self._unlink(entry)
+
+    def delegate(self, entry: Entry, shown: str, *, could_have: bool, remark: str = "") -> None:
+        """The user leaves it to the author. It ends this entry; what it allows is only what the entry showed."""
+        note = DELEGATED + (COULD_HAVE if could_have else "") + shown + " " + LIMIT + (_REMARK + remark if remark else "")
+        if entry.kind == "decide":
+            self.done(entry, note, by_user=True)
+        else:  # nothing was performed, so it must not be reported as that
+            self.close_for_good(entry, note)
+        self.forget_walk(entry)
 
     def _unlink(self, entry: Entry) -> None:
         for link in entry.links:

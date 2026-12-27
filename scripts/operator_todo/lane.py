@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -77,6 +78,7 @@ def view_entry(store: Store, entry: Entry, width: int) -> None:
 # What became of the entries
 
 WHAT = {"decided": "decided", "done": "done", "settled": "settled by a program, not by the user", "dropped": "dropped",
+        "delegated": "left to you, its author",
         "withdrawn": "withdrawn", "question": "the user asks, no answer yet", "failed": "a try failed",
         "later": "put off", "doubt": "may no longer be needed"}
 
@@ -102,7 +104,7 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
         said = {r["session"] for r in entry.author.values()}
         if session and session[:64] not in {s[:64] for s in sessions | said}:
             return
-        rows.append({"key": entry.key, "title": text.clean(entry.title), "what": what, "at": at,
+        rows.append({"key": entry.key, "added_by": origin.author(entry.author, sessions), "title": text.clean(entry.title), "what": what, "at": at,
                      "note": text.clean(note, multiline=True), "by": by, **more})
 
     def status(note: str) -> int | None:
@@ -131,8 +133,14 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
         end = store.ending(snapshot)
         if end["kind"] == "withdrawn" and "replaced by a corrected version" in end["note"]:
             continue
-        row(closed, {d["session_id"] for d in snapshot["dependants"]}, end["kind"], end["at"], end["note"], end["by"])
+        row(closed, {d["session_id"] for d in snapshot["dependants"]}, end["kind"], end["at"], end["note"], end["by"],
+            **{k: end[k] for k in ("could_have_decided", "remark") if k in end})
     return sorted(rows, key=lambda r: text.parse_time(r["at"]) if r["at"] else text.now(), reverse=True)
+
+
+def needless(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """How often the user said `you could already decide this`, for each author."""
+    return dict(Counter(row["added_by"] for row in rows if row.get("could_have_decided")).most_common())
 
 
 def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
@@ -142,6 +150,8 @@ def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
     for row in rows:
         when = f", {text.ago(text.parse_time(row['at']))}" if row["at"] else ""
         what = WHAT[row["what"]] + (f" until {text.day(text.parse_time(row['until']))}" if row.get("until") else "")
+        if row.get("could_have_decided"):
+            what += "; you could have done this without asking"
         if row.get("exit_status") is not None:
             what += f", exit status {row['exit_status']}"
         lines += [f"{row['key']}: {what}{when}", *text.quote(row["title"], width)]
@@ -151,4 +161,8 @@ def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
         elif row["what"] == "later":
             lines += text.wrap("  who chose the day is not kept; only the user's list offers it", width)
         lines.append("")
+    asked = needless(rows)
+    if asked:
+        lines += ["Asked although the author could have decided:",
+                  *(quoted for author, count in asked.items() for quoted in text.quote(f"{count} by {author}", width)), ""]
     return lines[:-1]

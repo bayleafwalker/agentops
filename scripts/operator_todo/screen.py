@@ -589,6 +589,7 @@ class App:
                 top += {"up": -1, "down": 1, "page up": -up, "page down": down}[key]
                 continue
             step = {"d": self.do, "h": self.by_hand, "s": self.skip, "a": self.ask, "c": self.copy,
+                    "m": partial(self.not_mine, ready=ready),
                     "enter": self.walk}.get(key)
             if entry.kind == "decide" and key.isascii() and key.isdigit() and 1 <= int(key) <= len(entry.options):
                 step = partial(self.decide, chosen=int(key))
@@ -991,6 +992,54 @@ class App:
         self.term.pause()
         return True
 
+    def not_mine(self, entry: Entry, ready: Ready | None = None) -> bool:
+        """Leave it to the author, and say if it should not have been asked at all."""
+        term, person = self.term, needs_person(entry, ready)
+        self.current(entry)
+        term.say("Not yours to decide or do. What fits?", "")
+        if person:
+            term.say("[1] is not offered: this step needs your key, password or account.")
+        else:
+            term.say("[1] You decide: this one is left to its author.")
+        term.say("[2] " + ("Find a way without me, or explain why not." if person
+                           else "You could already decide this: the same, and its author is told not to ask for such things."),
+                 "", bold(("[2]" if person else "[1] or [2]") + "   [any other key] back"))
+        key = term.key(fresh=True)
+        if key not in (("2",) if person else ("1", "2")):
+            return False
+        page, record = delegated_words(entry, person)
+        remark = ""
+        while True:
+            self.page(entry)
+            term.say("You could already decide this." if key == "2" and not person else
+                     "Find a way without me, or explain why not." if person else "You decide.", "", "What follows:")
+            term.quote(page)
+            term.say("It covers only this entry and what it shows. It allows nothing else.")
+            if remark:
+                term.say("Your remark:")
+                term.quote(remark)
+            term.say("", bold("[y] take it off the list   [r] " + ("change the remark" if remark else "add a remark")
+                              + "   [n] back"))
+            answer = term.key(fresh=True)
+            if answer in ("n", "N", "q", "back", "quit"):
+                term.say("Nothing was recorded.")
+                term.pause()
+                return False
+            if answer == "r":
+                typed = term.line("Your remark, q goes back > ", paste=True)
+                if len(typed) > 600 or shell.mask(typed) != typed:
+                    term.say("It was not taken: " + ("it is longer than 600 characters." if len(typed) > 600
+                                                     else "it holds what looks like a secret."))
+                    term.pause()
+                else:
+                    remark = typed or remark
+            elif answer in ("y", "Y"):
+                break
+        self.store.delegate(entry, record, could_have=key == "2", remark=remark)
+        term.say("Recorded. It is off the list, and its author sees this.")
+        term.pause()
+        return True
+
     def ask(self, entry: Entry, place: int | None = None) -> bool:
         term = self.term
         if entry.open_question and not term.yes("Your last question has no answer yet. Ask another one?"):
@@ -1026,7 +1075,28 @@ def entry_keys(entry: Entry, can_run: bool) -> list[str]:
         keys.append("[c] copy")
     if entry.kind != "decide":
         keys.append("[h] done by hand")
-    return [*keys, "[s] skip", "[a] ask", "[q] back"]
+    return [*keys, "[s] skip", "[m] not mine", "[a] ask", "[q] back"]
+
+
+def needs_person(entry: Entry, ready: Ready | None = None) -> bool:
+    """Whether the step itself needs the user's key, password or account."""
+    return entry.kind in ("sign", "sign-in") or bool(ready and ready.action.needs_key)
+
+
+def delegated_words(entry: Entry, person: bool) -> tuple[str, str]:
+    """What leaving it to the author leads to: for the page, and for the record."""
+    if entry.kind == "decide":
+        best = next(o for o in entry.options if o.get("recommended"))  # every decision has exactly one
+        names = " / ".join(text.clean(o["label"]) for o in entry.options)
+        label = text.clean(best["label"])
+        return (f"Its author will most likely do what it recommends: {label}. {text.clean(best['outcome'])}",
+                f"The options: {names}. It recommended: {label}.")
+    if person:
+        words = "Find a way that does not need the user, or explain why there is none and add the entry again with that reason."
+        return ("Its author has to find a way that does not need you, or explain why there is none. Until then it is not done.",
+                words)
+    return ("Its author does it with its own rights, or drops it. If it really needs you, it comes back with the reason.",
+            "Do it with your own rights or drop it. If it needs the user's hands, key or password, add it again with that reason.")
 
 
 def question_rows(entry: Entry, width: int) -> list[str]:

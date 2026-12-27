@@ -37,8 +37,21 @@ Open an entry with its number or Enter, then:
 | `1` to `6` | On a decision: choose that option. It asks before it records. |
 | `h` | You did it by hand. The check runs. Without a check it asks for your word, and records that it was not checked. |
 | `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason; it asks before it drops the entry. |
+| `m` | Not mine: leave this entry to its author. See below. |
 | `a` | Ask a question; a paste may have several lines. The answer appears at the same entry. |
 | `c` | Copy one command, chosen by number if there are several. It uses `wl-copy`, `xclip`, tmux or the terminal itself (OSC 52) and says which of these it cannot be sure of. |
+
+`m` has two answers. Both take the entry off the list and take a remark if you want.
+
+- `1`, you decide: its author chooses or does it. For a decision the page first shows the
+  option that the author recommends.
+- `2`, you could already decide this: the same, and `results` tells the author, with a count,
+  that you should not have been asked.
+
+It covers only that entry and the options it showed. It is no general permission and lifts
+no guard, permission rule or protected path. A step that needs your key, password or account
+(`sign`, `sign-in`, or an action with `needs_key`) cannot be left to an agent: there `2` says
+"find a way without me, or explain why not".
 
 Rows that start with `|` hold text from agents, repositories or programs. The
 other rows are the tool's own. A long entry turns pages with space and `b`.
@@ -178,6 +191,9 @@ agentops todo practice entry.json       # press the keys yourself on a throwaway
   action it reads the definition from `main`, as the real page does.
 - `results` says who recorded each thing: the user at the terminal, a program, or an agent.
   A question, a wait and a doubt are told for as long as they stand, whatever `--since` says.
+- `left to you` (`"kind": "delegated"`) means: decide or do this one thing yourself, within the
+  rights you already have. If only the user can do it, add it again with `--again` and why.
+  `could_have_decided` means that you should not have asked; do not ask for the next one like it.
 - Each entry shows which session added it and last changed it. That is what the session says
   about itself.
 

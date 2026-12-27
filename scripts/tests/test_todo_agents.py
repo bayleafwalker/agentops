@@ -273,3 +273,68 @@ def test_practice_without_a_terminal_shows_the_pages(world, monkeypatch, capsys)
     assert "There is no terminal here" in out and "[Enter] start, 2 steps" in out
     assert world.main("practice") == 0 and "Mint (recommended)" in capsys.readouterr().out
     assert {e.kind for e in practice.examples()} == {"hands", "decide"}
+
+
+# Not mine to decide
+
+def test_you_decide_shows_what_follows_and_ends_only_this_entry(world, capsys):  # noqa: F811
+    decision(world, key="which-herb")
+    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m\r").until("[1] You decide")
+    play.press("1").until("most likely do what it recommends: Basil").until("allows nothing else").press("n")
+    play.until("Nothing was recorded").press(" ").until("[m] not mine").press("m").until("[1] or [2]").press("1")
+    play.until("add a remark").press("r").until("Your remark").press("Either is fine\r").until("| Either is fine")
+    play.until("take it off").press("\r").until("take it off").press("y").until("Recorded.").press(" ")
+    assert play.until("Nothing waits").press("q").end() == 0
+    end = ending(world, "which-herb")
+    assert (end["state"], end["kind"], end["could_have_decided"]) == ("delegated", "delegated", False)
+    assert end["remark"] == "Either is fine" and end["by"]["who"] == "user"
+    assert "Basil / Mint. It recommended: Basil." in end["note"] and "lifts no guard" in end["note"]
+    capsys.readouterr()
+    assert world.main("show", "which-herb", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["ending"]["kind"] == "delegated"
+    # It comes back only with a reason.
+    options = [{"label": "Basil", "outcome": "a", "recommended": True}, {"label": "Mint", "outcome": "b"}]
+    assert world.add(key="which-herb", kind="decide", action=None, options=options) == 2
+    assert world.add("--again", "Only you know the taste", key="which-herb", kind="decide", action=None, options=options) == 0
+
+
+@pytest.mark.parametrize("may_approve", [False, True])
+def test_you_could_decide_is_counted_for_its_author(world, monkeypatch, capsys, may_approve):  # noqa: F811
+    world.owner.may_approve = may_approve
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "asks-a-lot")
+    for key in ("one-thing", "another-thing"):
+        with_commands(world, "true", key=key)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    for _ in range(2):
+        play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] or [2]").press("2")
+        play.until("You could already decide this.").until("its own rights").until("add a remark").press("y")
+        play.until("Recorded.").press(" ").until("q quit").press("q")
+        assert play.end() == 0
+    # Nobody performed anything, so the server must not say so.
+    assert not any(row["state"] == "reported-performed" for row in world.owner.requests.values())
+    capsys.readouterr()
+    assert world.main("results", "--json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["could_have_decided"] == {"claude, session asks-a-lot": 2}
+    assert {r["what"] for r in doc["results"]} == {"delegated"} and all(r["could_have_decided"] for r in doc["results"])
+    assert world.main("results") == 0
+    assert "2 by claude, session asks-a-lot" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["sign", "sign-in"])
+def test_what_needs_the_person_cannot_be_left_to_an_agent(world, kind):  # noqa: F811
+    with_commands(world, "true", kind=kind)
+    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] is not offered")
+    play.until("[2]   [any other key] back").press("1").until("[m] not mine").press("m").until("any other key").press("2")
+    play.until("find a way that does not need you").until("[y]").press("y").until("Recorded").press(" ").until("q quit")
+    assert play.press("q").end() == 0
+    end = ending(world)
+    assert end["could_have_decided"] and "Find a way that does not need the user" in end["note"]
+
+
+def test_a_remark_with_a_secret_is_not_taken(world):  # noqa: F811
+    decision(world)
+    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] or [2]").press("1")
+    play.until("add a remark").press("r").until("Your remark").press("password=hunter2hunter2\r").until("looks like a secret")
+    play.until("Press a key").press(" ").until("add a remark").press("y").until("Recorded").press(" ").until("q quit")
+    assert play.press("q").end() == 0 and "hunter2" not in json.dumps([world.owner.requests, world.owner.history])
