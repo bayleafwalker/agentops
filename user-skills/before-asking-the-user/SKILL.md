@@ -48,6 +48,8 @@ Print the format, write the JSON file, then check it with `--dry-run` before add
 ```sh
 sed -n '/^## For agents/,/^## Reviewed/p' "$(dirname "$(readlink -f "$(command -v agentops)")")/../docs/runbooks/todo.md"
 agentops todo add entry.json --dry-run
+agentops todo practice entry.json    # see its pages, no effect
+agentops todo view KEY               # once added: what the user sees
 ```
 
 - **Title**: makes sense to someone who has seen nothing else.
@@ -67,7 +69,8 @@ No secrets in an entry. Refer to it by its title, never by its number: numbers s
 
 ## 4. Afterwards
 
-Go on with other work. Look for what came back with `agentops todo questions` and
+Go on with other work. Look for what came back with `agentops todo results --mine`
+(done, decided, put off, failed, questions) and
 `agentops todo show KEY`, act on it, and `agentops todo withdraw KEY --reason "..."`
 what is settled. "You decide" covers that one entry, nothing else.
 
