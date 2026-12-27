@@ -58,12 +58,13 @@ Claude Code, merged into `hooks` in `~/.claude/settings.json`:
   "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "agentops undo hook 2>/dev/null || true", "timeout": 15}]}],
   "Stop": [{"hooks": [{"type": "command", "command": "agentops undo hook 2>/dev/null || true", "timeout": 15}]}],
   "StopFailure": [{"hooks": [{"type": "command", "command": "agentops undo hook 2>/dev/null || true", "timeout": 15}]}],
-  "Interrupt": [{"hooks": [{"type": "command", "command": "agentops undo hook 2>/dev/null || true", "timeout": 15}]}]
+  "Interrupt": [{"hooks": [{"type": "command", "command": "agentops undo hook 2>/dev/null || true", "timeout": 15}]}],
+  "SessionEnd": [{"hooks": [{"type": "command", "command": "agentops undo hook 2>/dev/null || true", "timeout": 15}]}]
 }
 ```
 
-Codex, merged into `hooks` in `~/.codex/hooks.json`: the same `UserPromptSubmit` and
-`Stop` entries. Then trust them with `/hooks`.
+Codex, merged into `hooks` in `~/.codex/hooks.json`: the same `UserPromptSubmit`,
+`Stop` and `SessionEnd` entries. Then trust them with `/hooks`.
 
 To switch it off, remove the entries. To remove everything saved, delete
 `~/.local/state/agentops/undo`.
@@ -75,7 +76,11 @@ To switch it off, remove the entries. To remove everything saved, delete
 - A path that changed again stops the undo. Take back later turns first, or leave it out
   with `--except PATH`.
 - When another session worked in the same folder during the turn, their changes can't be
-  told apart. Name the files with `--only PATH`. Worktrees are separate folders.
+  told apart. Name the files with `--only PATH`. Worktrees are separate folders. A session
+  that crashed in the middle of a turn counts as still working until its next stop.
+- What an agent does after its turn has ended, for example in a background task, belongs
+  to no turn.
+- After an undo that was killed halfway, the next one names the command that repairs it.
 - Your own edits made while the turn ran can't be told apart either. Read the preview.
 - An interrupted turn without a recorded end counts everything until the next message, or
   until now. The preview says so.
@@ -85,6 +90,7 @@ To switch it off, remove the entries. To remove everything saved, delete
 
 - Files Git ignores. They are never copied, overwritten or removed. One that vanished in the
   turn is named, when Git listed it by itself and not only through its ignored folder.
+- Files that were ignored when they were last seen, until they are committed.
 - Files that look like secrets, by name (`.env`, `*.pem`, `id_ed25519`, ...) or content
   (private keys, common token forms). This is a filter for common forms, not a guarantee: an unusual
   secret in a file that Git does not ignore is copied into the store.

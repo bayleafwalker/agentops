@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -56,12 +57,15 @@ NOT_COVERED = ("Never taken back: commits, branches, pushes, messages, databases
 SECRET_NAME = re.compile(
     r"""^\.env(\..+|rc)?$|\.env$|\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|age|tfvars|tfstate)$|\.tfstate\.
     |^id_(rsa|dsa|ecdsa|ed25519)(?!.*\.pub$)|^\.(netrc|npmrc|pypirc|pgpass|git-credentials|htpasswd)$
-    |^\.?(credentials?|secrets?|auth)(\.(json|ya?ml|toml|txt|ini|env|cfg))?$|^service[-_]account.*\.json$|^kubeconfig""",
+    |^\.?(credentials?|secrets?|auth)(\.(json|ya?ml|toml|txt|ini|env|cfg))?$|^(service[-_]account|client_secret).*\.json$|^kubeconfig""",
     re.I | re.X)
 SECRET_SAMPLE = re.compile(r"\.(example|sample|template|dist)$", re.I)
 SECRET_DIR = {".ssh", ".gnupg", ".aws", ".kube"}
 SECRET_TEXT = {  # fixed start -> the rest; looking for the start first keeps this fast
     b"PRIVATE KEY-----": b"", b"github_pat_": rb"\w{50}", b"AKIA": rb"[0-9A-Z]{16}\b", b"sk-": rb"[A-Za-z0-9_-]{40}",
+    b"sk_live_": rb"\w{16}", b"rk_live_": rb"\w{16}", b"AIza": rb"[\w-]{35}", b"GOCSPX-": rb"[\w-]{20}",
+    b"eyJ": rb"[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{10}", b"://": rb"[\w.+-]{0,64}:(?![$<{]|(?i:password|postgres)@)[^\s:/@\"']{8,200}@",
+    **{k: rb"[\"'\s:=]{1,8}[A-Za-z0-9/+]{40}" for k in (b"aws_secret_access_key", b"AWS_SECRET_ACCESS_KEY")},
     b"xox": rb"[baprs]-[A-Za-z0-9-]{20}", b"glpat-": rb"[\w-]{20}", b"AGE-SECRET-KEY-1": rb"[A-Z0-9]",
     **{b"gh%c_" % c: rb"[A-Za-z0-9]{36}" for c in b"pousr"}}
 
@@ -240,10 +244,17 @@ class Store:
         name = hashlib.sha256(raw).hexdigest()
         if not (self.dir / "states" / name).exists():
             write_atomic(self.dir / "states" / name, zlib.compress(raw, 1))
-        numbers = [int(p.stem) for p in (self.dir / "saves").glob("*.json")]
-        record = {"id": max(numbers, default=0) + 1, "time": time.time(), "state": name, **record}
+        record = {"id": self._next(), "time": time.time(), "state": name, **record}
         write_atomic(self.dir / "saves" / f"{record['id']:08d}.json", json.dumps(record).encode())
         return record
+
+    def mark(self, kind: str, session: str) -> None:
+        """Note work that has no save point, so that another turn does not claim it."""
+        write_atomic(self.dir / "saves" / f"{self._next():08d}.json", json.dumps(
+            {"id": self._next(), "time": time.time(), "state": None, "kind": kind, "session": session}).encode())
+
+    def _next(self) -> int:
+        return max((int(p.stem) for p in (self.dir / "saves").glob("*.json")), default=0) + 1
 
     def drop(self, record: dict) -> None:
         (self.dir / "saves" / f"{record['id']:08d}.json").unlink(missing_ok=True)
@@ -284,7 +295,7 @@ class Store:
     def _sweep(self, groups: list[list[dict]]) -> int:
         names, oids = set(), set()
         for record in (r for g in groups for r in g):
-            if record["state"] in names:
+            if record.get("state") is None or record["state"] in names:
                 continue
             names.add(record["state"])
             with contextlib.suppress(Refused):
@@ -397,6 +408,11 @@ class Scanner:
         except (OSError, ValueError):
             self.old = {}
         self.cache: dict[str, list] = {}
+        last = next((s for s in reversed(store.saves()) if s.get("state")), None)
+        prior = {}
+        with contextlib.suppress(Refused):
+            prior = store.state(last) if last else {}
+        self.was_ignored = {*prior.get("ignored", ()), *prior.get("was_ignored", ())}
 
     def keep(self, oid: str, data: bytes) -> bool:
         if not self.store.has(oid):
@@ -456,6 +472,10 @@ class Scanner:
             return result
         return ["x", "kept changing while it was read", None]
 
+    def ignored_before(self, path: str) -> bool:
+        """Losing its ignore rule does not make a file fit to be copied; adding it to Git does."""
+        return path in self.was_ignored or any(p + "/" in self.was_ignored for p in parents(path))
+
     def scan(self) -> dict:
         repo = self.repo
         for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
@@ -499,6 +519,7 @@ class Scanner:
         left.update({f + "/": f"over {MAX_FOLDER_FILES} new files" for f in too_many
                      if not any(p in too_many for p in parents(f))})
         staged: dict[str, str] = {}
+        exposed: list[str] = []
         for xy, sub, _mh, mode, _mw, _hh, oid, path in changed:
             if xy == ".A":
                 idx = ["new", None]
@@ -508,6 +529,10 @@ class Scanner:
                 idx = [mode, oid]
             if sub[0] == "S" or mode == "160000":
                 entries[path] = [["x", "a submodule", None], idx]
+                continue
+            if xy[0] == "A" and self.ignored_before(path):
+                entries[path] = [["x", "ignored by Git before", None], idx]
+                exposed.append(path)
                 continue
             if xy[0] not in ".D":
                 staged[path] = oid
@@ -521,7 +546,10 @@ class Scanner:
                 wt = self.capture(path)
             entries[path] = [wt, idx]
         for path in new:
-            if not any(p in too_many for p in parents(path)):
+            if self.ignored_before(path):
+                exposed.append(path)
+                entries[path] = [["x", "ignored by Git before", None], entries.get(path, [None, None])[1]]
+            elif not any(p in too_many for p in parents(path)):
                 entries[path] = [self.capture(path), entries.get(path, [None, None])[1]]
         if attributes or config or os.path.exists(os.path.join(repo.gitdir, "info/attributes")) \
                 or os.path.exists(os.path.expanduser("~/.config/git/attributes")):
@@ -530,6 +558,7 @@ class Scanner:
                     entries[path] = [self.capture(path), idx]
         self.keep_staged(staged)
         state = {"head": head, "branch": branch, "entries": entries, "left": left, "ignored": sorted(ignored),
+                 "was_ignored": sorted(exposed),
                  "dirs": sorted(d for d in os.fsdecode(folders).split("\0") if d.endswith("/"))}
         if self.write:
             write_atomic(self.cache_path, json.dumps(self.cache).encode())
@@ -622,13 +651,15 @@ class Turn:
                        if self.id < s["id"] < stop and s.get("of") != self.id and s["session"] != first["session"]}
         if any(self.id < s["id"] < stop and s["kind"] == "undo" for s in saves):
             self.others.add("an undo")
+        if any(self.id < s["id"] < stop and s["kind"] == "blind" and s["session"] == first["session"] for s in saves):
+            self.others.add("a turn that could not be saved")
         if self.kind == "turn":  # turns of other sessions that were still open when this one began
             open_turns: dict[str, dict] = {}
             for s in saves:
-                if s["id"] < self.id and s["session"] != first["session"] and s["kind"] in ("turn", "end"):
+                if s["id"] < self.id and s["session"] != first["session"] and s["kind"] in ("turn", "end", "blind", "blind-end"):
                     open_turns[s["session"]] = s
             self.others |= {k for k, s in open_turns.items()
-                            if s["kind"] == "turn" and s["time"] > first["time"] - 6 * 3600}
+                            if s["kind"] in ("turn", "blind")}
         self.undone_by = next((s["id"] for s in reversed(saves) if s["kind"] == "undo" and s.get("target") == self.id
                                and s.get("complete")), None)
 
@@ -646,6 +677,13 @@ def find_turn(saves: list[dict], wanted: int | None, session: str | None) -> Tur
         if s["id"] == wanted:
             return Turn(saves, s)
     raise Refused(f"no turn {wanted} in this folder", fix="agentops undo list", code=3)
+
+
+def cut_off(saves: list[dict]) -> int | None:
+    """An undo that was killed halfway and not taken back yet."""
+    settled = {s.get("target") for s in saves if s["kind"] == "undo" and "complete" in s}
+    return next((s["id"] for s in reversed(saves) if s["kind"] == "undo" and "complete" not in s
+                 and s["id"] not in settled), None)
 
 
 def still_undone(saves: list[dict], turn: Turn) -> bool:
@@ -698,8 +736,8 @@ class Plan:
             reason = self._in_the_way(path, target, present, removing)
             if reason:
                 self.blocked[path] = reason
-        if turn.others and not only:
-            who = ", ".join(sorted(short(s) for s in turn.others))
+        if turn.others and (not only or "." in only):
+            who = ", ".join(sorted(s if " " in s else short(s) for s in turn.others))
             self.blocked["(another session)"] = (
                 f"{who} also worked here during this turn, so its changes can't be told apart. "
                 "Name the files that belong to this turn with --only PATH")
@@ -876,7 +914,10 @@ class IndexLock:
         return False
 
     def prepare(self, changes: dict[str, tuple], store: Store) -> None:
-        shutil.copyfile(self.index, self.work)
+        if not changes:
+            return
+        # With its time: Git compares it with file times to notice edits in the same second.
+        shutil.copy2(self.index, self.work)
         oids = {i[1] for i, _ in changes.values() if i and i[1]}
         for oid in oids - self.repo.present(oids):
             self.repo.run("hash-object", "-w", "--no-filters", "--stdin", data=store.get(self.repo, oid))
@@ -887,6 +928,8 @@ class IndexLock:
                       data=b"".join(os.fsencode(r) + b"\0" for r in rows))
 
     def finish(self, changes: dict[str, tuple]) -> None:
+        if not changes:
+            return
         added = [p for p, (i, _) in changes.items() if i and not i[1]]
         if added:
             self.repo.run("--literal-pathspecs", "add", "-N", "-f", "--pathspec-from-file=-", "--pathspec-file-nul",
@@ -943,8 +986,8 @@ class Exchange:
         for number, (path, (_, present)) in enumerate(self.plan.wt.items()):
             if present:
                 full, aside = self.repo.abs(path), os.path.join(self.stage, f"old-{number}")
+                self.done.append(("moved", full, aside))  # noted first: a signal may come in between
                 os.rename(full, aside)
-                self.done.append(("moved", full, aside))
                 self._check(path, aside, present)
         for number, (path, (target, _)) in enumerate(self.plan.wt.items()):
             if target is None:
@@ -953,14 +996,15 @@ class Exchange:
             for folder in reversed(parents(path)):
                 folder = self.repo.abs(folder)
                 if not os.path.lexists(folder):
-                    os.mkdir(folder)
                     self.done.append(("folder", folder, None))
+                    os.mkdir(folder)
                 elif os.path.islink(folder) or not os.path.isdir(folder):
                     raise Refused(f"{show(path)}: something appeared in the way")
             if os.path.isdir(full) and not os.path.islink(full):
                 for base, _, _ in os.walk(full, topdown=False):
-                    os.rmdir(base)
                     self.done.append(("emptied", base, None))
+                    os.rmdir(base)
+            self.done.append(("placed", full, os.lstat(new).st_ino))
             try:
                 os.link(new, full, follow_symlinks=False)
             except FileExistsError:
@@ -969,7 +1013,6 @@ class Exchange:
                 if os.path.lexists(full):
                     raise Refused(f"{show(path)} appeared during the undo") from None
                 os.rename(new, full)
-            self.done.append(("placed", full, os.lstat(full).st_ino))
 
     def _check(self, path: str, aside: str, present) -> None:
         """What was moved aside must be exactly what can be brought back."""
@@ -996,7 +1039,7 @@ class Exchange:
                     os.rmdir(full)
                 elif what == "emptied":
                     os.mkdir(full)
-                elif what == "moved":
+                elif what == "moved" and os.path.lexists(extra):
                     if os.path.lexists(full):
                         clean = False
                     else:
@@ -1013,6 +1056,8 @@ class Exchange:
         for path, (target, _) in self.plan.wt.items():
             if target is None:
                 for folder in parents(path):
+                    if any(os.path.islink(self.repo.abs(f)) for f in (folder, *parents(folder))):
+                        break  # a link that came back; what it leads to is not ours
                     if any((folder + "/").startswith(d) for d in known):
                         break
                     try:
@@ -1057,6 +1102,21 @@ def apply(repo: Repo, store: Store, turn: Turn, only: list[str], leave: list[str
     return plan, record
 
 
+def clear_stages(repo: Repo, store: Store) -> None:
+    """Remove what a cut-off undo left behind, if all of it is saved."""
+    for name in os.listdir(repo.top):
+        stage = repo.abs(name)
+        if not name.startswith(STAGE) or os.path.islink(stage):
+            continue
+        with contextlib.suppress(OSError):
+            for old in Path(stage).glob("old-*"):
+                oid = repo.oid(os.fsencode(os.readlink(old)) if old.is_symlink() else old.read_bytes())
+                if not store.has(oid) and not repo.present([oid]):
+                    break
+            else:
+                shutil.rmtree(stage)
+
+
 # --- Words --------------------------------------------------------------------------
 
 def show(path: str) -> str:
@@ -1065,7 +1125,7 @@ def show(path: str) -> str:
 
 
 def short(session: str) -> str:
-    return show(session[:8]) if session != "an undo" else session
+    return show(session[:8])
 
 
 def branch(state: dict) -> str:
@@ -1094,7 +1154,7 @@ def cmd_hook(_args) -> int:
     except (ValueError, KeyError, AttributeError):
         return 0
     begins = name == "UserPromptSubmit"
-    if event.get("agent_id") or not (begins or name in ("Stop", "StopFailure", "Interrupt")):
+    if event.get("agent_id") or not (begins or name in ("Stop", "StopFailure", "Interrupt", "SessionEnd")):
         return 0
     key = str(event.get("prompt_id") or event.get("turn_id") or "")
     notice = store_root() / "notices" / hashlib.sha256(session.encode()).hexdigest()[:16]
@@ -1109,14 +1169,15 @@ def cmd_hook(_args) -> int:
 
     signal.signal(signal.SIGALRM, too_slow)
     folder = ""
+    store = None
     try:
         signal.setitimer(signal.ITIMER_REAL, HOOK_SECONDS)
         # A turn may end in another folder than it began; its end belongs to the first.
         repo = Repo(str((not begins and told.get("folder")) or event.get("cwd") or os.getcwd()))
         folder = repo.top
-        if folder in told["paused"]:
-            return 0
         store = Store(folder)
+        if folder in told["paused"]:
+            raise Refused(f"saving took over {HOOK_SECONDS} seconds, so it is off for this folder in this session")
         with store.locked():
             if shutil.disk_usage(store.dir).free < MIN_FREE:
                 raise Refused("the disk is almost full")
@@ -1126,8 +1187,14 @@ def cmd_hook(_args) -> int:
                     told["folder"] = folder
                     write_atomic(notice, json.dumps(told).encode())
             else:
-                mine = [s for s in store.saves() if s["kind"] == "turn" and s["session"] == session]
-                if mine and mine[-1]["key"] == key:
+                saves = store.saves()
+                mine = [s for s in saves if s["kind"] in ("turn", "blind") and s["session"] == session]
+                ended = bool(mine) and any(s.get("of") == mine[-1]["id"] for s in saves)
+                if mine and mine[-1]["kind"] == "blind":
+                    store.mark("blind-end", session)
+                # A second stop counts when a hook had sent the agent back to work. A late one
+                # would add what the person did since the first.
+                elif mine and mine[-1]["key"] == key and (not ended or event.get("stop_hook_active")):
                     store.save(Scanner(repo, store, write=True).scan(), kind="end", of=mine[-1]["id"], session=session)
                 signal.setitimer(signal.ITIMER_REAL, HOOK_SECONDS)
                 with contextlib.suppress(TooSlow):
@@ -1141,6 +1208,9 @@ def cmd_hook(_args) -> int:
         problem = getattr(exc, "strerror", None) or type(exc).__name__
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+    if problem and store:
+        with contextlib.suppress(Refused, OSError), store.locked():
+            store.mark("blind" if begins else "blind-end", session)
     if problem and problem not in told["told"]:
         told["told"].append(problem)
         with contextlib.suppress(OSError):
@@ -1202,7 +1272,12 @@ def cmd_turn(args) -> int:
 
     only, leave = [inside(p) for p in args.only], [inside(p) for p in args.leave]
     with store.locked():
-        turn = find_turn(store.saves(), args.id, args.session)
+        saves = store.saves()
+        broken = cut_off(saves)
+        if broken and args.id != broken:
+            raise Refused("an earlier undo was cut off halfway", "some files may be missing until it is taken back",
+                          f"agentops undo turn {broken}")
+        turn = find_turn(saves, args.id, args.session)
         plan = Plan(repo, store, turn, Scanner(repo, store, write=False).scan(), only, leave)
     if not args.confirm or plan.blocked or plan.empty:
         print(json.dumps(plan.data()) if args.json else plan.render(args.all))
@@ -1217,7 +1292,7 @@ def cmd_turn(args) -> int:
     if not code:
         if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
             if not args.json:
-                chosen = "".join(f" {flag} {json.dumps(p)}" for flag, given in (("--only", args.only), ("--except", args.leave))
+                chosen = "".join(f" {flag} {shlex.quote(p)}" for flag, given in (("--only", args.only), ("--except", args.leave))
                                  for p in given)
                 print(f"\nnext: agentops undo turn {turn.id}{chosen} --confirm {plan.code()}")
             return 0
@@ -1233,6 +1308,8 @@ def cmd_turn(args) -> int:
         signal.signal(number, stop)
     with store.locked():
         plan, record = apply(repo, store, turn, only, leave, code)
+        if record and broken:
+            clear_stages(repo, store)
     if record is None:
         print(json.dumps(plan.data()) if args.json else plan.render(args.all))
         args.json = False
@@ -1271,6 +1348,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("hook", help="save point from a hook event on stdin (writes to the store, never to the folder)")
     p.set_defaults(run=cmd_hook)
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="surrogateescape")  # file names need not be UTF-8
     if not args.command:
         parser.print_help()
         return 0

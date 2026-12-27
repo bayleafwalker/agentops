@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -451,6 +450,110 @@ def test_turn_that_ends_in_another_folder(garden, tmp_path):
     assert garden.read("plan.py") == "plan 1\n"
 
 
+def test_unsaved_or_long_turn_of_another_session_stops_the_undo(garden):
+    garden.write(".git/MERGE_HEAD", garden.git("rev-parse", "HEAD"))
+    assert "unfinished" in garden.hook("UserPromptSubmit", "two")
+    (garden.top / ".git/MERGE_HEAD").unlink()
+    garden.turn("echo one > plan.py; echo two > theirs.txt", session="one")
+    garden.hook("Stop", "two")
+    done = garden.run("turn")
+    assert done.returncode == 5 and "two also worked here" in done.stdout
+    assert garden.run("turn", "--only", ".").returncode == 5
+    garden.turn("echo again > notes.txt", session="one", key="p2")
+    garden.undo()
+    assert garden.read("notes.txt") == "notes 1\n" and garden.read("theirs.txt") == "two\n"
+
+
+def test_late_stop_does_not_claim_later_work(garden):
+    garden.turn("echo agent > plan.py")
+    garden.write("mine.txt", "mine\n")
+    garden.hook("Stop")
+    garden.hook("SessionEnd")
+    garden.undo()
+    assert garden.read("mine.txt") == "mine\n" and garden.read("plan.py") == "plan 1\n"
+
+
+def test_stop_after_a_hook_sent_the_agent_back(garden):
+    garden.turn("echo agent > plan.py")
+    garden.write("more.txt", "agent\n")
+    garden.hook("Stop", stop_hook_active=True)
+    garden.undo()
+    assert not (garden.top / "more.txt").exists()
+
+
+# --- found in review ---
+
+def test_edit_in_the_same_second_stays_visible_to_git(garden):
+    for script in ("echo x > other.txt", "echo x > other.txt; git add other.txt"):
+        while True:  # the edit must fall into the clock second of the staging
+            time.sleep(1 - time.time() % 1)
+            garden.write("racy.txt", "AAAA\n")
+            garden.git("add", "racy.txt")
+            garden.write("racy.txt", "BBBB\n")
+            if int((garden.top / "racy.txt").stat().st_mtime) == int((garden.top / ".git/index").stat().st_mtime):
+                break
+        time.sleep(1.1)
+        garden.turn(script)
+        garden.undo()
+        assert "AM racy.txt" in garden.git("status", "--porcelain")
+
+
+def test_nothing_behind_a_restored_link_is_removed(garden, tmp_path):
+    (tmp_path / "outside/e").mkdir(parents=True)
+    os.symlink("../outside", garden.top / "d")
+    garden.turn("rm d; mkdir -p d/e; echo x > d/e/f")
+    garden.undo()
+    assert (garden.top / "d").is_symlink() and (tmp_path / "outside/e").is_dir()
+
+
+def test_file_that_lost_its_ignore_rule_is_not_copied(garden):
+    garden.write("local.log", "MARKER\n")
+    garden.turn("sed -i /log/d .gitignore; git add -A")
+    garden.turn("echo x > plan.py", key="p2")
+    assert b"MARKER" not in stored(garden)
+    garden.undo()
+    garden.undo("--except", "local.log")
+    assert garden.read("local.log") == "MARKER\n" and "log" in garden.read(".gitignore")
+
+
+@pytest.mark.parametrize("text", [
+    "sk_" + "live_" + "a1B2" * 6, "AI" + "za" + "a1B2-" * 7, "GOC" + "SPX-" + "a1B2" * 6,
+    "aws_secret_access" + '_key = "' + "a1B2" * 10 + '"', "postgres://app:" + "hunter2hunter2" + "@db/x",
+    "ey" + "J0eXAiOiJKV1Qi.ey" + "JzdWIiOiIxMjM0.c2lnbmF0dXJlMTIz"])
+def test_common_keys_are_recognised(text):
+    assert undo.holds_secret(f"x = {text}\n".encode())
+
+
+def test_ordinary_text_is_not_a_key():
+    assert not undo.holds_secret(b"see https://example.org:8080/a@b, risk-free, postgres://u:postgres@db, sk-learn\n")
+
+
+def test_interrupt_right_after_a_move(inside, monkeypatch):
+    inside.turn("echo agent > plan.py; echo agent > notes.txt")
+    before, code, real = inside.picture(), inside.preview()["confirm"], os.rename
+
+    def rename(a, b):
+        real(a, b)
+        if str(b).endswith("old-1"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(undo.os, "rename", rename)
+    assert undo.main(["turn", "--confirm", code]) == 1
+    assert inside.picture() == before
+
+
+def test_printed_command_is_safe_to_paste(garden):
+    names = ["$(touch PWNED).txt", "ünï.txt"]
+    garden.hook("UserPromptSubmit")
+    for name in names:
+        garden.write(name, "x\n")
+    garden.hook("Stop")
+    out = garden.run("turn", *[a for n in names for a in ("--only", n)]).stdout
+    command = out.split("next: agentops undo ")[1]
+    garden.sh(f"{sys.executable} {SCRIPTS / 'undo.py'} {command}")
+    assert not (garden.top / "PWNED").exists() and not (garden.top / names[0]).exists()
+
+
 # --- failures ---
 
 @pytest.fixture
@@ -501,10 +604,9 @@ def test_killed_undo_can_be_undone(garden):
     assert garden.read("plan.py") == "plan 1\n" and (garden.top / ".git/index.lock").exists()
     undone = json.loads(garden.run("list", "--json").stdout)["turns"][0]
     assert undone["kind"] == "undo"
+    assert f"agentops undo turn {undone['id']}" in garden.run("turn").stderr
     assert any("cut off" in n for n in garden.preview(str(undone["id"]))["notes"])
     garden.undo(str(undone["id"]))
-    [stage] = garden.top.glob(".agentops-undo-*")
-    shutil.rmtree(stage)
     assert garden.picture()["files"] == after["files"]
 
 
@@ -535,7 +637,7 @@ def test_too_slow_pauses_the_session(inside, monkeypatch, capsys):
     event = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt_id": "p", "cwd": str(inside.top)})
     monkeypatch.setattr(undo, "HOOK_SECONDS", 0.05)
     monkeypatch.setattr(undo.Scanner, "scan", lambda self: time.sleep(5))
-    for expected in ("off for this folder", ""):
+    for expected in ("off for this folder", ""):  # said once, although later turns have none either
         monkeypatch.setattr(sys, "stdin", io.StringIO(event))
         began = time.monotonic()
         assert undo.main(["hook"]) == 0 and time.monotonic() - began < 2
