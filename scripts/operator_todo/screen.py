@@ -984,9 +984,14 @@ def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = No
     lines: list[str] = [*map(bold, text.wrap(head, width)), ""]
     each = 3 if width >= 70 else 4
 
+    def facts_of(entry: Entry) -> str:
+        mark = f"back on {text.day(text.parse_time(entry.later))}" if entry.later else badge(entry)
+        return (f"{mark} *  " if mark else "") + f"{KIND_WORDS[entry.kind]}, {text.effort(entry.minutes)}"
+
     def told(entry: Entry) -> list[str]:
         since = f", {text.ago(entry.created)}" if entry.created else ""
-        return [*text.wrap(f"Waiting: {text.clean(reach(entry))}", width - 7), *text.wrap(f"Name: {entry.key}{since}", width - 7)]
+        cut = width >= 70 and text.cells(text.clean(entry.title) + facts_of(entry)) + 9 > width
+        return [*([facts_of(entry)] if cut else []), *text.wrap(f"Waiting: {text.clean(reach(entry))}", width - 7), *text.wrap(f"Name: {entry.key}{since}", width - 7)]
 
     first, last = 0, len(shown)
     if room and place is not None and len(lines) + each * len(shown) > room:
@@ -997,10 +1002,9 @@ def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = No
         lines.append(dim(f"... {first} more above"))
     for number, entry in enumerate(shown[first:last], first + 1):
         chosen = number - 1 == place
-        facts = f"{KIND_WORDS[entry.kind]}, {text.effort(entry.minutes)}"
-        mark = f"back on {text.day(text.parse_time(entry.later))}" if entry.later else badge(entry)
-        if mark:
-            facts = f"{mark} *  {facts}"
+        rows, facts = told(entry) if chosen or place is None else [], facts_of(entry)
+        if rows and rows[0] == facts:  # beside it the title would be cut
+            facts = ""
         lead = f"| {'>' if chosen else ' '}{entry.number or number:>2}  " if place is not None else "| "
         inner = "|      " if place is not None else "|   "
         title = " ".join(text.clean(entry.title).split())
@@ -1012,8 +1016,7 @@ def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = No
         else:
             lines += [style(lead + text.clip(title, width - len(lead))), dim(text.clip(inner + facts, width))]
         under = " ".join(f"Waiting: {text.clean(reach(entry))}".split())
-        rows = told(entry) if chosen or place is None else [text.clip(under, width - 7)]
-        lines += [*(dim(inner + row) for row in rows), ""]
+        lines += [*(dim(inner + row) for row in rows or [text.clip(under, width - 7)]), ""]
     if last < len(shown):
         lines.append(dim(f"... {len(shown) - last} more below"))
     return lines

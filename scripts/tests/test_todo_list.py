@@ -151,3 +151,13 @@ def test_keys_are_not_cut_and_hours_are_round():
     keys = ["up/down choose", "r read again", "q quit"]
     assert text.beside(keys, 30) == ["up/down choose   r read again", "q quit"]
     assert [text.effort(m) for m in (59, 60, 90, 358)] == ["59 min", "1 h", "1.5 h", "6 h"]
+
+
+def test_a_mark_does_not_cut_the_title_of_the_chosen_entry(world):  # noqa: F811
+    title = "Copy the garden photographs to the drive in the shed"
+    world.add(title=title)
+    world.store.ask(world.load()[0], "Which drive?")
+    for place in (0, None):
+        rows = screen.list_lines(world.load(), 80, place=place, room=20)
+        assert title in rows[2] and "you asked, no answer yet *  by hand, 5 min" in rows[3]
+        assert all(text.cells(row) <= 80 for row in rows)
