@@ -14,6 +14,10 @@ For agents:
   agentops todo answer KEY TEXT
   agentops todo check-actions FILE  check a reviewed action file
 
+Without anyone:
+  agentops todo sweep               take off what is settled, mark what may be outdated (--dry-run only tells)
+  agentops todo timer install       do that every hour; way back: timer remove
+
 Guide: docs/runbooks/todo.md
 """
 from __future__ import annotations
@@ -28,7 +32,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from operator_requests import RequestClientError, _check_content  # noqa: E402
-from operator_todo import actions, entry as entries, screen, text  # noqa: E402
+from operator_todo import actions, entry as entries, screen, settled, text  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.entry import EntryError  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
@@ -40,6 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="print JSON")
     parser.add_argument("--plain", action="store_true", help="print the list and stop")
     parser.add_argument("--others", action="store_true", help="also name open requests from other tools")
+    parser.add_argument("--settled", action="store_true", help="what left the list without you in the last 7 days")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     show = commands.add_parser("show", help="one entry and how it ended")
     show.add_argument("key")
@@ -60,7 +65,11 @@ def _parser() -> argparse.ArgumentParser:
     answer.add_argument("text")
     check = commands.add_parser("check-actions", help="check a reviewed action file")
     check.add_argument("file")
-    for sub in (show, add, withdraw, answer, commands.choices["questions"]):
+    look = commands.add_parser("sweep", help="look which entries are settled or may be outdated")
+    look.add_argument("--dry-run", action="store_true", help="only tell, record nothing")
+    clock = commands.add_parser("timer", help="the hourly sweep: install, remove or show it")
+    clock.add_argument("what", choices=("install", "remove", "status"))
+    for sub in (look, show, add, withdraw, answer, commands.choices["questions"]):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
     return parser
 
@@ -204,6 +213,15 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
             raise EntryError([f"this is already done, so there is nothing to add: {outcome.detail or 'the check passes'}"])
         if outcome.state == "unknown":
             note = f"the check gave no clear answer here: {outcome.detail}"
+    notes = [note] if note else []
+    if entry.done_when and "cannot_check" not in entry.done_when[0] and not entry.action:
+        answer = settled.ask(entry, settled.Sources(library))
+        if answer.state == "settled":
+            raise EntryError([f"this is already settled, so there is nothing to add: {answer.words}"])
+        if answer.state != "open":
+            notes.append(f"`done_when` cannot be answered now: {answer.words}")
+    notes += [f"the steps may not work here: {row}" for row in settled.dry_check(entry)]
+    note = "; ".join(notes)
     result = "valid" if args.dry_run else store.put(entry, text.clean(args.again).strip()[:300])
     if getattr(args, "json", False):
         _print_json({"key": entry.key, "result": result, "note": note or None})
@@ -223,6 +241,30 @@ def _no_entry(store: Store, key: str, *, still_open: bool = False) -> StoreError
         return StoreError("not-found", f"{key} is no longer open ({end['state']}{': ' if end['note'] else ''}{end['note']})")
     return StoreError("not-found", f"there is no entry with the key {key}"
                       + entries.alike(key, [e.key for e in store.load().entries]))
+
+
+def sweep(store: Store, library: Library, args: argparse.Namespace) -> int:
+    rows = settled.sweep(store, settled.Sources(library), record=not args.dry_run)
+    if getattr(args, "json", False):
+        _print_json({"schema": "agentops-todo-sweep/v1", "recorded": not args.dry_run,
+                     "rows": [{"what": what, "key": e.key, "title": text.clean(e.title), "words": text.clean(words)}
+                              for what, e, words in rows]})
+    else:
+        for what, e, words in rows:
+            print(f"{what}: {e.key}: {text.clean(words)}")
+        print(f"{sum(w == 'settled' for w, *_ in rows)} settled, {sum(w == 'marked' for w, *_ in rows)} newly marked"
+              + (", nothing recorded" if args.dry_run else ""))
+    return 1 if any(what == "failed" for what, *_ in rows) else 0
+
+
+def show_settled(store: Store, as_json: bool) -> int:
+    found = store.recently_settled()
+    if as_json:
+        _print_json({"schema": "agentops-todo-settled/v1",
+                     "entries": [{"key": e.key, "title": text.clean(e.title), "evidence": note} for e, note in found]})
+    else:
+        print("\n".join(screen.settled_lines(found, max(min(shutil.get_terminal_size((80, 24)).columns, 100), 30))))
+    return 0
 
 
 def _open_entry(store: Store, key: str) -> entries.Entry:
@@ -261,6 +303,9 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "add" and args.example:
             _print_json(entries.example(args.example))
             return 0
+        if args.command == "timer":
+            print("\n".join(settled.timer(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
+            return 0
         library = library or Library(Config.load())
         if store is None:
             owner = Owner(library.config.store_repo, library.config.profile)
@@ -286,6 +331,10 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             store.withdraw(_open_entry(store, args.key), reason[:1500])
             print("withdrawn")
             return 0
+        if args.command == "sweep":
+            return sweep(store, library, args)
+        if args.settled:
+            return show_settled(store, args.json)
         if args.json or args.plain or args.others or not screen.is_terminal():
             return show_list(store, args)
         return interactive(store, library)

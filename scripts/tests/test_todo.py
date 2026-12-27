@@ -836,7 +836,7 @@ def with_commands(world, *commands, **over):
 def test_a_long_command_is_one_unbroken_line(world, width):
     assert len(LONG) > 200
     with_commands(world, LONG, check=LONG + " --check", way_back="Run " + LONG + " --undo", expected=f"See {LINK}.")
-    play = Screenplay(world, size=(70, width)).until("read again").press("\r").until("back").press("qq")
+    play = Screenplay(world, size=(80, width)).until("read again").press("\r").until("back").press("qq")
     assert play.end() == 0
     page = play.seen.split("\x1b[H\x1b[2J")[2]
     for exact in (LONG, LONG + " --check", "Run " + LONG + " --undo", LINK):

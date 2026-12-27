@@ -26,7 +26,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import actions, shell, text
+from . import actions, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import QUICK, Entry
 from .store import Store, StoreError, Unreachable
@@ -314,6 +314,10 @@ def badge(entry: Entry) -> str:
         return "you asked, no answer yet"
     if entry.failed:
         return "last try failed"
+    if entry.blanks:
+        return "incomplete"
+    if entry.doubt:
+        return "probably not needed" if entry.doubt["reason"].startswith("Probably") else "may be out of date"
     if entry.at_step:
         at = min(entry.at_step + 1, len(entry.steps))
         return ("answered, " if entry.questions else "") + f"step {at} of {len(entry.steps)}"
@@ -337,6 +341,7 @@ class App:
         self.on_screen = range(0)
         self.skipped = ""  # which steps a finished walk left out, for the record
         self.passed_over = False  # whether one of them failed
+        self.warnings: list[str] = []  # what the steps of the open entry need and is not here
 
     # The list
 
@@ -367,6 +372,11 @@ class App:
                 self.show_later = not self.show_later
             elif key == "f" and (self.only_quick or self.some_quick()):
                 self.only_quick, self.place = not self.only_quick, 0
+            elif key == "u":
+                try:
+                    self.settled()
+                except StoreError as exc:
+                    self.notice = f"That did not work ({exc.code}). Nothing changed that is known; try r."
             elif key == "/" and self.entries:
                 self.find()
             elif key == "r":
@@ -423,6 +433,43 @@ class App:
         self.entries.sort(key=lambda e: e.number)
         self.store.save_copy(self.entries)
 
+    def settled(self) -> None:
+        """What left the list without the user, and the way to bring it back."""
+        self.term.say("Reading...")
+        found = self.store.recently_settled()[:9]
+        self.term.clear()
+        self.term.say(*settled_lines(found, self.term.width))
+        if not found:
+            self.term.pause()
+            return
+        self.term.say("", bold("[number] bring it back   [any other key] back"))
+        key = self.term.key(fresh=True)
+        if not (key.isascii() and key.isdigit() and 1 <= int(key) <= len(found)):
+            return
+        entry, _ = found[int(key) - 1]
+        self.page(entry)
+        if self.term.yes("Put it back on the list? No program will take it off again."):
+            self.store.bring_back(entry)
+            self.refresh(keep=True)
+            self.notice = "It is back on the list."
+
+    def on_opening(self, entry: Entry) -> bool:
+        """Look again before the user starts. True if it was settled and has left the list."""
+        if entry.done_when and "cannot_check" not in entry.done_when[0] or entry.action:
+            self.page(entry)
+            self.term.say("Looking whether it is still needed...")
+            verdict = settled.judge(entry, settled.Sources(self.library, 5))
+            if verdict.doubt:
+                entry.doubt = {"reason": verdict.doubt, "at": text.stamp(text.now())}
+            if verdict.settled:
+                self.term.say("This is settled already:")
+                self.term.quote(verdict.settled)
+                if self.term.yes("Take it off the list?"):
+                    self.store.done(entry, f"Already settled: {verdict.settled}", by_user=True)
+                    return True
+        self.warnings = settled.dry_check(entry)
+        return False
+
     def visible(self) -> list[Entry]:
         self.only_quick = self.only_quick and self.some_quick()
         ready = [e for e in self.entries if not e.later and (e.minutes <= QUICK or not self.only_quick)]
@@ -454,33 +501,28 @@ class App:
             self.notice = f"{len(hits)} entries fit; one is chosen. Find again for the next one."
 
     def close_finished(self) -> None:
-        """Entries whose reviewed check already passes leave the list, with the evidence."""
-        candidates = [e for e in self.entries if e.action]
+        """Entries that wait only for the check of their reviewed action: the same rule as in the sweep.
+
+        Other conditions need the network and are left to the sweep and to opening the entry.
+        """
+        candidates = [e for e in self.entries if e.action and all("action_check" in c for c in settled.conditions(e))]
         if not candidates:
             return
         self.term.say("Checking what is already done...")
+        sources = settled.Sources(self.library)
         with ThreadPoolExecutor(4) as pool:
-            for entry, (ready, outcome) in zip(candidates, pool.map(self._quiet_check, candidates)):
-                # After a failed or unfinished try a passing check is not enough; the user decides then.
-                if ready is None or outcome.state != "done" or entry.failed or entry.started:
+            for entry, answer in zip(candidates, pool.map(lambda e: settled.ask(e, sources), candidates)):
+                verdict = settled.conclude(entry, answer)
+                if verdict.doubt:
+                    entry.doubt = {"reason": verdict.doubt, "at": text.stamp(text.now())}
+                if not verdict.settled:
                     continue
-                evidence = outcome.detail or "the check passes"
                 try:
-                    self.store.done(entry, f"Already done, found by the check of: {ready.what()} "
-                                           f"Result: {evidence} ({ready.source()})", by_user=False)
+                    self.store.settle(entry, verdict.settled)
                 except StoreError:
                     continue
                 self.entries.remove(entry)
-                self.news.append((ready.what(), entry.title, evidence))
-
-    def _quiet_check(self, entry: Entry) -> tuple[Ready | None, Outcome]:
-        try:
-            ready = self.library.prepare(entry.action or {})
-            if ready.action.auto_check:
-                return ready, actions.check(ready)
-        except Exception:  # one bad action must not stop the list; its own page says what is wrong
-            pass
-        return None, Outcome("unknown", "")
+                self.news.append((answer.effect, entry.title, answer.seen))
 
     def draw_list(self, shown: list[Entry]) -> None:
         width = self.term.width
@@ -502,6 +544,7 @@ class App:
             keys.append("/ find")
         if self.only_quick or self.some_quick():
             keys.append("f show all" if self.only_quick else "f only the quick ones")
+        keys.append("u settled without you")
         after += ["", *(map(bold, text.wrap(self.notice, width)) if self.notice else []),
                   *map(dim, text.beside([*keys, "r read again", "q quit"], width))]
         self.term.clear()
@@ -515,6 +558,13 @@ class App:
         self.term.say(*map(bold, quote(entry.title, self.term.width)), "")
 
     def open(self, entry: Entry) -> None:
+        try:
+            if self.on_opening(entry):
+                self.refresh(keep=True)
+                return
+        except StoreError as exc:
+            self.notice = f"It could not be recorded ({exc.code}). Read the list again with r."
+            return
         ready, problem = None, ""
         if entry.action:
             try:
@@ -584,7 +634,10 @@ class App:
         width = self.term.width
         foot = ["", *(map(bold, text.wrap(self.notice, width)) if self.notice else []),
                 *map(bold, text.beside(keys, width, "  "))]
-        return self.draw(entry_head(entry, width), entry_lines(entry, width, ready=ready, problem=problem), foot, top)
+        body = entry_lines(entry, width, ready=ready, problem=problem)
+        if self.warnings:
+            body = ["Its steps may not work here", *(row for w in self.warnings for row in quote(w, width)), "", *body]
+        return self.draw(entry_head(entry, width), body, foot, top)
 
     def draw(self, head: list[str], body: list[str], foot: list[str], top: int) -> tuple[int, int, int]:
         """Head and keys always stay; only the text between them moves.
@@ -1046,6 +1099,15 @@ def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = No
     return lines
 
 
+def settled_lines(found: list[tuple[Entry, str]], width: int) -> list[str]:
+    if not found:
+        return ["Nothing left the list without you in the last 7 days."]
+    lines = [bold("Left the list without you in the last 7 days"), ""]
+    for number, (entry, note) in enumerate(found, 1):
+        lines += [*quote(f"{number}. {entry.title}", width), *map(dim, quote(f"   Name: {entry.key}. {note}", width)), ""]
+    return lines[:-1]
+
+
 def unreadable_rows(some: list[dict[str, Any]], count: int, width: int) -> list[str]:
     if not count:
         return []
@@ -1113,6 +1175,10 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
         part("Its reviewed action", f"{entry.action['id']} of {entry.action['repo']}" + (f" ({given})" if given else ""))
         if problem:
             part("It cannot run now", problem)
+    if entry.blanks:
+        lines += [*text.wrap(f"Incomplete: its author left this blank: {', '.join(entry.blanks)}", width), ""]
+    if entry.doubt:
+        part("Look again before you start", entry.doubt["reason"])
     if entry.again:
         part("Back on the list because", entry.again)
     part("Why", entry.why)
@@ -1140,10 +1206,14 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
         lines.append("")
     part("When it worked", entry.expected)
     part("Way back", entry.way_back)
+    if entry.done_when and "cannot_check" not in entry.done_when[0]:
+        part("Settled when", "; ".join(map(settled.describe, entry.done_when)))
     checked = text.parse_time(entry.precondition["checked_at"])
     lines.append(f"Checked by its author {text.ago(checked)}" + (", may be out of date" if entry.stale else ""))
     lines += foreign_rows(f"{entry.precondition['check']}: {entry.precondition['result']}", width,
                           entry.precondition["check"], entry.precondition["result"])
+    if entry.no_routine:
+        lines += foreign_rows(f"No routine does it: {entry.no_routine}", width, entry.no_routine)
     if entry.check:
         lines += command_rows(entry.check, width, "To check afterwards, NOT REVIEWED")
     return lines
