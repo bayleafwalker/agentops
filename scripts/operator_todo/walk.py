@@ -137,6 +137,7 @@ class Walk:
                     *map(bold, text.wrap("  ".join(keys), term.width)), *map(dim, text.wrap(" / ".join(more), term.width))]
             head = [*map(bold, quote(entry.title, term.width)), *self.bar(at)]
             lines = self.lines(at, command, missing, where)
+            size = term.size
             top, up, down = app.draw(head, lines, foot, top)
             whole = all(n in app.on_screen for n, row in enumerate(lines) if row == command)
             drawn, notice = time.monotonic(), ""
@@ -147,6 +148,8 @@ class Walk:
                 top += {"up": -1, "down": 1, "page up": -up, "page down": down}[key]
             elif key == "enter" and time.monotonic() - drawn < QUICK:
                 notice = "That was quick: read this step, then press Enter again."
+            elif key in ("enter", "r") and command and term.size != size:
+                notice = "The window changed its size. Read the step again, then press the key again."
             elif key == "enter" and can_run and missing and not copied:
                 self.ask_value(at, missing[0])
             elif can_run and not missing and not whole and key in ("enter", "r") and (key == "r" or not copied):

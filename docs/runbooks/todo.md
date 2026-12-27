@@ -89,6 +89,8 @@ to stop. A line of marks shows how far you are.
 - After the last step it offers the entry's check, shows what you should see, and asks
   before it records the entry as done. Skipped steps are named in the record.
 - A command that names another machine or a missing directory can only be copied.
+- A command runs only if all of it is on the screen, and not if the window changed its size
+  after it was shown.
 - In a report, what looks like a secret is replaced by `[masked]`. That catches the usual
   forms, not every one, so read the text before you send it.
 
