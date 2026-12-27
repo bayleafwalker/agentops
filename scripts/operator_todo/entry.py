@@ -7,6 +7,7 @@ few extra facts as JSON in the `do` step. Three kinds of step carry the history:
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -29,12 +30,43 @@ _USUAL = dict.fromkeys(("USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "EDITOR", "
 _NOTHING = "See step do."
 _RUN_MARK = "\n$ "
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+QUICK = 10  # minutes
+_PLACEHOLDER = re.compile(r"\s*<[^<>]+>\s*")
 _FIELDS = {
     "key", "title", "why", "kind", "minutes", "waiting", "items", "by", "where", "action", "steps", "options",
     "precondition", "expected", "check", "way_back", "fresh_days",
     # Notes that a prepared file may carry; they are not sent.
     "action_hint", "source",
 }
+
+
+def example(form: str = "steps") -> dict[str, Any]:
+    """An entry to fill in. Every `<...>` is refused until its author has replaced it."""
+    doc: dict[str, Any] = {
+        "key": "<a-short-name>", "title": "<what to do, in one line>",
+        "why": "<why only the user can do this, and what it is for>",
+        "kind": "decide" if form == "decide" else "hands", "minutes": 5, "waiting": "<what waits on this>",
+        "where": {"host": "-", "directory": "-"},
+    }
+    if form == "decide":
+        doc["options"] = [{"label": "<first choice>", "outcome": "<what happens then>", "recommended": True},
+                          {"label": "<second choice>", "outcome": "<what happens then>"}]
+    elif form == "action":
+        doc["action"] = {"repo": "<repository>", "id": "<action>", "params": {}}
+    else:
+        doc["steps"] = [{"say": "<what to do first>", "run": "<its command; leave run out if there is none>",
+                         "expect": "<what the user sees when it worked>", "if_wrong": "<when to stop, and what to do then>"},
+                        {"say": "<what to do next>"}]
+    return {**doc, "precondition": {"check": "<what you checked to know that it is still needed>",
+                                    "result": "<what you found>", "checked_at": "<when, as 2026-05-01T09:00:00Z>"},
+            "expected": "<what the user sees when it worked>",
+            "way_back": "<how to undo it, or that it cannot be undone>"}
+
+
+def alike(word: str, known: Any) -> str:
+    """` (did you mean ...?)` for a word that is nearly a known one."""
+    near = difflib.get_close_matches(word, sorted(known), 1, 0.6)
+    return f" (did you mean {near[0]}?)" if near else ""
 
 
 class EntryError(ValueError):
@@ -77,6 +109,7 @@ class Entry:
     later: str = ""
     failed: dict[str, str] | None = None
     at_step: int = 0  # how many steps are behind the user, kept on this machine
+    number: int = 0  # its place in the list on the screen, kept while that list is open
     started: str = ""  # when an attempt began that has no result yet
 
     @property
@@ -110,13 +143,15 @@ def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
         raise EntryError(["the entry must be a JSON object"])
     extra = sorted(str(k) for k in set(doc) - _FIELDS)
     if extra:
-        problems.append("unknown fields: " + ", ".join(extra))
+        problems.append("unknown fields: " + ", ".join(text.clean(e) + alike(e, _FIELDS) for e in extra))
 
     def words(source: Any, name: str, limit: int, missing: str = "") -> str:
         value = source.get(name) if isinstance(source, dict) else None
         if not isinstance(value, str) or not value.strip():
             problems.append(missing or f"`{name}` is missing")
             return ""
+        if _PLACEHOLDER.fullmatch(value):
+            problems.append(f"`{name}` still holds the text of the example")
         if len(value) > limit:
             problems.append(f"`{name}` is longer than {limit} characters")
         if text.clean(value, multiline=True) != value.replace("\t", " "):
@@ -146,14 +181,16 @@ def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
 
     where = doc.get("where")
     if not isinstance(where, dict) or set(where) != {"host", "directory"}:
-        problems.append("`where` needs exactly host and directory (use - if it does not matter)")
+        problems.append('`where` must be {"host": "-", "directory": "-"} if the step is on a website or on no particular '
+                        'machine; if it is on one, name it: {"host": "garden-pi", "directory": "~/beds"}')
         where = {}
     else:
         where = {name: words(where, name, 300) for name in ("host", "directory")}
 
     precondition = doc.get("precondition")
     if not isinstance(precondition, dict) or set(precondition) != {"check", "result", "checked_at"}:
-        problems.append("`precondition` needs check, result and checked_at: check that it is still needed first")
+        problems.append("`precondition` needs check, result and checked_at: check that it is still needed first, then write "
+                        '{"check": "Read the soil sensor", "result": "dry", "checked_at": "2026-05-01T09:00:00Z"}')
         precondition = {}
     else:
         precondition = {"check": words(precondition, "check", 500), "result": words(precondition, "result", 500),
@@ -163,7 +200,7 @@ def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
             if not at - MAX_CHECK_AGE <= checked <= at + timedelta(minutes=5):
                 problems.append("`precondition.checked_at` must be within the last 7 days: check again")
         except ValueError:
-            problems.append("`precondition.checked_at` must be a time such as 2026-05-01T09:00:00Z")
+            problems.append("`precondition.checked_at` must be a time with its zone, such as 2026-05-01T09:00:00Z")
 
     items = doc.get("items", [])
     if (not isinstance(items, list) or len(items) > 32 or len(set(map(str, items))) != len(items)
@@ -196,13 +233,14 @@ def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
                   problems, words)
     options = _rows(doc.get("options", []), "options", {"label", "outcome"}, {"recommended"}, 6, problems, words)
     if kind == "decide":
-        if len(options) < 2 or sum(bool(o.get("recommended")) for o in options) != 1:
+        # A list that was refused above already has its reason.
+        if (options or not doc.get("options")) and (len(options) < 2 or sum(bool(o.get("recommended")) for o in options) != 1):
             problems.append("a decision needs 2 to 6 `options` with their outcome, exactly one recommended")
         if action:
             problems.append("a decision cannot have an `action`")
     elif options:
         problems.append("only a decision has `options`")
-    elif not action and not steps:
+    elif not doc.get("action") and not doc.get("steps"):
         problems.append("give a reviewed `action` or the `steps` to do by hand")
     check = words(doc, "check", 1000) if doc.get("check") else ""
     if problems:
@@ -218,9 +256,14 @@ def _rows(value: Any, name: str, required: set[str], optional: set[str], most: i
         problems.append(f"`{name}` must be a list of at most {most}")
         return []
     rows = []
-    for row in value:
+    for number, row in enumerate(value, 1):
         if not isinstance(row, dict) or not required <= set(row) <= required | optional:
-            problems.append(f"each of `{name}` needs {' and '.join(sorted(required))}")
+            extra = sorted(map(str, set(row) - required - optional)) if isinstance(row, dict) else []
+            problems.append(f"each of `{name}` needs {' and '.join(sorted(required))}, and may have "
+                            f"{' and '.join(sorted(optional))}; number {number} "
+                            + ("has the unknown " + ", ".join(text.clean(e) + alike(e, required | optional) for e in extra)
+                               if extra else "is not a JSON object" if not isinstance(row, dict)
+                               else "lacks " + " and ".join(sorted(required - set(row)))))
             return []
         clean_row: dict[str, Any] = {}
         for part, item in row.items():

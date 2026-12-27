@@ -101,6 +101,17 @@ def wrap(value: str, width: int, indent: str = "") -> list[str]:
     return [indent + line for line in lines]
 
 
+def beside(parts: list[str], width: int, gap: str = "   ") -> list[str]:
+    """Short pieces side by side; a row ends between two pieces and not inside one."""
+    rows: list[str] = []
+    for part in parts:
+        if rows and cells(rows[-1] + gap + part) <= width:
+            rows[-1] += gap + part
+        else:
+            rows.append(part)
+    return rows
+
+
 def quote(value: object, width: int) -> list[str]:
     """Foreign text: every row starts with `| ` at the left edge, which the tool's own rows never do."""
     return ["| " + row for row in wrap(clean(value, multiline=True), width - 2)]
@@ -172,8 +183,7 @@ def day(value: datetime) -> str:
 def effort(minutes: int) -> str:
     if minutes < 60:
         return f"{minutes} min"
-    hours = minutes / 60
-    return f"{hours:.0f} h" if minutes % 60 == 0 else f"{hours:.1f} h"
+    return f"{minutes / 60:.1f}".removesuffix(".0") + " h"
 
 
 def until(answer: str, at: datetime | None = None) -> datetime | None:
