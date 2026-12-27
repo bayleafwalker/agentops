@@ -1,0 +1,593 @@
+"""Acceptance of `agentops undo`: real Git repositories, hooks fed as the harnesses feed them."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import undo  # noqa: E402
+
+ODD = ["with space.txt", "new\nline.txt", "star*[a]?.txt", ":(top)x.txt", "-dash", "tab\tquote\".txt", "ünï.txt"]
+
+
+class Folder:
+    def __init__(self, base: Path, name: str = "garden"):
+        self.top, self.store = base / name, base / "store"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(AGENTOPS_UNDO_HOME=str(self.store), HOME=str(base), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="Ana", GIT_AUTHOR_EMAIL="ana@example.org",
+                        GIT_COMMITTER_NAME="Ana", GIT_COMMITTER_EMAIL="ana@example.org")
+
+    def start(self) -> "Folder":
+        self.top.mkdir()
+        self.git("init", "-q", "-b", "main")
+        for name, text in {"plan.py": "plan 1\n", "notes.txt": "notes 1\n", "lib/seed.py": "seed\n",
+                           ".gitignore": "*.log\nbuild/\n.env\n"}.items():
+            self.write(name, text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "first")
+        return self
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        return subprocess.run(["git", *args], cwd=cwd or self.top, env=self.env, check=True, capture_output=True,
+                              text=True, errors="surrogateescape").stdout
+
+    def sh(self, script: str) -> None:
+        subprocess.run(["bash", "-ec", script], cwd=self.top, env=self.env, check=True, capture_output=True)
+
+    def write(self, name: str, text: str | bytes) -> None:
+        path = self.top / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode() if isinstance(text, str) else text)
+
+    def read(self, name: str) -> str:
+        return (self.top / name).read_text()
+
+    def run(self, *args: str, stdin: str | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SCRIPTS / "undo.py"), *args], cwd=cwd or self.top, env=self.env,
+                              input=stdin or "", capture_output=True, text=True, timeout=60)
+
+    def hook(self, event: str, session: str = "ana-session", key: str = "p1", cwd: Path | None = None, **more) -> str:
+        done = self.run("hook", stdin=json.dumps({"hook_event_name": event, "session_id": session, "prompt_id": key,
+                                                 "cwd": str(cwd or self.top), **more}))
+        assert done.returncode == 0 and not done.stderr, done.stderr
+        return done.stdout
+
+    def turn(self, script: str, session: str = "ana-session", key: str = "p1") -> None:
+        assert self.hook("UserPromptSubmit", session, key) == ""
+        self.sh(script)
+        assert self.hook("Stop", session, key) == ""
+
+    def preview(self, *args: str) -> dict:
+        done = self.run("turn", *args, "--dry-run", "--json")
+        assert done.stdout, done.stderr
+        return json.loads(done.stdout)
+
+    def undo(self, *args: str) -> dict:
+        plan = self.preview(*args)
+        done = self.run("turn", str(plan["turn"]), *[a for a in args if not a.isdigit()], "--confirm", plan["confirm"], "--json")
+        assert done.returncode == 0, done.stdout + done.stderr
+        return json.loads(done.stdout)
+
+    def picture(self) -> dict:
+        """Everything the user could see: files, modes, links, staged state, branch, history, stash."""
+        files = {}
+        for base, folders, names in os.walk(self.top):
+            if ".git" in folders:
+                folders.remove(".git")
+            for name in names + [f for f in folders if os.path.islink(os.path.join(base, f))]:
+                path = os.path.join(base, name)
+                mode = os.lstat(path).st_mode
+                files[os.path.relpath(path, self.top)] = (
+                    oct(mode), os.readlink(path) if stat.S_ISLNK(mode) else Path(path).read_bytes())
+        return {"files": files, "index": self.git("ls-files", "-s", "-t", "-z"), "refs": self.git("for-each-ref"),
+                "head": self.git("symbolic-ref", "HEAD"), "stash": self.git("stash", "list"),
+                "status": self.git("status", "--porcelain=v2", "-z")}
+
+
+@pytest.fixture
+def garden(tmp_path) -> Folder:
+    return Folder(tmp_path).start()
+
+
+# --- the acceptance tests of the description ---
+
+def test_shell_changes_go_back_and_forth(garden):
+    garden.write("mine.txt", "my own new file\n")
+    garden.write("notes.txt", "my unsaved edit\n")
+    before = garden.picture()
+    garden.turn("rm plan.py; mv lib/seed.py lib/moved.py; echo more >> notes.txt; mkdir -p new/deep; echo x > new/deep/f.txt")
+    after = garden.picture()
+    receipt = garden.undo()
+    assert garden.picture() == before
+    assert not (garden.top / "new").exists() and garden.read("mine.txt") == "my own new file\n"
+    garden.undo(str(receipt["undo"]))
+    assert garden.picture() == after
+
+
+def test_saving_changes_nothing_visible(garden):
+    garden.write("plan.py", "staged\n")
+    garden.git("add", "plan.py")
+    garden.write("plan.py", "unstaged\n")
+    index = (garden.top / ".git/index").read_bytes()
+    before = garden.picture()
+    garden.turn("true")
+    assert garden.picture() == before
+    garden.git("fsck", "--strict")
+    assert index[:4] == (garden.top / ".git/index").read_bytes()[:4]
+
+
+def test_staged_and_unstaged_versions_are_both_kept(garden):
+    garden.write("plan.py", "staged\n")
+    garden.git("add", "plan.py")
+    garden.write("plan.py", "unstaged\n")
+    garden.write("coming.txt", "x\n")
+    garden.git("add", "-N", "coming.txt")
+    before = garden.picture()
+    garden.turn("echo agent > plan.py; git add -A; git gc -q --prune=now; git rm -q --cached notes.txt")
+    after = garden.picture()
+    receipt = garden.undo()
+    assert garden.git("show", ":plan.py") == "staged\n"
+    assert garden.picture() == before
+    garden.undo(str(receipt["undo"]))
+    assert garden.picture() == after
+
+
+def test_ignored_file_in_the_way_is_refused(garden):
+    garden.turn("rm plan.py")
+    garden.write(".git/info/exclude", "plan.py\n")
+    garden.write("plan.py", "precious and ignored\n")
+    garden.git("rm", "-q", "--cached", "plan.py")
+    before = garden.picture()
+    done = garden.run("turn", "--confirm", "x")
+    assert done.returncode == 5 and "nothing was changed" in done.stderr and "plan.py" in done.stdout
+    assert garden.picture() == before
+
+
+def test_folder_with_ignored_file_in_the_way_is_refused(garden):
+    garden.turn("rm notes.txt; mkdir notes.txt; echo a > notes.txt/a; echo b > notes.txt/b.log")
+    before = garden.picture()
+    done = garden.run("turn")
+    assert done.returncode == 5 and "b.log is in the way" in done.stdout
+    assert garden.picture() == before
+
+
+def test_folder_replaced_by_a_link_and_committed(garden):
+    garden.turn("mv lib elsewhere; ln -s elsewhere lib; git add -A; git commit -qm agent")
+    after = garden.picture()
+    receipt = garden.undo()
+    assert garden.read("lib/seed.py") == "seed\n" and not (garden.top / "elsewhere").exists()
+    garden.undo(str(receipt["undo"]))
+    assert garden.picture() == after
+
+
+def test_an_edit_during_the_preview_stops_it(garden):
+    garden.turn("echo agent > plan.py; echo agent > notes.txt")
+    code = garden.preview()["confirm"]
+    garden.write("plan.py", "agent and me\n")
+    done = garden.run("turn", "--confirm", code)
+    assert done.returncode == 5 and "changed again after the turn" in done.stdout
+    assert garden.read("plan.py") == "agent and me\n" and garden.read("notes.txt") == "agent\n"
+    # The rest can still go back when the person says so.
+    garden.undo("--except", "plan.py")
+    assert garden.read("plan.py") == "agent and me\n" and garden.read("notes.txt") == "notes 1\n"
+
+
+def test_later_edits_elsewhere_survive(garden):
+    garden.turn("echo agent > plan.py")
+    garden.write("notes.txt", "written after the turn\n")
+    garden.write("later.txt", "also\n")
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n"
+    assert garden.read("notes.txt") == "written after the turn\n" and garden.read("later.txt") == "also\n"
+
+
+def test_worktrees_do_not_mix(garden, tmp_path):
+    other = Folder(tmp_path, "shed")
+    garden.git("worktree", "add", "-q", "-b", "shed", str(other.top))
+    garden.hook("UserPromptSubmit", "one")
+    other.hook("UserPromptSubmit", "two")
+    garden.write("plan.py", "one\n")
+    other.write("plan.py", "two\n")
+    garden.hook("Stop", "one")
+    other.hook("Stop", "two")
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n" and other.read("plan.py") == "two\n"
+    other.undo()
+    assert other.read("plan.py") == "plan 1\n" and not other.git("status", "--porcelain")
+
+
+def test_odd_names_links_and_modes(garden):
+    for number, name in enumerate(ODD):
+        garden.write(name, f"{number}\n")
+    garden.git("add", "-A")
+    garden.git("commit", "-qm", "odd")
+    raw = os.path.join(os.fsencode(garden.top), b"latin\xe9.txt")
+    Path(os.fsdecode(raw)).write_text("not utf-8\n")
+    os.symlink("plan.py", garden.top / "link")
+    os.symlink("/nowhere/at all", garden.top / "dangling")
+    garden.write("run.sh", "#!/bin/sh\n")
+    os.chmod(garden.top / "run.sh", 0o750)
+    before = garden.picture()
+    garden.turn(r'''for f in *.txt ./-dash ./:*; do echo agent >> "$f"; done; rm -- ./-dash; chmod -x run.sh
+                    rm link dangling; echo file > link; mkdir dangling; echo y > dangling/y; chmod +x plan.py''')
+    after = garden.picture()
+    receipt = garden.undo()
+    assert garden.picture() == before
+    garden.undo(str(receipt["undo"]))
+    assert garden.picture() == after
+
+
+def test_a_push_of_everything_carries_nothing(garden, tmp_path):
+    garden.turn("echo agent-only-text > new.txt; echo changed > plan.py")
+    garden.undo()
+    garden.git("init", "-q", "--bare", str(tmp_path / "remote"))
+    garden.git("push", "-q", "--mirror", str(tmp_path / "remote"))
+    assert garden.git("for-each-ref", cwd=tmp_path / "remote").count("\n") == 1
+    objects = garden.git("cat-file", "--batch-all-objects", "--batch-check", cwd=tmp_path / "remote")
+    assert objects == garden.git("cat-file", "--batch-all-objects", "--batch-check")
+
+
+# --- secrets, ignored and left-out files ---
+
+def stored(garden) -> bytes:
+    import zlib
+    out = b""
+    for path in garden.store.rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            out += zlib.decompress(data) if path.parent.name == "states" else data
+    return out
+
+
+def test_secrets_never_reach_the_store(garden):
+    key = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nMARKER-key\n"
+    garden.write(".env", "MARKER-ignored\n")
+    garden.write("deploy/.env.local", "MARKER-env\n")
+    garden.write("id_ed25519", "MARKER-id\n")
+    garden.write("harmless.txt", key)
+    garden.write("token.txt", "gh" + "p_" + "a1B2" * 9 + " MARKER-token\n")
+    garden.git("add", "deploy", "harmless.txt")
+    before = garden.picture()
+    garden.turn("echo MARKER-more >> .env; echo MARKER-more >> id_ed25519; echo MARKER-new > server.pem; echo x > plan.py")
+    plan = garden.preview()
+    assert {e["path"] for e in plan["cannot_take_back"]} == {"id_ed25519", "server.pem"}
+    garden.undo()
+    assert b"MARKER" not in stored(garden)
+    assert garden.read("plan.py") == "plan 1\n" and garden.read("server.pem") == "MARKER-new\n"
+    assert garden.picture()["index"] == before["index"]
+
+
+def test_tracked_secret_stops_the_undo_until_left_out(garden):
+    garden.write("app.env", "A=1\n")
+    garden.git("add", "app.env")
+    garden.git("commit", "-qm", "env")
+    garden.turn("echo B=2 >> app.env; echo x > plan.py")
+    done = garden.run("turn")
+    assert done.returncode == 5 and "looks like a secret" in done.stdout
+    garden.undo("--except", "app.env")
+    assert garden.read("app.env") == "A=1\nB=2\n" and garden.read("plan.py") == "plan 1\n"
+
+
+def test_file_that_was_ignored_before_is_never_removed(garden):
+    garden.write("precious.log", "mine\n")
+    garden.write("build/out", "mine\n")
+    garden.turn("echo > .gitignore")
+    plan = garden.preview()
+    assert {e["path"] for e in plan["cannot_take_back"]} >= {"precious.log", "build/out"} and not plan["remove"]
+    garden.undo()
+    assert garden.read("precious.log") == "mine\n" and garden.read("build/out") == "mine\n"
+
+
+def test_vanished_ignored_file_is_named(garden):
+    garden.write(".env", "A=1\n")
+    garden.turn("rm .env; echo x > plan.py")
+    assert [e["path"] for e in garden.preview()["cannot_take_back"]] == [".env"]
+
+
+def test_large_and_crowded_are_left_out_and_named(garden):
+    garden.turn("""head -c 11000000 /dev/zero > big.bin; mkdir -p many/sub; echo x > few.txt
+                   for i in $(seq 1100); do : > many/sub/$i; done""")
+    plan = garden.preview()
+    assert [e["path"] for e in plan["remove"]] == ["few.txt"]
+    assert {e["path"] for e in plan["cannot_take_back"]} == {"big.bin", "many/sub/"}
+    garden.undo()
+    assert (garden.top / "big.bin").exists() and (garden.top / "many/sub/7").exists()
+
+
+def test_nested_repository_and_submodule_are_left_alone(garden, tmp_path):
+    other = Folder(tmp_path, "tool").start()
+    garden.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other.top), "sub")
+    garden.git("commit", "-qm", "sub")
+    garden.turn("git init -q nested; echo a > nested/a; echo a > sub/plan.py; echo x > plan.py")
+    assert [e["path"] for e in garden.preview()["cannot_take_back"]] == ["nested/"]
+    garden.undo()
+    assert garden.read("nested/a") == "a\n" and garden.read("sub/plan.py") == "a\n" and garden.read("plan.py") == "plan 1\n"
+
+
+# --- Git state ---
+
+def test_commit_in_the_turn_stays(garden):
+    garden.turn("echo agent > plan.py; echo n > new.txt; git add -A; git commit -qm agent")
+    head = garden.git("rev-parse", "HEAD")
+    plan = garden.preview()
+    assert any("1 commit(s) made since stay" in n for n in plan["notes"])
+    garden.undo()
+    assert garden.git("rev-parse", "HEAD") == head
+    assert garden.read("plan.py") == "plan 1\n" and not (garden.top / "new.txt").exists()
+    assert garden.git("show", ":plan.py") == "plan 1\n"
+
+
+def test_commit_by_the_person_after_the_turn(garden):
+    garden.turn("echo agent > plan.py")
+    garden.git("commit", "-qam", "kept")
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n" and garden.git("show", "HEAD:plan.py") == "agent\n"
+
+
+def test_other_branch_is_refused(garden):
+    garden.turn("echo agent > plan.py; git switch -qc elsewhere")
+    before = garden.picture()
+    done = garden.run("turn")
+    assert done.returncode == 5 and "git switch main" in done.stderr
+    assert garden.picture() == before
+    garden.git("switch", "-q", "main")
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n"
+
+
+@pytest.mark.parametrize("prepare, reason", [
+    ("git checkout -qb side; echo s > plan.py; git commit -qam s; git checkout -q main; echo m > plan.py; "
+     "git commit -qam m; git merge side || true", "unfinished"),
+    ("git checkout -q --orphan fresh", "no commit"),
+    ("rm -rf .git", "not a Git"),
+])
+def test_no_save_point_with_the_reason_once(garden, prepare, reason):
+    garden.sh(prepare)
+    said = json.loads(garden.hook("UserPromptSubmit"))["systemMessage"]
+    assert reason in said
+    assert garden.hook("Stop") == "" and garden.hook("UserPromptSubmit", key="p2") == ""
+    assert reason in garden.hook("UserPromptSubmit", session="another")
+
+
+def test_running_git_command_is_refused(garden):
+    garden.turn("echo agent > plan.py")
+    garden.write(".git/index.lock", "")
+    done = garden.run("turn", "--confirm", garden.preview()["confirm"])
+    assert done.returncode == 75 and garden.read("plan.py") == "agent\n"
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    garden.write(".git/index.lock", f"agentops undo {gone.pid}\n")
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n" and not (garden.top / ".git/index.lock").exists()
+
+
+def test_line_endings_are_exact(garden):
+    garden.write(".gitattributes", "* text=auto\n")
+    garden.write("dos.txt", b"one\r\ntwo\r\n")
+    garden.git("add", "-A")
+    garden.git("commit", "-qm", "dos")
+    assert garden.git("status", "--porcelain") == ""
+    garden.turn("printf 'agent\\n' > dos.txt; rm plan.py")
+    garden.undo()
+    assert (garden.top / "dos.txt").read_bytes() == b"one\r\ntwo\r\n" and garden.read("plan.py") == "plan 1\n"
+
+
+def test_filtered_file_is_exact(garden):
+    garden.git("config", "filter.swap.clean", "tr a-z b-za")
+    garden.git("config", "filter.swap.smudge", "tr b-za a-z")
+    garden.write(".gitattributes", "*.rot filter=swap\n")
+    garden.write("text.rot", "abc\n")
+    garden.git("add", "-A")
+    garden.git("commit", "-qm", "rot")
+    assert garden.git("show", "HEAD:text.rot") == "bcd\n"
+    garden.turn("echo agent > text.rot")
+    garden.undo()
+    assert garden.read("text.rot") == "abc\n"
+
+
+# --- several turns and sessions ---
+
+def test_older_turn_needs_later_ones_first(garden):
+    garden.turn("echo one > plan.py", key="p1")
+    garden.turn("echo two > plan.py", key="p2")
+    first, second = sorted(t["id"] for t in json.loads(garden.run("list", "--json").stdout)["turns"])
+    assert garden.run("turn", str(first)).returncode == 5
+    assert garden.undo()["turn"] == second
+    assert garden.undo()["turn"] == first
+    assert garden.read("plan.py") == "plan 1\n"
+    assert garden.run("turn").returncode == 3
+
+
+def test_two_sessions_in_one_folder_are_not_guessed_apart(garden):
+    garden.hook("UserPromptSubmit", "one")
+    garden.hook("UserPromptSubmit", "two")
+    garden.write("plan.py", "one\n")
+    garden.write("notes.txt", "two\n")
+    garden.hook("Stop", "one")
+    garden.hook("Stop", "two")
+    for session in ("one", "two"):
+        done = garden.run("turn", "--session", session)
+        assert done.returncode == 5 and "also worked here" in done.stdout
+    garden.undo("--session", "one", "--only", "plan.py")
+    assert garden.read("plan.py") == "plan 1\n" and garden.read("notes.txt") == "two\n"
+
+
+def test_interrupted_turn_without_end(garden):
+    garden.hook("UserPromptSubmit")
+    garden.write("plan.py", "half\n")
+    plan = garden.preview()
+    assert any("end was not recorded" in n for n in plan["notes"])
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n"
+
+
+def test_subagent_and_foreign_stops_are_not_ends(garden):
+    garden.hook("UserPromptSubmit")
+    garden.hook("Stop", agent_id="helper")
+    garden.hook("Stop", key="another prompt")
+    assert not json.loads(garden.run("list", "--json").stdout)["turns"][0]["end_recorded"]
+    garden.hook("Interrupt")
+    assert json.loads(garden.run("list", "--json").stdout)["turns"][0]["end_recorded"]
+
+
+def test_turn_that_ends_in_another_folder(garden, tmp_path):
+    other = Folder(tmp_path, "shed").start()
+    garden.hook("UserPromptSubmit", cwd=garden.top / "lib")
+    garden.write("plan.py", "agent\n")
+    garden.hook("Stop", cwd=other.top)
+    assert json.loads(garden.run("list", "--json").stdout)["turns"][0]["end_recorded"]
+    assert not json.loads(other.run("list", "--json").stdout)["turns"]
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n"
+
+
+# --- failures ---
+
+@pytest.fixture
+def inside(garden, monkeypatch):
+    """The module itself on the garden, to make single steps fail."""
+    for name, value in garden.env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(garden.top)
+    return garden
+
+
+def boom(*_a, **_k):
+    raise OSError(28, "No space left on device")
+
+
+@pytest.mark.parametrize("owner, name", [
+    (undo.Exchange, "ready"), (undo.IndexLock, "finish"), (undo.IndexLock, "prepare"), (undo.Store, "save")])
+def test_failure_puts_everything_back(inside, monkeypatch, capsys, owner, name):
+    inside.write("notes.txt", "mine\n")
+    inside.turn("rm plan.py; rm lib/seed.py; echo x > lib2; echo more >> notes.txt; git add -A")
+    before, code = inside.picture(), inside.preview()["confirm"]
+    monkeypatch.setattr(owner, name, boom)
+    assert undo.main(["turn", "--confirm", code]) == 1
+    assert "No space left" in capsys.readouterr().err
+    assert inside.picture() == before and not list((inside.top / ".git").glob("index*lock"))
+
+
+def test_file_changed_in_the_last_moment_is_kept(inside, monkeypatch, capsys):
+    inside.turn("echo agent > plan.py; echo agent > notes.txt; echo n > zz.txt")
+    code, ready = inside.preview()["confirm"], undo.Exchange.ready
+
+    def late(self):
+        ready(self)
+        inside.write("zz.txt", "written by a running program\n")
+
+    monkeypatch.setattr(undo.Exchange, "ready", late)
+    assert undo.main(["turn", "--confirm", code]) == 5
+    assert "zz.txt changed during the undo" in capsys.readouterr().err
+    assert inside.read("zz.txt") == "written by a running program\n" and inside.read("plan.py") == "agent\n"
+
+
+def test_killed_undo_can_be_undone(garden):
+    garden.turn("echo agent > plan.py; rm notes.txt; echo n > new.txt")
+    after, code = garden.picture(), garden.preview()["confirm"]
+    script = ("import os, sys, undo; undo.IndexLock.finish = lambda *a: os._exit(9); "
+              "undo.main(['turn', '--confirm', sys.argv[1]])")
+    subprocess.run([sys.executable, "-c", script, code], cwd=garden.top, env={**garden.env, "PYTHONPATH": str(SCRIPTS)})
+    assert garden.read("plan.py") == "plan 1\n" and (garden.top / ".git/index.lock").exists()
+    undone = json.loads(garden.run("list", "--json").stdout)["turns"][0]
+    assert undone["kind"] == "undo"
+    assert any("cut off" in n for n in garden.preview(str(undone["id"]))["notes"])
+    garden.undo(str(undone["id"]))
+    [stage] = garden.top.glob(".agentops-undo-*")
+    shutil.rmtree(stage)
+    assert garden.picture()["files"] == after["files"]
+
+
+def test_damaged_content_is_refused(garden):
+    garden.write("mine.txt", "mine\n")
+    garden.turn("rm mine.txt")
+    for blob in garden.store.glob("*/blobs/*/*"):
+        blob.write_bytes(b"")
+    before = garden.picture()
+    done = garden.run("turn", "--confirm", garden.preview()["confirm"])
+    assert done.returncode == 5 and garden.picture() == before
+
+
+def test_git_told_not_to_watch_a_file(garden):
+    garden.git("update-index", "--assume-unchanged", "plan.py")
+    garden.write("plan.py", "local only\n")
+    garden.hook("UserPromptSubmit")
+    garden.git("rm", "-q", "--cached", "plan.py")
+    garden.hook("Stop")
+    before = garden.picture()
+    done = garden.run("turn", "--confirm", garden.preview().get("confirm"))
+    assert garden.read("plan.py") == "local only\n", done.stdout + done.stderr
+    assert done.returncode in (0, 5) and (done.returncode == 0 or garden.picture() == before)
+
+
+def test_too_slow_pauses_the_session(inside, monkeypatch, capsys):
+    import io
+    event = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt_id": "p", "cwd": str(inside.top)})
+    monkeypatch.setattr(undo, "HOOK_SECONDS", 0.05)
+    monkeypatch.setattr(undo.Scanner, "scan", lambda self: time.sleep(5))
+    for expected in ("off for this folder", ""):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(event))
+        began = time.monotonic()
+        assert undo.main(["hook"]) == 0 and time.monotonic() - began < 2
+        assert expected in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.StringIO(event))
+    undo.main(["hook"])
+    assert capsys.readouterr().out == ""
+
+
+def test_old_save_points_go_and_undos_stay_longer(inside, monkeypatch):
+    inside.write("mine.txt", "only in the store\n")
+    inside.turn("echo agent > plan.py; rm mine.txt")
+    receipt = inside.undo()
+    store = undo.Store(str(inside.top))
+    store.prune(time.time() + 8 * 86400)
+    assert [s["kind"] for s in store.saves()] == ["undo", "undone"]
+    inside.undo(str(receipt["undo"]))
+    assert inside.read("plan.py") == "agent\n"
+    store.prune(time.time() + 31 * 86400)
+    assert not store.saves() and not list(store.dir.glob("blobs/*/*")) and not list(store.dir.glob("states/*"))
+
+
+def test_hard_link_and_unreadable_folder(garden, tmp_path):
+    os.link(garden.top / "plan.py", tmp_path / "twin")
+    garden.write("closed/mine.txt", "mine\n")
+    os.chmod(garden.top / "closed", 0)
+    try:
+        garden.hook("UserPromptSubmit")
+        os.chmod(garden.top / "closed", 0o755)
+        garden.sh("echo agent > plan.py")
+        garden.hook("Stop")
+        plan = garden.preview()
+        assert any("hard link" in n for n in plan["notes"]) and not plan["remove"]
+        garden.undo()
+    finally:
+        os.chmod(garden.top / "closed", 0o755)
+    assert garden.read("closed/mine.txt") == "mine\n"
+    assert garden.read("plan.py") == "plan 1\n" and (tmp_path / "twin").read_text() == "agent\n"
+
+
+def test_empty_folder_from_before_stays(garden):
+    (garden.top / "out/inner").mkdir(parents=True)
+    (garden.top / "lib/empty").mkdir()
+    garden.turn("echo x > out/inner/f; echo x > lib/empty/f; mkdir -p made/here; echo x > made/here/f")
+    garden.undo()
+    assert (garden.top / "out/inner").is_dir() and (garden.top / "lib/empty").is_dir()
+    assert not (garden.top / "made").exists()
+
+
+def test_store_is_private(garden):
+    garden.write("mine.txt", "x\n")
+    garden.turn("true")
+    [folder] = [p for p in garden.store.iterdir() if (p / "folder.json").exists()]
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(p.stat().st_mode) & 0o077 == 0 for p in folder.glob("blobs/*/*"))
