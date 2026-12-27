@@ -49,6 +49,7 @@ def releases(*tags, **over):
 
 
 PULL = {"pull_request": "github:garden/tools#5"}
+PROVEN = {**PULL, "proves": "Merging it opens the valve."}
 RELEASE = {"release": "github:garden/tools", "at_least": "1.2.0"}
 TOOL = {"installed": "gardenctl", "at_least": "1.2", "host": HERE}
 
@@ -144,7 +145,7 @@ def test_a_source_that_hangs_is_unknown(monkeypatch):
 # The sweep
 
 def merged(world, **over):  # noqa: F811
-    assert world.add(done_when=PULL, **{**BY_HAND, **over}) == 0
+    assert world.add(done_when=PROVEN, **{**BY_HAND, **over}) == 0
     return StandIn(world.library, forge=pull("closed", True))
 
 
@@ -248,7 +249,8 @@ def test_the_check_of_a_reviewed_action_counts(world):  # noqa: F811
     e.done_when = []
     assert settled.ask(e, sources).state == "open"
     (world.bed / "herbs").touch()
-    assert settled.judge(e, sources).settled.endswith("herbs: soil is wet")
+    assert settled.judge(e, sources).settled.startswith("Opens the valve of one plant bed")
+    assert "herbs: soil is wet (garden, main at" in settled.judge(e, sources).settled
 
 
 def test_one_change_in_between_is_left_alone(world):  # noqa: F811
@@ -289,6 +291,74 @@ def test_a_value_that_an_earlier_step_gives_is_not_missing(tmp_path):
              {"say": "Water.", "run": "echo $BED_ID $NO_SUCH_VALUE <minutes>"}]
     doc = support.entry(action=None, where={"host": "-", "directory": str(tmp_path)}, steps=steps)
     assert settled._missing(entries.from_input(doc)) == ["The variable NO_SUCH_VALUE has no value here."]
+
+
+# One rule for the sweep and for opening the list
+
+@pytest.mark.parametrize("case, leaves", [
+    ("hands", True), ("sign-in", True), ("sign", False), ("look", False), ("asked", False), ("last step", False),
+    ("cannot_check", False), ("brought back", False), ("failed", False), ("started", False), ("blank", False)])
+@pytest.mark.parametrize("way", ["sweep", "opening"])
+def test_a_passing_action_check_means_the_same_everywhere(world, case, leaves, way):  # noqa: F811
+    over = {"kind": case} if case in ("hands", "sign-in", "sign", "look") else {}
+    if case == "last step":
+        over = {"steps": [{"say": "Open the tap."}, {"say": "Close it."}]}
+    if case == "cannot_check":
+        over = {"done_when": {"cannot_check": "Only the user can smell it."}}
+    world.add(**over)
+    (e,) = world.load()
+    if case == "asked":
+        world.store.ask(e, "Which tap?")
+    if case == "last step":
+        world.store.save_walk(e, {"at": 1, "done": [0], "values": {}})
+    if case in ("failed", "started"):
+        world.store.start(e)
+    if case == "failed":
+        world.store.failed(e, "No water.")
+    if case == "blank":
+        next(iter(world.owner.requests.values()))["packet"]["reason"] = "<why only the user can do this>"
+    if case == "brought back":
+        world.store.settle(e, "x")
+        world.store.bring_back(world.store.recently_settled()[0][0])
+    (world.bed / "herbs").touch()
+    app = screen.App(world.store, world.library)
+    if way == "sweep":
+        settled.sweep(world.store, StandIn(world.library))
+    else:
+        app.refresh()
+        assert [x.key for x in app.entries] == ([] if leaves else ["water-the-herbs"])
+        assert len(app.news) == leaves
+    found = world.load()
+    assert len(found) == (not leaves)
+    if not leaves and case != "cannot_check":
+        shown = app.entries[0] if way == "opening" else found[0]
+        assert shown.doubt["reason"].startswith("Probably no longer needed: the check of its reviewed action")
+
+
+@pytest.mark.parametrize("kind", ["hands", "sign-in"])
+@pytest.mark.parametrize("condition, leaves", [
+    (PULL, False), ({"item_closed": 12}, False), ([PULL, {"item_closed": 12}], False), (PROVEN, True),
+    ({"item_closed": 12, "proves": "It is closed by the sensor."}, True), (RELEASE, True), (TOOL, True),
+    ({"file": "/etc", "host": HERE}, True), ([PULL, TOOL], True)])
+def test_other_work_that_is_finished_is_not_proof_without_a_reason(world, kind, condition, leaves):  # noqa: F811
+    e = entries.from_input(support.entry(done_when=condition, kind=kind, **BY_HAND))
+    sources = StandIn(world.library, forge={**pull("closed", True), **releases("v1.2.0")}, items={12: "done"},
+                      tools={"gardenctl": "1.2.0"})
+    verdict = settled.judge(e, sources)
+    assert bool(verdict.settled) == leaves and bool(verdict.doubt) != leaves
+
+
+def test_a_stored_entry_with_blanks_stays_readable_and_says_so(world, capsys):  # noqa: F811
+    world.add(action=None, steps=[{"say": "Open the tap."}])
+    (snapshot,) = world.owner.requests.values()
+    snapshot["packet"]["reason"] = "<why only the user can do this>"
+    do = snapshot["packet"]["procedure"]["steps"][0]
+    do["partial_progress"] = json.dumps({**json.loads(do["partial_progress"]), "done_when": [{"cannot_check": "<why>"}]})
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    assert app.unreadable == [] and app.entries[0].blanks == ["why"] and screen.badge(app.entries[0]) == "incomplete"
+    assert "Incomplete: its author left this blank: why" in screen.entry_lines(app.entries[0], 80)
+    assert world.add(why="<why only the user can do this>") == 2  # a new one is still refused
 
 
 # Opening an entry

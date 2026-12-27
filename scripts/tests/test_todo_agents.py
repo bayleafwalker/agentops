@@ -274,3 +274,13 @@ def test_practice_without_a_terminal_shows_the_pages(world, monkeypatch, capsys)
     assert "There is no terminal here" in out and "[Enter] start, 2 steps" in out
     assert world.main("practice") == 0 and "Mint (recommended)" in capsys.readouterr().out
     assert {e.kind for e in practice.examples()} == {"hands", "decide"}
+
+
+def test_results_name_what_an_author_left_blank(world, capsys):  # noqa: F811
+    world.add()
+    next(iter(world.owner.requests.values()))["packet"]["reason"] = "<why>"
+    capsys.readouterr()
+    assert world.main("results", "--json") == 0
+    (row,) = json.loads(capsys.readouterr().out)["results"]
+    assert row["what"] == "incomplete" and row["note"].endswith("why")
+    assert world.main("results") == 0 and "only you can fill it in" in capsys.readouterr().out
