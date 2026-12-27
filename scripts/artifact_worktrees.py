@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -633,10 +634,13 @@ class Survey:
         # Reading every file's time is the slow part: skip it when the worktree stays anyway.
         used = newest_admin(admin)
         if not row.keep:
-            for info in (path.stat(), *(info for _, info in below(path))):  # caches included
+            entries = below(path)
+            if held := write_protected(path, entries):
+                row.stay("write-protected", f"write-protected ({held})")
+            for info in (path.stat(), *(info for _, info in entries)):  # caches included
                 used = max(used, info.st_mtime)
                 who = next((u.inodes[key] for u in uses if (key := (info.st_dev, info.st_ino)) in u.inodes), None)
-                if who and not row.keep:
+                if who and not any(k["code"] == "in-use" for k in row.keep):
                     row.stay("in-use", f"used by {who}")
         if used > self.cutoff():
             days = max(0.0, (self.cutoff() + self.idle_days * 86400 - used) / 86400)
@@ -762,11 +766,41 @@ class Survey:
             result, text = ("removed", "") if code == 0 else ("gone", f"not removed by this run ({last_line(err)})")
         elif not gone and not unregistered and names_below(path) == before:
             result, text = "untouched", last_line(err)
+        elif not gone and unregistered and names_below(path) == before:
+            result, text = "partly-removed", (f"every file is still there, only the registration is gone "
+                                              f"({last_line(err)}); register it again with: "
+                                              + register_again(row, admin.name))
         else:
             left = "the registration is left" if gone else "part of the folder is left"
             result, text = "partly-removed", f"{left} ({last_line(err)})"
         record(row, result, text)
         return {"path": row.path, "result": result, "error": text or None, "git_exit": code}
+
+
+def write_protected(path: Path, entries: list[tuple[str, os.stat_result]]) -> str | None:
+    """The first thing a removal could not or should not delete: Git unregisters a worktree even
+    when deleting its folder fails. Read-only files inside a cache are ordinary, folders are not."""
+    if not os.access(path.parent, os.W_OK | os.X_OK):
+        return "the folder above it"
+    if not os.access(path, os.W_OK | os.X_OK):
+        return "its own folder"
+    for rel, info in entries:
+        if stat.S_ISDIR(info.st_mode):
+            if not os.access(path / rel, os.W_OK | os.X_OK):
+                return rel
+        elif not stat.S_ISLNK(info.st_mode) and not os.access(path / rel, os.W_OK):
+            if cache_root(rel).rsplit("/", 1)[-1] not in (*TOOL_FILES, ".venv"):
+                return rel
+    return None
+
+
+def register_again(row: Row, name: str) -> str:
+    """Shell commands that register a folder Git forgot, without touching its files: a new, empty
+    worktree gives the registration the folder's `.git` still names, and `repair` points it back."""
+    repo, path, new = shlex.quote(row.repo_path), shlex.quote(row.path), f'"$T"/{shlex.quote(name)}'
+    at = f"{new} {shlex.quote(row.branch)}" if row.branch else f"--detach {new} {row.head}"
+    return (f"T=$(mktemp -d) && git -C {repo} worktree add --no-checkout {at} && git -C {repo} worktree repair {path}"
+            f' && rm {new}/.git && rmdir {new} "$T" && git -C {path} reset -q')
 
 
 def names_below(path: Path) -> set[str]:
