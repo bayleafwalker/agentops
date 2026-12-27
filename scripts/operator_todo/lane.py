@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -15,6 +16,7 @@ from .entry import Entry, from_snapshot
 from .store import Store, follow
 
 MARK = "VIEW FOR AGENTS: what the user sees at the terminal. No key works here, and nothing is run or recorded."
+_LEFT = ("could_have_decided", "find_another_way", "remark")
 _STATUS = re.compile(r"exit status (\d{1,3})|\(code (\d{1,3})\)")
 
 
@@ -43,7 +45,8 @@ def _app(store: Store, width: int) -> screen.App:
 def view_list(store: Store, width: int) -> None:
     app = _app(store, width)
     loaded = store.load()
-    app.entries, app.others, app.unreadable = loaded.entries, len(loaded.others), loaded.unreadable
+    app.entries, app.others, app.unreadable = loaded.waiting, len(loaded.others), loaded.unreadable
+    app.left = [e for e in loaded.entries if e.delegated]
     app.give_numbers({})
     app.term.say(MARK)
     app.draw_list(app.visible())
@@ -60,6 +63,8 @@ def view_entry(store: Store, entry: Entry, width: int) -> None:
     keys = screen.entry_keys(entry, False)
     say = app.term.say
     say(MARK)
+    if entry.delegated:
+        say("The user left this to its author, so it is not on the user's list now. See: agentops todo results")
     app.draw_entry(entry, None, "", keys, 0)
     say("")
     if entry.action:
@@ -77,6 +82,7 @@ def view_entry(store: Store, entry: Entry, width: int) -> None:
 # What became of the entries
 
 WHAT = {"decided": "decided", "done": "done", "settled": "settled by a program, not by the user", "dropped": "dropped",
+        "delegated": "left to you",
         "withdrawn": "withdrawn", "question": "the user asks, no answer yet", "failed": "a try failed",
         "later": "put off", "doubt": "may no longer be needed",
         "incomplete": "left incomplete, only you can fill it in"}
@@ -103,7 +109,7 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
         said = {r["session"] for r in entry.author.values()}
         if session and session[:64] not in {s[:64] for s in sessions | said}:
             return
-        rows.append({"key": entry.key, "title": text.clean(entry.title), "what": what, "at": at,
+        rows.append({"key": entry.key, "added_by": origin.author(entry.author, sessions), "title": text.clean(entry.title), "what": what, "at": at,
                      "note": text.clean(note, multiline=True), "by": by, **more})
 
     def status(note: str) -> int | None:
@@ -125,6 +131,9 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
             row(entry, sessions, "later", "", "", None, until=entry.later)
         if entry.doubt:
             row(entry, sessions, "doubt", entry.doubt["at"], entry.doubt["reason"], None)
+        if entry.delegated:
+            row(entry, sessions, "delegated", entry.delegated["at"], entry.delegated["note"], entry.delegated["by"],
+                waits_for_you=True, **{k: entry.delegated[k] for k in _LEFT}, taken=None)
         if entry.blanks:
             row(entry, sessions, "incomplete", "", "Holds only <...>: " + ", ".join(entry.blanks), None)
     for snapshot in store.closed(start, "reported-performed", "verifying", "resolved", "declined", "withdrawn", "superseded"):
@@ -134,8 +143,14 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
         end = store.ending(snapshot)
         if end["kind"] == "withdrawn" and "replaced by a corrected version" in end["note"]:
             continue
-        row(closed, {d["session_id"] for d in snapshot["dependants"]}, end["kind"], end["at"], end["note"], end["by"])
+        row(closed, {d["session_id"] for d in snapshot["dependants"]}, end["kind"], end["at"], end["note"], end["by"],
+            **({"waits_for_you": False, **{k: end[k] for k in _LEFT}, "taken": end["taken"]} if end["kind"] == "delegated" else {}))
     return sorted(rows, key=lambda r: text.parse_time(r["at"]) if r["at"] else text.now(), reverse=True)
+
+
+def needless(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """How often the user said `you could already decide this`, for each author."""
+    return dict(Counter(row["added_by"] for row in rows if row.get("could_have_decided")).most_common())
 
 
 def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
@@ -145,6 +160,11 @@ def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
     for row in rows:
         when = f", {text.ago(text.parse_time(row['at']))}" if row["at"] else ""
         what = WHAT[row["what"]] + (f" until {text.day(text.parse_time(row['until']))}" if row.get("until") else "")
+        if row.get("could_have_decided"):
+            what += "; you could have made this choice without asking"
+        if "waits_for_you" in row:
+            what += (f"; open until you take it: agentops todo take {row['key']} \"what you do\"" if row["waits_for_you"]
+                     else "; taken")
         if row.get("exit_status") is not None:
             what += f", exit status {row['exit_status']}"
         lines += [f"{row['key']}: {what}{when}", *text.quote(row["title"], width)]
@@ -154,4 +174,8 @@ def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
         elif row["what"] == "later":
             lines += text.wrap("  who chose the day is not kept; only the user's list offers it", width)
         lines.append("")
+    asked = needless(rows)
+    if asked:
+        lines += ["Asked although the choice was the author's:",
+                  *(quoted for author, count in asked.items() for quoted in text.quote(f"{count} by {author}", width)), ""]
     return lines[:-1]

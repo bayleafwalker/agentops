@@ -58,6 +58,13 @@ def session() -> str:
     return next((os.environ[name][:200] for name in SESSIONS if os.environ.get(name)), "terminal")
 
 
+def author(said: dict[str, dict[str, str]], sessions: set[str]) -> str:
+    """The author of an entry in one line, by its own word."""
+    if "added" in said:
+        return f"{said['added']['agent']}, session {said['added']['session']}"
+    return "session " + text.clean(", ".join(sorted(sessions)[:2]))
+
+
 def signed(note: str, who: str, detail: str = "", room: int = 2048) -> str:
     """The note with a last line that says who recorded it, and from under which processes."""
     if who == USER:

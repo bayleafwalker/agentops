@@ -119,6 +119,8 @@ class Entry:
     later: str = ""
     failed: dict[str, str] | None = None
     at_step: int = 0  # how many steps are behind the user, kept on this machine
+    delegated: dict[str, Any] | None = None  # what the user said when leaving it to its author, who has not taken it
+    skip_status: str = ""
     begun: bool = False  # whether the user has begun with its steps; also true when back at the first one
     number: int = 0  # its place in the list on the screen, kept while that list is open
     started: str = ""  # when an attempt began that has no result yet
@@ -542,4 +544,5 @@ def as_json(entry: Entry) -> dict[str, Any]:
         "put_here_by": {"own_word": True, **entry.author, "sessions": sorted({d["session_id"] for d in entry.links})},
         "next_step": entry.at_step + 1 if entry.at_step else None,
         "started_without_result": entry.started or None,
+        "left_to_author": entry.delegated,
     })

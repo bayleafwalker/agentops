@@ -29,7 +29,7 @@ from typing import Any
 from . import actions, origin, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import QUICK, Entry
-from .store import Store, StoreError, Unreachable
+from .store import LIMIT, Store, StoreError, Unreachable
 from .text import quote
 
 KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in": "sign in", "look": "look"}
@@ -331,6 +331,7 @@ class App:
         self.entries: list[Entry] = []
         self.others = 0
         self.unreadable: list[dict[str, Any]] = []
+        self.left: list[Entry] = []  # left to their authors, who have not taken them yet
         self.news: list[tuple[str, str, str]] = []
         self.show_later = self.only_quick = False
         self.place = 0
@@ -420,7 +421,8 @@ class App:
         if not keep:
             self.library.forget()
         loaded = self.store.load()
-        self.entries, self.others, self.unreadable = loaded.entries, len(loaded.others), loaded.unreadable
+        self.entries, self.others, self.unreadable = loaded.waiting, len(loaded.others), loaded.unreadable
+        self.left = [e for e in loaded.entries if e.delegated]
         if not keep:
             self.close_finished()
         self.give_numbers(numbers)
@@ -436,17 +438,32 @@ class App:
     def settled(self) -> None:
         """What left the list without the user, and the way to bring it back."""
         self.term.say("Reading...")
-        found = self.store.recently_settled()[:9]
+        self.left = [e for e in self.store.load().entries if e.delegated]
+        left = self.left[:9]
+        found = self.store.recently_settled()[:9 - len(left)]
         self.term.clear()
-        self.term.say(*settled_lines(found, self.term.width))
-        if not found:
+        if left:
+            self.term.say(bold("Left to their authors, who have not taken them yet"), "")
+            for number, entry in enumerate(left, 1):
+                self.term.say(*quote(f"{number}. {entry.title}", self.term.width),
+                              *map(dim, quote(f"   Name: {entry.key}. {(entry.delegated or {})['note']}", self.term.width)), "")
+        self.term.say(*settled_lines(found, self.term.width, len(left) + 1))
+        if not found and not left:
             self.term.pause()
             return
         self.term.say("", bold("[number] bring it back   [any other key] back"))
         key = self.term.key(fresh=True)
-        if not (key.isascii() and key.isdigit() and 1 <= int(key) <= len(found)):
+        if not (key.isascii() and key.isdigit() and 1 <= int(key) <= len(left) + len(found)):
             return
-        entry, _ = found[int(key) - 1]
+        if int(key) <= len(left):
+            entry = left[int(key) - 1]
+            self.page(entry)
+            if self.term.yes("Take it back? It waits for you again."):
+                self.store.take_back(entry)
+                self.refresh(keep=True)
+                self.notice = "It is back on the list."
+            return
+        entry, _ = found[int(key) - 1 - len(left)]
         self.page(entry)
         if self.term.yes("Put it back on the list? No program will take it off again."):
             self.store.bring_back(entry)
@@ -536,6 +553,9 @@ class App:
         if self.others:
             word = "request" if self.others == 1 else "requests"
             after.append(dim(f"{self.others} {word} from other tools: agentops todo --others"))
+        if self.left:
+            after.append(dim(f"{len(self.left)} left to {'its author' if len(self.left) == 1 else 'their authors'}: "
+                             "u shows and takes back"))
         later = sum(bool(e.later) for e in self.entries)
         keys = ["up/down choose", "number or Enter open"] if shown else []
         if later:
@@ -587,6 +607,7 @@ class App:
                 top += {"up": -1, "down": 1, "page up": -up, "page down": down}[key]
                 continue
             step = {"d": self.do, "h": self.by_hand, "s": self.skip, "a": self.ask, "c": self.copy,
+                    "m": partial(self.not_mine, ready=ready),
                     "enter": self.walk}.get(key)
             if entry.kind == "decide" and key.isascii() and key.isdigit() and 1 <= int(key) <= len(entry.options):
                 step = partial(self.decide, chosen=int(key))
@@ -992,6 +1013,52 @@ class App:
         self.term.pause()
         return True
 
+    def not_mine(self, entry: Entry, ready: Ready | None = None) -> bool:
+        """Leave it to the author, and say if it should not have been asked at all."""
+        term, person = self.term, needs_person(entry, ready)
+        self.current(entry)
+        term.say("Not yours to decide or do. What fits?", "")
+        if person:
+            term.say("[1] is not offered: only you can do this step, or it is not clear that anyone else can.",
+                     "[2] Find a way without me, or explain why it needs me.")
+        else:
+            term.say("[1] You decide: its author makes this choice.",
+                     "[2] You could already decide this: the same, and its author learns that it did not have to ask.")
+        term.say("", bold(("[2]" if person else "[1] or [2]") + "   [any other key] back"))
+        key = term.key(fresh=True)
+        if key not in (("2",) if person else ("1", "2")):
+            return False
+        remark = ""
+        while True:
+            self.page(entry)
+            term.say(bold("Find a way without me, or explain why it needs me." if person else
+                          "You could already decide this." if key == "2" else "You decide."),
+                     *left_rows(entry, person, term.width))
+            if remark:
+                term.say("Your remark:")
+                term.quote(remark)
+            term.say("", bold("[y] take it off the list   [r] " + ("change the remark" if remark else "add a remark")
+                              + "   [n] back"))
+            answer = term.key(fresh=True)
+            if answer in ("n", "N", "q", "back", "quit"):
+                term.say("Nothing was recorded.")
+                term.pause()
+                return False
+            if answer == "r":
+                typed = term.line("Your remark, q goes back > ", paste=True)
+                if len(typed) > 600:
+                    term.say("It was not taken: it is longer than 600 characters.")
+                    term.pause()
+                else:  # the page shows it as it will be kept
+                    remark = shell.mask(typed) or remark
+            elif answer in ("y", "Y"):
+                break
+        self.store.delegate(entry, person=person, could_have=key == "2" and not person, remark=remark)
+        term.say("Recorded. It is off the list, and its author sees this.",
+                 "Until its author takes it, you can take it back: u on the list.")
+        term.pause()
+        return True
+
     def ask(self, entry: Entry, place: int | None = None) -> bool:
         term = self.term
         if entry.open_question and not term.yes("Your last question has no answer yet. Ask another one?"):
@@ -1027,7 +1094,41 @@ def entry_keys(entry: Entry, can_run: bool) -> list[str]:
         keys.append("[c] copy")
     if entry.kind != "decide":
         keys.append("[h] done by hand")
-    return [*keys, "[s] skip", "[a] ask", "[q] back"]
+    return [*keys, "[s] skip", "[m] not mine", "[a] ask", "[q] back"]
+
+
+_PERSON = re.compile(r"(?i)\b(?:yubikey|(?:security|hardware|private) key|passwords?|passphrases?|2fa|(?:one-time|verification) code"
+                     r"|fingerprint|sign(?:s|ed|ing|ature)?|sign-?in|log ?-?in|sudo)\b|\bPIN\b")
+_NO_WAY_BACK = re.compile(r"(?i)\W*(?:(?:there is )?no(?:ne|t possible)?\b(?! need)|(?:it |this )?(?:can\s?not|can't)\b|irreversible|gone\b)")
+
+
+def needs_person(entry: Entry, ready: Ready | None = None) -> bool:
+    """Whether only the user can do this step. Where that is not clear, yes: then nothing is handed over."""
+    if entry.kind == "decide":
+        return False
+    if entry.kind in ("sign", "sign-in") or entry.action and (ready is None or ready.action.needs_key):
+        return True
+    steps = (part for step in entry.steps for part in (step["say"], step.get("run", "")))
+    return any(_PERSON.search(part) for part in (entry.title, entry.why, entry.expected, *steps))
+
+
+def left_rows(entry: Entry, person: bool, width: int) -> list[str]:
+    """What leaving it to the author means, before the user agrees."""
+    if person:
+        return [*text.wrap("Its author has to find a way without you, or explain why it needs you. Until then it is not done.",
+                           width), *text.wrap("This approves nothing.", width)]
+    rows = []
+    if entry.kind == "decide":
+        best = next(o for o in entry.options if o.get("recommended"))  # every decision has exactly one
+        rows = ["Its author recommends:", *foreign_rows(f"{best['label']}: {best['outcome']}", width)]
+    else:
+        rows = text.wrap("Its author chooses whether and how to do it.", width)
+    rows += [bold(row) for row in text.wrap(LIMIT, width)]
+    if _NO_WAY_BACK.match(text.clean(entry.way_back)):
+        rows += [bold("There is no way back: what it changes is gone for good. Its author says:")]
+    else:
+        rows += ["The way back"]
+    return rows + foreign_rows(entry.way_back, width)
 
 
 def question_rows(entry: Entry, width: int) -> list[str]:
@@ -1107,11 +1208,11 @@ def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = No
     return lines
 
 
-def settled_lines(found: list[tuple[Entry, str]], width: int) -> list[str]:
+def settled_lines(found: list[tuple[Entry, str]], width: int, first: int = 1) -> list[str]:
     if not found:
         return ["Nothing left the list without you in the last 7 days."]
     lines = [bold("Left the list without you in the last 7 days"), ""]
-    for number, (entry, note) in enumerate(found, 1):
+    for number, (entry, note) in enumerate(found, first):
         lines += [*quote(f"{number}. {entry.title}", width), *map(dim, quote(f"   Name: {entry.key}. {note}", width)), ""]
     return lines[:-1]
 
