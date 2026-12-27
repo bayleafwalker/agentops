@@ -39,6 +39,23 @@ that an edit to an instruction file updates an already-running session's context
 Normal task closeouts provide the dogfood assessment; a separate benchmark or
 telemetry project is not required.
 
+### Skills every session has
+
+`agentops user-skills install` (first with `--dry-run`) links the shared skills, now
+`before-asking-the-user`, from `user-skills/` in the main
+checkout into the folder where each tool looks
+for a user's skills. `agentops user-skills remove` takes the links away again. Run it
+once per host, and again only when a skill is added to the list; a changed skill
+arrives with the checkout.
+
+- Claude Code reads `~/.claude/skills`, Codex `~/.agents/skills`, and OpenCode both of
+  these and `~/.config/opencode/skills`.
+- Codex 0.176 and later shows the model only the names of skills, no descriptions. So
+  the name must say when to use the skill, and `outcome-routing.md` points to it.
+- A sandbox that shows OpenCode only `~/.config/opencode` still has the skill if it
+  resolves links there, but no `agentops` command. The skill then says to put the
+  request in the final message.
+
 ### Dispatch run CLI rollout
 
 `agentops dispatch run` is delivered as `scripts/dispatch_run.py` through the
