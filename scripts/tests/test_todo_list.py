@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 
 import pytest
-import todo_support as support
-from operator_todo import entry as entries, screen, text
-from operator_todo.entry import EntryError
-from operator_todo.store import Unreachable
-from test_todo import Screenplay, ending, world  # noqa: F401 - world is the fixture
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import todo_support as support  # noqa: E402
+from operator_todo import entry as entries, screen, text  # noqa: E402, F401
+from operator_todo.entry import EntryError  # noqa: E402, F401
+from operator_todo.store import Unreachable  # noqa: E402, F401
+from test_todo import Screenplay, ending, world  # noqa: E402, F401
 
 BY_HAND = {"action": None, "steps": [{"say": "Do it."}]}
 
