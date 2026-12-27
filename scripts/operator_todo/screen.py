@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import select
 import shutil
 import signal
@@ -19,7 +20,10 @@ import sys
 import termios
 import time
 import tty
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +83,7 @@ class Terminal:
     def __init__(self) -> None:
         self.simple = os.environ.get("TERM", "dumb") in ("", "dumb")
         self.colour = not self.simple and "NO_COLOR" not in os.environ
+        self.ahead = b""  # typed after the end of a line that was read together with it
 
     @property
     def width(self) -> int:
@@ -143,6 +148,19 @@ class Terminal:
         return ("Copied, if your terminal allows it; it gives no answer. "
                 "If pasting brings something else, select the command with the mouse.")
 
+    @contextmanager
+    def echo(self, on: bool) -> Iterator[None]:
+        """Keys pressed while the tool draws must not appear on the page; what a command asks for must."""
+        fd = sys.stdin.fileno()
+        before = termios.tcgetattr(fd)
+        ours = termios.tcgetattr(fd)
+        ours[3] = ours[3] | termios.ECHO if on else ours[3] & ~termios.ECHO
+        termios.tcsetattr(fd, termios.TCSANOW, ours)
+        try:
+            yield
+        finally:
+            termios.tcsetattr(fd, termios.TCSANOW, before)
+
     def key(self, *, fresh: bool = False) -> str:
         """One key. `fresh` first throws away what was typed before the question was shown."""
         fd = sys.stdin.fileno()
@@ -151,7 +169,8 @@ class Terminal:
             tty.setcbreak(fd, termios.TCSANOW)
             if fresh:
                 termios.tcflush(fd, termios.TCIFLUSH)
-            raw = os.read(fd, 1)
+                self.ahead = b""
+            raw, self.ahead = (self.ahead[:1], self.ahead[1:]) if self.ahead else (os.read(fd, 1), b"")
             if raw == b"\x1b" and select.select([fd], [], [], 0.05)[0]:
                 raw += os.read(fd, 8)
         finally:
@@ -161,16 +180,54 @@ class Terminal:
         return _KEYS.get(raw, raw.decode(errors="replace") if raw[:1] != b"\x1b" else "")
 
     def line(self, prompt: str) -> str:
-        """One typed line; empty means: changed my mind."""
+        """One typed line. Only q, Esc, Ctrl-C or Ctrl-D go back, as ""; an empty line asks again."""
+        while True:
+            try:
+                raw = self._read_line(prompt)
+            except KeyboardInterrupt:
+                raw = b""
+            answer = text.clean(raw.decode(errors="replace").rstrip("\n")).strip()
+            if raw[-1:] in (b"", b"\x1b") or answer in ("q", "Q"):
+                self.say("")
+                return ""
+            if answer:
+                return answer
+            self.say("Nothing was typed. Type an answer, or q to go back.")
+
+    def _read_line(self, prompt: str) -> bytes:
+        fd = sys.stdin.fileno()
+        before = termios.tcgetattr(fd)
+        ours = termios.tcgetattr(fd)
+        ours[3] |= termios.ECHO
+        ours[6][termios.VEOL] = b"\x1b"  # the terminal's own line editing, but Esc ends the line too
+        termios.tcsetattr(fd, termios.TCSANOW, ours)
         try:
-            return text.clean(input(prompt)).strip()
-        except (EOFError, KeyboardInterrupt):
-            self.say("")
-            return ""
+            sys.stdout.write(prompt + self.ahead.partition(b"\n")[0].decode(errors="replace"))
+            sys.stdout.flush()
+            data, self.ahead = self.ahead.replace(b"\r", b"\n"), b""
+            while not (end := re.search(rb"[\n\x1b]", data)):
+                more = os.read(fd, 4096)
+                if not more:
+                    return b""
+                data += more.replace(b"\r", b"\n")
+            if data[end.start():] == b"\x1b":  # an arrow key also starts with Esc
+                tty.setcbreak(fd, termios.TCSANOW)
+                if select.select([fd], [], [], 0.05)[0]:
+                    termios.tcflush(fd, termios.TCIFLUSH)
+                    self.say("", "Arrow and function keys do not work here. Type it again.")
+                    return b"\n"
+            self.ahead = data[end.end():]
+            return data[:end.end()]
+        finally:
+            termios.tcsetattr(fd, termios.TCSANOW, before)
 
     def yes(self, question: str) -> bool:
-        self.say("", question + "  [y] yes   [any other key] no")
-        return self.key(fresh=True) in ("y", "Y")
+        while True:
+            self.say("", question + "  [y] yes   [n] no")
+            key = self.key(fresh=True)
+            if key in ("y", "Y", "n", "N", "q", "back", "quit"):
+                return key in ("y", "Y")
+            self.say("Press y or n.")
 
     def pause(self) -> None:
         self.say("", dim("Press a key to go on."))
@@ -208,16 +265,24 @@ class App:
         self.news: list[tuple[str, str, str]] = []
         self.show_later = False
         self.place = 0
+        self.notice = ""  # why the last key did nothing, shown once
+        self.last_run = ""
 
     # The list
 
     def run(self) -> int:
+        with self.term.echo(False):
+            return self._loop()
+
+    def _loop(self) -> int:
         self.term.say("Reading the list...")
         self.refresh()
         while True:
             shown = self.visible()
             self.place = min(self.place, max(len(shown) - 1, 0))
             self.draw_list(shown)
+            self.notice = ""
+            before = self.place
             key = self.term.key()
             if key in ("q", "quit", "back"):
                 return 0
@@ -228,7 +293,7 @@ class App:
             elif key in ("page up", "page down"):
                 step = max((self.term.height - 10) // 3, 1)
                 self.place = min(max(self.place + (step if key == "page down" else -step), 0), max(len(shown) - 1, 0))
-            elif key == "l":
+            elif key == "l" and any(e.later for e in self.entries):
                 self.show_later = not self.show_later
             elif key == "r":
                 self.term.say("Reading the list...")
@@ -240,6 +305,14 @@ class App:
                 if number:
                     self.place = number - 1
                     self.open(shown[self.place])
+                else:
+                    self.notice = "There is no entry with that number, so nothing was opened."
+                continue
+            else:
+                self.notice = ("Nothing is put off until later." if key == "l" else "There is no entry to open."
+                               if key == "enter" else "That key does nothing here.")
+            if key in ("up", "down", "page up", "page down") and self.place == before:
+                self.notice = "There is nothing more in that direction."
 
     def number(self, typed: str, most: int) -> int:
         """A number of any length: wait for more digits only while one could follow."""
@@ -310,7 +383,7 @@ class App:
         keys = ["up/down choose", "number or Enter open"] if shown else []
         if later:
             keys.append("l hide later" if self.show_later else f"l show {later} for later")
-        after += ["", *map(dim, text.wrap(" / ".join([*keys, "r read again", "q quit"]), width))]
+        after += ["", *([bold(self.notice)] if self.notice else []), *map(dim, text.wrap(" / ".join([*keys, "r read again", "q quit"]), width))]
         self.term.clear()
         self.term.say(*list_lines(self.entries, width, shown=shown, place=self.place,
                                   room=self.term.height - 1 - len(after)), *after)
@@ -328,7 +401,7 @@ class App:
                 ready = self.library.prepare(entry.action)
             except (ActionError, OSError) as exc:
                 problem = str(exc)
-        top, self.last_run = 0, ""
+        top, self.last_run, moved_from = 0, "", None
         while True:
             can_run = entry.kind == "decide" or bool(ready and ready.action.run)
             keys = ["[d] decide" if entry.kind == "decide" else "[d] do it now"] if can_run else []
@@ -338,15 +411,23 @@ class App:
                 keys.append("[h] done by hand")
             keys += ["[s] skip", "[a] ask", "[q] back"]
             top, up, down = self.draw_entry(entry, ready, problem, keys, top)
+            if top == moved_from:
+                self.notice = "There is nothing more in that direction."
+                self.draw_entry(entry, ready, problem, keys, top)
+            self.notice, moved_from = "", None
             key = self.term.key()
             if key in ("q", "quit", "back"):
                 return
             if key in ("up", "down", "page up", "page down"):
+                moved_from = top
                 top += {"up": -1, "down": 1, "page up": -up, "page down": down}[key]
                 continue
             step = {"d": self.do, "h": self.by_hand, "s": self.skip, "a": self.ask, "c": self.copy,
                     "r": self.run_step}.get(key)
-            if step is None or not any(k.startswith(f"[{key}]") for k in keys):
+            if entry.kind == "decide" and key.isascii() and key.isdigit() and 1 <= int(key) <= len(entry.options):
+                step = partial(self.decide, chosen=int(key))
+            elif step is None or not any(k.startswith(f"[{key}]") for k in keys):
+                self.notice = why_not(entry, key)
                 continue
             self.page(entry)
             try:
@@ -376,7 +457,7 @@ class App:
         """
         width = self.term.width
         head = entry_head(entry, width)
-        foot = ["", *([self.last_run] if self.last_run else []), *map(bold, text.wrap("  ".join(keys), width))]
+        foot = ["", *(map(bold, text.wrap(self.notice, width)) if self.notice else []), *([self.last_run] if self.last_run else []), *map(bold, text.wrap("  ".join(keys), width))]
         body = entry_lines(entry, width, ready=ready, problem=problem)
         tall = [self.term.rows(row) for row in body]
         room = max(self.term.height - 2 - len(head) - len(foot), 3)
@@ -407,9 +488,13 @@ class App:
         if len(commands) > 1:
             for count, command in enumerate(commands, 1):
                 self.term.say(*command_rows(command, self.term.width, f"Command {count}, NOT REVIEWED"))
-            number = self.term.line(f"Which one? 1 to {len(commands)} > ")
-        if not (number.isascii() and number.isdigit() and 1 <= int(number) <= len(commands)):
-            return None
+            while True:
+                number = self.term.line(f"Which one? 1 to {len(commands)}, q goes back > ")[:9]
+                if not number:
+                    return None
+                if number.isascii() and number.isdigit() and 1 <= int(number) <= len(commands):
+                    break
+                self.term.say("There is no command with that number.")
         command = commands[int(number) - 1]
         odd = text.odd_characters(command)
         if odd:
@@ -456,16 +541,15 @@ class App:
             return False
         self._current(entry)
         say("", dim("-" * min(term.width, 60)))
-        modes = termios.tcgetattr(sys.stdin.fileno())
         before = signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl-C is for the command
         try:
-            code = subprocess.run(["bash", "-c", command], cwd=place, check=False).returncode
+            with term.echo(True):
+                code = subprocess.run(["bash", "-c", command], cwd=place, check=False).returncode
             result = f"exit status {code}" if code >= 0 else f"stopped by signal {-code}"
         except OSError as exc:
             result = f"it could not start: {exc.strerror}"
         finally:
             signal.signal(signal.SIGINT, before)
-            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, modes)
         self.last_run = f"The last command ended: {result}."
         say(dim("-" * min(term.width, 60)), bold(self.last_run),
             "Nothing is recorded yet. When the whole entry is done, press [h] there.")
@@ -497,6 +581,8 @@ class App:
             say("The check says it is already done:")
             term.quote(outcome.detail or "the check passes")
             if entry.failed and not term.yes("The last try failed. Take it off the list as done?"):
+                say("Nothing was recorded.")
+                term.pause()
                 return False
             self.store.done(entry, f"Already done: {outcome.detail or 'the check passes'} ({ready.source()})",
                             by_user=True)
@@ -548,7 +634,8 @@ class App:
         self.store.start(entry)
         say("", dim("-" * min(width, 60)))
         try:
-            code, trouble = actions.run(ready), ""
+            with term.echo(True):
+                code, trouble = actions.run(ready), ""
         except ActionError as exc:
             code, trouble = -1, str(exc)
         say(dim("-" * min(width, 60)), "Checking the result...")
@@ -591,25 +678,32 @@ class App:
             outcome = actions.check(ready)
         return outcome
 
-    def decide(self, entry: Entry) -> bool:
-        self.term.say(*option_rows(entry, self.term.width), "",
-                      "Type the number of your choice, or your own answer. Empty goes back.")
-        answer = self.term.line("> ")
-        if not answer:
-            return False
-        if answer.isascii() and answer.isdigit():
-            if not 1 <= int(answer) <= len(entry.options):
-                self.term.say("There is no such number.")
-                self.term.pause()
+    def decide(self, entry: Entry, chosen: int = 0) -> bool:
+        term, say = self.term, self.term.say
+        if not chosen:
+            say(*option_rows(entry, term.width), "",
+                "Type the number of your choice, or your own answer. q goes back.")
+        while not chosen:
+            answer = term.line("> ")
+            if not answer:
                 return False
-            answer = text.clean(entry.options[int(answer) - 1]["label"])
-        self.term.say("", "Your decision:")
-        self.term.quote(answer)
-        if not self.term.yes("Record it?"):
+            if not (answer.isascii() and answer.isdigit()):
+                break
+            if 1 <= int(answer[:9]) <= len(entry.options):
+                chosen = int(answer[:9])
+            else:
+                say(f"There is no option {answer[:9]}. Type another number, or q to go back.")
+        if chosen:
+            answer = text.clean(entry.options[chosen - 1]["label"])
+        say("", "Your decision:")
+        term.quote(answer)
+        if not term.yes("Record it?"):
+            say("Nothing was recorded.")
+            term.pause()
             return False
         self.store.done(entry, f"Decision: {answer}", by_user=True)
-        self.term.say("Recorded. Work that waited for it can go on.")
-        self.term.pause()
+        say("Recorded. Work that waited for it can go on.")
+        term.pause()
         return True
 
     def by_hand(self, entry: Entry) -> bool:
@@ -638,6 +732,8 @@ class App:
             term.quote(entry.expected)
         if not proof:
             if not term.yes("Record it as done on your word?"):
+                say("Nothing was recorded.")
+                term.pause()
                 return False
             proof = "Done by hand, on the user's word; not checked."
         self.store.done(entry, proof, by_user=True)
@@ -646,31 +742,32 @@ class App:
         return True
 
     def skip(self, entry: Entry) -> bool:
-        self.term.say("Until when? For example 3d, 2w, friday or 2027-01-31. Type never to drop it.")
-        answer = self.term.line("> ")
-        if not answer:
-            return False
-        if answer.casefold() == "never":
-            reason = self.term.line("Why not? (the author will see this) > ")
-            if not reason:
+        say = self.term.say
+        say("Until when? For example 3d, 2w, friday or 2027-01-31. Type never to drop it. q goes back.")
+        while True:
+            answer = self.term.line("> ")
+            if not answer:
                 return False
-            self.store.close_for_good(entry, reason)
-            self.term.say("Dropped. It will not come back without a new reason.")
-        else:
+            if answer.casefold() == "never":
+                reason = self.term.line("Why not? The author will see this. q goes back. > ")
+                if not reason:
+                    return False
+                self.store.close_for_good(entry, reason)
+                say("Dropped. It will not come back without a new reason.")
+                break
             when = text.until(answer)
-            if when is None:
-                self.term.say("That is not a day in the future that I understand. Nothing changed.")
-                self.term.pause()
-                return False
-            self.store.later(entry, text.stamp(when))
-            self.term.say(f"It comes back on {text.day(when)}.")
+            if when is not None:
+                self.store.later(entry, text.stamp(when))
+                say(f"It comes back on {text.day(when)}.")
+                break
+            say("That is not a day in the future that I understand. Try again, or q to go back.")
         self.term.pause()
         return True
 
     def ask(self, entry: Entry) -> bool:
         if entry.open_question and not self.term.yes("Your last question has no answer yet. Ask another one?"):
             return False
-        self.term.say("What do you want to know? The answer will appear at this entry.")
+        self.term.say("What do you want to know? The answer will appear at this entry. q goes back.")
         question = self.term.line("> ")
         if not question:
             return False
@@ -681,6 +778,22 @@ class App:
 
 
 # Drawing
+
+def why_not(entry: Entry, key: str) -> str:
+    """Why a key does nothing on the page of this entry."""
+    if entry.kind == "decide":
+        if key.isdigit():
+            return f"There is no option {key}."
+        if key in ("enter", "h"):
+            return "This is a decision: press the number of an option, or d to type your own answer."
+    if key == "d":
+        return "There is no reviewed action to run here. Do it by hand, then press h."
+    if key in ("c", "r"):
+        return "This entry has no command to copy or run."
+    if key.isdigit():
+        return "A number opens an entry on the list. Go back with q first."
+    return ("Enter" if key == "enter" else "That key") + " does nothing here. The keys below do."
+
 
 def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = None, place: int | None = None,
                room: int = 0) -> list[str]:

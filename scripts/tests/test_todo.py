@@ -424,7 +424,7 @@ def test_by_hand_without_a_check_is_on_the_users_word(world):
     world.add(action=None, steps=[{"say": "Open the tap.", "run": "tap --open"}])
     play = Screenplay(world).until("q quit").press("\r").until("NOT REVIEWED").until("tap --open").until("[h]")
     assert "[d]" not in play.seen
-    play.press("dh").until("on your word?").press("n").until("[h]").press("h")
+    play.press("dh").until("on your word?").press("n").until("Nothing was recorded.").press(" ").until("[h]").press("h")
     play.until("on your word?").press("y").until("Recorded as done.").press(" ").until("q quit").press("q").end()
     assert "not checked" in ending(world)["note"]
 
@@ -814,7 +814,7 @@ def test_the_last_day_of_the_calendar_can_be_drawn_and_typed(world, zone):
     assert play.end() == 0
     assert world.add(key="second", title="Second") == 0
     play = Screenplay(world, env={"TZ": zone}).until("q quit").press("\r").until("[q] back").press("s")
-    play.until("> ").press("9999-12-31\r").until("Press a key").press(" ").until("[q] back").press("q").until("q quit")
+    play.until("> ").press("9999-12-31\r").until("Try again").until("> ").press("q\r").until("[q] back").press("q").until("q quit")
     assert play.press("q").end() == 0
 
 
@@ -952,3 +952,60 @@ def test_a_command_that_changed_while_it_was_read_does_not_run(world, monkeypatc
     with pytest.raises(StoreError, match="changed"):
         app.run_step(entry)
     assert not mark.exists()
+
+
+def decision(world):
+    assert world.add(kind="decide", action=None, options=[
+        {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}]) == 0
+
+
+def test_enter_after_the_key_does_not_close_the_question(world):
+    decision(world)
+    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press("d\r").until("Nothing was typed.")
+    play.press("9\r").until("There is no option 9").press("q\r").until("[d] decide")
+    assert play.press("qq").end() == 0 and len(world.load()) == 1
+
+
+@pytest.mark.parametrize("keys", ["d\r2\r", "2"])
+def test_a_decision_with_quick_keys_or_its_number(world, keys):
+    decision(world)
+    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press(keys).until("| Mint")
+    play.until("Record it?").press("\r").until("Press y or n.").until("Record it?").press("y").until("Recorded.")
+    assert play.press(" ").until("Nothing waits").press("q").end() == 0
+    assert ending(world)["note"] == "Decision: Mint"
+
+
+def test_everything_typed_at_once_still_waits_for_the_confirmation(world):
+    decision(world)
+    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press("d\r2\ry").until("Record it?")
+    play.press("n").until("Nothing was recorded.").press(" ").until("[d] decide").press("qq").end()
+    assert len(world.load()) == 1
+
+
+@pytest.mark.parametrize("key,asks", [("s", "Until when?"), ("a", "What do you want to know?")])
+def test_only_q_or_esc_leaves_a_question(world, key, asks):
+    assert world.add() == 0
+    play = Screenplay(world).until("q quit").press("\r").until("[q] back")
+    for back in ("q\r", "\x1b", "half an ans\x1b"):
+        play.press(key + "\r").until(asks).until("Nothing was typed.").press("\x1b[A").until("do not work here")
+        play.until("> ").press(back).until("[q] back")
+    assert play.press("qq").end() == 0
+    assert len(world.load()) == 1 and not world.load()[0].questions
+
+
+def test_no_key_is_silent(world):
+    decision(world)
+    play = Screenplay(world).until("q quit").press("x").until("That key does nothing here.").until("q quit")
+    for key, says in (("k", "nothing more"), ("l", "Nothing is put off"), ("7", "no entry with that number")):
+        play.press(key).until(says).until("q quit")
+    play.press("\r").until("[q] back")
+    for key, says in (("\r", "This is a decision"), ("h", "This is a decision"), ("5", "no option 5"), ("c", "no command"),
+                      ("j", "nothing more"), ("k", "nothing more"), ("z", "That key does nothing here")):
+        play.press(key).until(says).until("[q] back")
+    play.press("qq").end()
+    assert world.add(key="second", action=None, steps=[{"say": "Look."}], kind="look", by="2099-01-01") == 0
+    first = "1" if world.load()[0].key == "second" else "2"
+    play = Screenplay(world).until("q quit").press(first).until("[h] done by hand")
+    for key, says in (("d", "no reviewed action"), ("\r", "Enter does nothing"), ("1", "opens an entry on the list")):
+        play.press(key).until(says).until("[q] back")
+    assert play.press("qq").end() == 0

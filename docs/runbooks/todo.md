@@ -25,6 +25,7 @@ Open an entry with its number or Enter, then:
 | Key | What happens |
 | --- | --- |
 | `d` | Checks that it is still needed, shows exactly what will run and where, runs it when you press Enter, checks the result and records it. For a decision: choose an option or type your own answer. |
+| `1` to `6` | On a decision: choose that option. It asks before it records. |
 | `h` | You did it by hand. The check runs. Without a check it asks for your word, and records that it was not checked. |
 | `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason. |
 | `a` | Ask a question. The answer appears at the same entry. |
