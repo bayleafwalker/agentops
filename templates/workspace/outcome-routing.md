@@ -54,6 +54,12 @@ plan or separate benchmark project is required to start using this practice.
   for recurring workflow problems. The [strategy record](../../docs/dispatch/assessments/2026-11-15-workflow-feedback.md)
   distinguishes implemented guidance from pending runtime and project rollout.
 
+## Before anything goes to the user (operator direction, 2026-12-27)
+
+- Before you ask the user for something, say that work waits on them, or end with a
+  step left for them, load the `before-asking-the-user` skill. It says what to decide
+  yourself and how to raise the rest so that it is kept and can be done quickly.
+
 ## Waiting on CI (operator direction, 2026-12-11)
 
 - Never end a turn on "CI is queued" or "CI is running" with nothing to bring the
