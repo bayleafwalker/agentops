@@ -306,6 +306,8 @@ def badge(entry: Entry) -> str:
         return "you asked, no answer yet"
     if entry.failed:
         return "last try failed"
+    if entry.blanks:
+        return "incomplete"
     if entry.doubt:
         return "probably not needed" if entry.doubt["reason"].startswith("Probably") else "may be out of date"
     if entry.at_step:
@@ -490,33 +492,28 @@ class App:
             self.notice = f"{len(hits)} entries fit; one is chosen. Find again for the next one."
 
     def close_finished(self) -> None:
-        """Entries whose reviewed check already passes leave the list, with the evidence."""
-        candidates = [e for e in self.entries if e.action]
+        """Entries that wait only for the check of their reviewed action: the same rule as in the sweep.
+
+        Other conditions need the network and are left to the sweep and to opening the entry.
+        """
+        candidates = [e for e in self.entries if e.action and all("action_check" in c for c in settled.conditions(e))]
         if not candidates:
             return
         self.term.say("Checking what is already done...")
+        sources = settled.Sources(self.library)
         with ThreadPoolExecutor(4) as pool:
-            for entry, (ready, outcome) in zip(candidates, pool.map(self._quiet_check, candidates)):
-                # After a failed or unfinished try a passing check is not enough; the user decides then.
-                if ready is None or outcome.state != "done" or entry.failed or entry.started:
+            for entry, answer in zip(candidates, pool.map(lambda e: settled.ask(e, sources), candidates)):
+                verdict = settled.conclude(entry, answer)
+                if verdict.doubt:
+                    entry.doubt = {"reason": verdict.doubt, "at": text.stamp(text.now())}
+                if not verdict.settled:
                     continue
-                evidence = outcome.detail or "the check passes"
                 try:
-                    self.store.done(entry, f"Already done, found by the check of: {ready.what()} "
-                                           f"Result: {evidence} ({ready.source()})", by_user=False)
+                    self.store.settle(entry, verdict.settled)
                 except StoreError:
                     continue
                 self.entries.remove(entry)
-                self.news.append((ready.what(), entry.title, evidence))
-
-    def _quiet_check(self, entry: Entry) -> tuple[Ready | None, Outcome]:
-        try:
-            ready = self.library.prepare(entry.action or {})
-            if ready.action.auto_check:
-                return ready, actions.check(ready)
-        except Exception:  # one bad action must not stop the list; its own page says what is wrong
-            pass
-        return None, Outcome("unknown", "")
+                self.news.append((answer.effect, entry.title, answer.seen))
 
     def draw_list(self, shown: list[Entry]) -> None:
         width = self.term.width
@@ -1157,6 +1154,8 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
         part("Its reviewed action", f"{entry.action['id']} of {entry.action['repo']}" + (f" ({given})" if given else ""))
         if problem:
             part("It cannot run now", problem)
+    if entry.blanks:
+        lines += [*text.wrap(f"Incomplete: its author left this blank: {', '.join(entry.blanks)}", width), ""]
     if entry.doubt:
         part("Look again before you start", entry.doubt["reason"])
     if entry.again:

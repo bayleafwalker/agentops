@@ -36,16 +36,22 @@ _REPO = r"(?:github|forgejo):[A-Za-z0-9_][\w.-]*/[A-Za-z0-9_][\w.-]*"
 _VERSION = r"\d+(?:\.\d+){0,3}"
 _TOOL = r"[a-z0-9][a-z0-9_-]{0,63}"
 _HOST = r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}"
-_BY_EYE = ("decide", "look")
+_USERS_OWN = ("decide", "look", "sign")  # only the user can say that these are done
+_PROOF = ("release", "installed", "file", "action_check")  # what the step brings about, seen directly
 FORMS = ('{"item_closed": 12}; {"pull_request": "github:owner/name#12"}, with "is": "closed" if closing it is enough; '
+         'these two only mark the entry, unless "proves" says why this shows that the step was done; '
          '{"release": "github:owner/name", "at_least": "1.2.0"}, with "tag_prefix" if tags have one other than v; '
          '{"installed": "uv-tool", "at_least": "1.2.0", "host": "workstation"}; '
          '{"file": "~/status.json", "host": "workstation"}, with "json": "/disk/ok" and "equals": true for a value in it; '
          '{"action_check": true} for the check of its own action; or {"cannot_check": "why no program can tell"}')
 
 
-def parse(value: Any, *, has_action: bool = False) -> list[dict[str, Any]]:
-    """The conditions, all of which must hold. Raises ValueError with words for the author."""
+def parse(value: Any, *, has_action: bool = False, stored: bool = False) -> list[dict[str, Any]]:
+    """The conditions, all of which must hold. Raises ValueError with words for the author.
+
+    Blanks from the example are refused, but a `stored` entry with one stays readable.
+    """
+    blank = r"\s*" if stored else r"\s*(?:<[^<>]+>)?\s*"
     rows = value if isinstance(value, list) else [value]
     if not 1 <= len(rows) <= 4:
         raise ValueError("needs one to four conditions")
@@ -55,8 +61,8 @@ def parse(value: Any, *, has_action: bool = False) -> list[dict[str, Any]]:
         kind = next((k for k in ("item_closed", "pull_request", "release", "installed", "file", "action_check",
                                  "cannot_check") if k in row), None)
         rules: dict[str, Any] = {
-            "item_closed": {"item_closed": int},
-            "pull_request": {"pull_request": _REPO + r"#[1-9]\d{0,8}", "is?": "merged|closed"},
+            "item_closed": {"item_closed": int, "proves?": r"(?s).{1,300}"},
+            "pull_request": {"pull_request": _REPO + r"#[1-9]\d{0,8}", "is?": "merged|closed", "proves?": r"(?s).{1,300}"},
             "release": {"release": _REPO, "at_least": _VERSION, "tag_prefix?": r"[\w./@+-]{0,60}"},
             "installed": {"installed": _TOOL, "at_least": _VERSION, "host": _HOST},
             "file": {"file": r"(?:~/|/)[^\x00-\x1f\x7f]{1,500}", "host": _HOST, "json?": r"(?:/[^/\x00-\x1f\x7f]{1,100}){1,10}",
@@ -79,7 +85,7 @@ def parse(value: Any, *, has_action: bool = False) -> list[dict[str, Any]]:
                 fine = given is True and has_action
             else:
                 fine = isinstance(given, str) and re.fullmatch(rule, given) is not None and \
-                    text.clean(given, multiline=True) == given and not re.fullmatch(r"\s*(?:<[^<>]+>)?\s*", given)
+                    text.clean(given, multiline=True) == given and not re.fullmatch(blank, given)
             if not fine:
                 raise ValueError(f"has a `{name.rstrip('?')}` that does not fit")
         if ("json" in row) != ("equals" in row):
@@ -92,6 +98,10 @@ def parse(value: Any, *, has_action: bool = False) -> list[dict[str, Any]]:
 
 
 def describe(row: dict[str, Any]) -> str:
+    return _describe(row) + (f", and its author says why that proves it: {row['proves']}" if "proves" in row else "")
+
+
+def _describe(row: dict[str, Any]) -> str:
     if "item_closed" in row:
         return f"work item {row['item_closed']} is closed"
     if "pull_request" in row:
@@ -114,6 +124,8 @@ def describe(row: dict[str, Any]) -> str:
 class Answer:
     state: str
     words: str
+    effect: str = ""  # what a reviewed action does, in its own words
+    seen: str = ""    # and what its check saw
 
 
 def is_here(host: str) -> bool:
@@ -231,8 +243,9 @@ def _ask(row: dict[str, Any], entry: Entry, sources: Sources) -> Answer:
         if not ready.action.auto_check:
             return Answer("unknown", "its action does not allow the check to run by itself")
         outcome = actions.check(ready)
+        said = outcome.detail or ("the check passes" if outcome.state == "done" else outcome.state)
         return Answer({"done": "settled", "not-done": "open"}.get(outcome.state, "unknown"),
-                      f"the check of its reviewed action says: {outcome.detail or outcome.state}")
+                      f"the check of its reviewed action says: {said} ({ready.source()})", ready.what(), said)
     return Answer("unknown", describe(row))
 
 
@@ -257,9 +270,14 @@ def within(seconds: float, work: Callable[[], Any]) -> Any:
     return value
 
 
+def conditions(entry: Entry) -> list[dict[str, Any]]:
+    """What its author named, or else the check of its reviewed action."""
+    return entry.done_when or ([{"action_check": True}] if entry.action else [])
+
+
 def ask(entry: Entry, sources: Sources) -> Answer:
-    """All conditions of an entry together. Without any, the check of its action if that may run by itself."""
-    rows = entry.done_when or ([{"action_check": True}] if entry.action else [])
+    """All conditions of an entry together."""
+    rows = conditions(entry)
     if not rows:
         return Answer("unknown", "its author did not say how to tell")
     answers = []
@@ -275,7 +293,7 @@ def ask(entry: Entry, sources: Sources) -> Answer:
         some = [a for a in answers if a.state == state]
         if some:
             return Answer(state, "; ".join(a.words for a in some))
-    return Answer("settled", "; ".join(a.words for a in answers))
+    return Answer("settled", "; ".join(a.words for a in answers), *next(((a.effect, a.seen) for a in answers if a.effect), ()))
 
 
 # What follows from it
@@ -292,15 +310,31 @@ def busy(entry: Entry) -> bool:
     return bool(entry.started or entry.failed or entry.open_question or entry.kept or entry.at_step)
 
 
+def may_leave(entry: Entry) -> bool:
+    """The one rule for an entry whose conditions hold: may a program take it off, or only mark it?
+
+    A merged pull request or a closed work item is about other work. It counts only if the
+    author said why it shows that this step was done.
+    """
+    return (entry.kind not in _USERS_OWN and not busy(entry) and not entry.blanks
+            and any("proves" in row or any(kind in row for kind in _PROOF) for row in conditions(entry)))
+
+
+def conclude(entry: Entry, answer: Answer) -> Verdict:
+    """What an answer means for the entry, without asking anything else."""
+    if answer.state == "settled" and may_leave(entry):
+        return Verdict(settled=f"{answer.effect} {answer.words}".strip())
+    if answer.state in ("settled", "odd"):
+        return Verdict(doubt=f"Probably no longer needed: {answer.words}.")
+    return Verdict()
+
+
 def judge(entry: Entry, sources: Sources) -> Verdict:
     answer = ask(entry, sources)
-    if answer.state == "settled":
-        if entry.kind in _BY_EYE or busy(entry):
-            return Verdict(doubt=f"Probably no longer needed: {answer.words}.")
-        return Verdict(settled=answer.words)
+    verdict = conclude(entry, answer)
+    if verdict.settled or verdict.doubt:
+        return verdict
     unknown = answer.words if answer.state == "unknown" and "cannot_check" not in str(entry.done_when) else ""
-    if answer.state == "odd":
-        return Verdict(doubt=f"Probably no longer needed: {answer.words}.")
     # A closed work item is a reason to look again, not proof.
     default = sources.library.config.default_item if sources.library else None
     items = [i for i in entry.items if i != default][:8]

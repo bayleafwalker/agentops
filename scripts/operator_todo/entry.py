@@ -106,6 +106,7 @@ class Entry:
     answers: list[dict[str, Any]] = field(default_factory=list)
     # From the owner's record, not from the author:
     doubt: dict[str, str] | None = None  # why it may no longer be needed, and when that was seen
+    blanks: list[str] = field(default_factory=list)  # fields that hold only `<...>`, in a stored entry
     kept: bool = False  # the user brought it back, so no program takes it off again
     request_id: str = ""
     revision: int = 0
@@ -152,6 +153,7 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
     problems: list[str] = []
     if not isinstance(doc, dict):
         raise EntryError(["the entry must be a JSON object"])
+    blanks: list[str] = []
     extra = sorted(str(k) for k in set(doc) - _FIELDS)
     if extra:
         problems.append("unknown fields: " + ", ".join(text.clean(e) + alike(e, _FIELDS) for e in extra))
@@ -162,6 +164,8 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
             problems.append(missing or f"`{name}` is missing")
             return ""
         if _PLACEHOLDER.fullmatch(value):
+            blanks.append(name)
+        if _PLACEHOLDER.fullmatch(value) and not stored:
             problems.append(f"`{name}` still holds the text of the example")
         if len(value) > limit:
             problems.append(f"`{name}` is longer than {limit} characters")
@@ -257,7 +261,7 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
     done_when: list[dict[str, Any]] = []
     if "done_when" in doc:
         try:
-            done_when = settled.parse(doc["done_when"], has_action=bool(action))
+            done_when = settled.parse(doc["done_when"], has_action=bool(action), stored=stored)
         except ValueError as exc:
             problems.append(f"`done_when` {exc}. Its forms, or a list of them that must all hold: {settled.FORMS}")
     elif not stored:
@@ -272,7 +276,7 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
     return Entry(key=key, title=title, why=why, kind=kind, minutes=minutes, waiting=waiting, where=where,
                  precondition=precondition, expected=expected, way_back=way_back, items=items, by=by,
                  action=action, steps=steps, options=options, check=check, fresh_days=fresh_days,
-                 done_when=done_when, no_routine=no_routine)
+                 done_when=done_when, no_routine=no_routine, blanks=list(dict.fromkeys(blanks)))
 
 
 def _rows(value: Any, name: str, required: set[str], optional: set[str], most: int,
@@ -505,6 +509,7 @@ def as_json(entry: Entry) -> dict[str, Any]:
         "options": entry.options, "precondition": entry.precondition, "expected": entry.expected,
         "way_back": entry.way_back, "again": entry.again or None, "done_when": entry.done_when or None,
         "no_routine": entry.no_routine or None, "doubt": entry.doubt, "brought_back": entry.kept,
+        "left_blank": entry.blanks or None,
         "review_by": text.stamp(settled.review_by(entry)),
         "questions": [{"question": q["question"], "at": q["at"],
                        "answer": next((a["answer"] for a in entry.answers if a["to"] == q["revision"]), None)}
