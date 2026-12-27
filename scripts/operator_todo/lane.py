@@ -1,0 +1,154 @@
+"""What agents may do with the list: see what the user sees, and read what became of the entries.
+
+Nothing here writes, runs a command or starts a check. `view` draws with the code of the
+real pages on a terminal that has no keys.
+"""
+from __future__ import annotations
+
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from . import origin, screen, settled, text
+from .entry import Entry, from_snapshot
+from .store import Store
+
+MARK = "VIEW FOR AGENTS: what the user sees at the terminal. No key works here, and nothing is run or recorded."
+_STATUS = re.compile(r"exit status (\d{1,3})|\(code (\d{1,3})\)")
+
+
+class Paper(screen.Terminal):
+    """A terminal without keys that is as wide as asked and high enough for everything."""
+
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.simple, self.colour, self.wide = True, False, width
+
+    @property
+    def size(self) -> os.terminal_size:
+        return os.terminal_size((self.wide, 100_000))
+
+    def key(self, *, fresh: bool = False) -> str:
+        raise RuntimeError("a view has no keys")
+
+    def line(self, prompt: str, *, paste: bool = False) -> str:
+        raise RuntimeError("a view has no keys")
+
+
+def _app(store: Store, width: int) -> screen.App:
+    return screen.App(store, None, Paper(width))  # type: ignore[arg-type]  # without a library no action can be read
+
+
+def view_list(store: Store, width: int) -> None:
+    app = _app(store, width)
+    loaded = store.load()
+    app.entries, app.others, app.unreadable = loaded.entries, len(loaded.others), loaded.unreadable
+    app.give_numbers({})
+    app.term.say(MARK)
+    app.draw_list(app.visible())
+    if any(e.action for e in app.entries):
+        app.term.say("", "Not done here: when the user opens the list, the checks of reviewed actions run, "
+                         "and what is already done leaves the list.")
+    app.term.say("", "One entry: agentops todo view NAME")
+
+
+def view_entry(store: Store, entry: Entry, width: int) -> None:
+    app = _app(store, width)
+    entry.at_step = store.walk(entry)["at"]
+    app.warnings = settled.dry_check(entry)  # looks for files only
+    keys = screen.entry_keys(entry, False)
+    say = app.term.say
+    say(MARK)
+    app.draw_entry(entry, None, "", keys, 0)
+    say("")
+    if entry.action:
+        say("[d] do it now: offered as well if the reviewed action can be read from main and has something to run. "
+            "That is not looked up here. The user also sees there what the action does.")
+    for key, name in (("enter", "Enter"), ("d", "d"), ("c", "c"), ("h", "h")):
+        if not any(k.startswith(f"[{name}]") for k in keys) and not (key == "d" and entry.action):
+            say(f"[{name}] is not offered: {screen.why_not(entry, key)}")
+    if entry.kind == "decide":
+        say("", "After [d] the user sees:", *screen.question_rows(entry, app.term.width))
+    say("", "Not done here: when the user opens an entry, the list looks again whether it is still needed.",
+        "To press the keys yourself, on a throwaway copy: agentops todo practice ENTRY.json")
+
+
+# What became of the entries
+
+WHAT = {"decided": "decided", "done": "done", "settled": "settled by a program, not by the user", "dropped": "dropped",
+        "withdrawn": "withdrawn", "question": "the user asks, no answer yet", "failed": "a try failed",
+        "later": "put off", "doubt": "may no longer be needed"}
+
+
+def since(answer: str) -> datetime | None:
+    """`3d`, `12h`, `2w`, a day or a full time."""
+    match = re.fullmatch(r"(\d{1,4})\s*(h|d|w)", answer.strip().casefold())
+    if match:
+        return text.now() - timedelta(hours=int(match[1]) * {"h": 1, "d": 24, "w": 168}[match[2]])
+    try:
+        found = datetime.fromisoformat(answer.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (found if found.tzinfo else found.astimezone()).astimezone(timezone.utc)
+
+
+def results(store: Store, start: datetime, session: str = "") -> list[dict[str, Any]]:
+    """What happened since `start`, newest first. What still stands (a question, a wait, a doubt) is always told."""
+    rows: list[dict[str, Any]] = []
+
+    def row(entry: Entry, sessions: set[str], what: str, at: str, note: str, by: dict[str, str] | None,
+            **more: Any) -> None:
+        said = {r["session"] for r in entry.author.values()}
+        if session and session[:64] not in {s[:64] for s in sessions | said}:
+            return
+        rows.append({"key": entry.key, "title": text.clean(entry.title), "what": what, "at": at,
+                     "note": text.clean(note, multiline=True), "by": by, **more})
+
+    def status(note: str) -> int | None:
+        found = _STATUS.search(note.partition("\nOutput:\n")[0])
+        return int(found[1] or found[2]) if found else None
+
+    for entry in store.load().entries:
+        sessions = {d["session_id"] for d in entry.links}
+        asked = entry.open_question
+        if asked:
+            report = screen.FAILED_STEP.match(asked["question"])
+            row(entry, sessions, "failed" if report else "question", asked["at"], asked["question"], asked["by"],
+                **({"exit_status": status(asked["question"]), "step": int(report[1]), "waits_for_answer": True}
+                   if report else {}))
+        if entry.failed and text.parse_time(entry.failed["at"]) >= start:
+            row(entry, sessions, "failed", entry.failed["at"], entry.failed["note"], entry.failed["by"],
+                exit_status=status(entry.failed["note"]))
+        if entry.later:
+            row(entry, sessions, "later", "", "", None, until=entry.later)
+        if entry.doubt:
+            row(entry, sessions, "doubt", entry.doubt["at"], entry.doubt["reason"], None)
+    for snapshot in store.closed(start, "reported-performed", "verifying", "resolved", "declined", "withdrawn", "superseded"):
+        closed = from_snapshot(snapshot)
+        if closed is None:
+            continue
+        end = store.ending(snapshot)
+        if end["kind"] == "withdrawn" and "replaced by a corrected version" in end["note"]:
+            continue
+        row(closed, {d["session_id"] for d in snapshot["dependants"]}, end["kind"], end["at"], end["note"], end["by"])
+    return sorted(rows, key=lambda r: text.parse_time(r["at"]) if r["at"] else text.now(), reverse=True)
+
+
+def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
+    if not rows:
+        return ["Nothing happened in that time, and no question is open."]
+    lines: list[str] = []
+    for row in rows:
+        when = f", {text.ago(text.parse_time(row['at']))}" if row["at"] else ""
+        what = WHAT[row["what"]] + (f" until {text.day(text.parse_time(row['until']))}" if row.get("until") else "")
+        if row.get("exit_status") is not None:
+            what += f", exit status {row['exit_status']}"
+        lines += [f"{row['key']}: {what}{when}", *text.quote(row["title"], width)]
+        lines += text.quote(row["note"], width) if row["note"] else []
+        if row["by"]:
+            lines += text.wrap(f"  recorded by {origin.words(row['by'])}", width)
+        elif row["what"] == "later":
+            lines += text.wrap("  who chose the day is not kept; only the user's list offers it", width)
+        lines.append("")
+    return lines[:-1]

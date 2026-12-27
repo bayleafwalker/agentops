@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import todo  # noqa: E402
 import todo_support as support  # noqa: E402
-from operator_todo import actions, entry as entries, screen, shell, text, walk  # noqa: E402
+from operator_todo import actions, entry as entries, origin, screen, shell, text, walk  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
 
@@ -41,6 +41,8 @@ def world(tmp_path, monkeypatch):
     library = Library(config, tmp_path / "private")
 
     monkeypatch.setattr(walk, "QUICK", 0)
+    # An agent may run these tests; for them a person sits at the terminal.
+    monkeypatch.setattr(origin, "ancestors", lambda: ["bash", "kitty"])
 
     class World:
         pass
@@ -439,7 +441,8 @@ def test_skip_until_a_day_and_for_good(world, capsys):
     play.until("l show 1 for later").press("l").until("back on").until("q quit").press("\r").until("[s] skip").press("s")
     play.until("Until when?").press("never\r").until("Why not?").press("We moved house\r").until("Drop it?").press("y").until("Dropped.").press(" ")
     play.until("q quit").press("q").end()
-    assert ending(world) | {"at": 0} == {"state": "not doing it", "note": "We moved house", "at": 0}
+    end = ending(world)
+    assert (end["state"], end["kind"], end["note"]) == ("not doing it", "dropped", "We moved house")
     assert world.add() == 2 and "We moved house" in capsys.readouterr().err
     assert world.add("--again", "The new house has herbs too") == 0
     assert "new house" in world.load()[0].again
@@ -907,8 +910,8 @@ def test_copy_takes_the_way_that_works(world, tmp_path, env, log, says):
     assert ("\x1b]52;c;" in play.seen) == ("if your terminal allows it;" in play.seen)
 
 
-def decision(world):
-    assert world.add(kind="decide", action=None, options=[
+def decision(world, **over):
+    assert world.add(**over, kind="decide", action=None, options=[
         {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}]) == 0
 
 

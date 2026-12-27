@@ -12,15 +12,16 @@ import queue
 import subprocess
 import threading
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import entry as entries
-from . import settled, shell, text
+from . import origin, settled, shell, text
 from .entry import Entry
 
 ROOT = Path(__file__).resolve().parents[2]
+FOUND_BY_CHECK = "Already done, found by the check of:"
 Invoke = Callable[[str, dict[str, Any]], Any]
 
 
@@ -182,11 +183,14 @@ class Store:
                 raise
         return found
 
-    def ending(self, snapshot: dict[str, Any]) -> dict[str, str]:
-        """How a request ended: `done`, `not doing it`, `withdrawn` or `open`, with the note."""
+    def ending(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        """How a request ended: `done`, `not doing it`, `withdrawn` or `open`, with the note and who recorded it.
+
+        `kind` is finer: a program found it `settled`, or the user `decided`, `dropped` it or has it `done`.
+        """
         if snapshot["state"] == "open":
-            return {"state": "open", "note": ""}
-        note, skipped = "", snapshot["state"] == "declined"
+            return {"state": "open", "note": "", "kind": "open"}
+        note, skipped, by = "", snapshot["state"] == "declined", origin.unsign("")[1]
         for event in self._events(snapshot["request_id"]):
             details = event.get("details") or {}
             if event["action"] == "performed-reported":
@@ -195,8 +199,16 @@ class Store:
                 note = str(details.get("reason", ""))
             elif details.get("step_id") == "skip":
                 note, skipped = str(details.get("note", "")), details.get("status") == "blocked"
+            else:
+                continue
+            note, by = origin.unsign(note)
         word = "not doing it" if skipped else "withdrawn" if snapshot["state"] in ("withdrawn", "superseded") else "done"
-        return {"state": word, "note": text.clean(note), "at": str(snapshot["updated_at"])}
+        kind = {"not doing it": "dropped", "withdrawn": "withdrawn"}.get(word, "done")
+        if kind == "done" and note.startswith((settled.MARK, FOUND_BY_CHECK)):
+            kind = "settled"
+        elif kind == "done" and note.startswith("Decision: "):
+            kind = "decided"
+        return {"state": word, "note": text.clean(note), "at": str(snapshot["updated_at"]), "kind": kind, "by": by}
 
     # Writing. Every write names the revision that was read; a retry repeats the same key.
 
@@ -242,17 +254,18 @@ class Store:
         entry.started = text.stamp(text.now())
 
     def failed(self, entry: Entry, note: str) -> None:
-        self._step(entry, "do", "blocked", note)
+        self._step(entry, "do", "blocked", origin.signed(note, origin.USER))
         entry.started = ""
 
     def done(self, entry: Entry, note: str, *, by_user: bool) -> None:
+        note = origin.signed(note, origin.USER if by_user else origin.PROGRAM)
         entry.revision = self._write("report-performed", entry.request_id, entry.revision, outcome="performed",
-                                     note=note[:2048])
+                                     note=note)
         if by_user:
             # Confirms it for good where the profile may do that. Without that right the
             # report above stands and the entry has left the list all the same.
             try:
-                self._write("attest", entry.request_id, entry.revision, statement=note[:2048],
+                self._write("attest", entry.request_id, entry.revision, statement=note,
                             performed_at=text.stamp(text.now()))
             except StoreError:
                 pass
@@ -263,6 +276,7 @@ class Store:
                                      trigger={"kind": "until", "until": until})
 
     def close_for_good(self, entry: Entry, reason: str) -> None:
+        reason = origin.signed(reason, origin.USER)
         try:
             entry.revision = self._write("decline", entry.request_id, entry.revision, reason=reason)
             return
@@ -284,7 +298,7 @@ class Store:
         if entry.questions:  # the step is still marked from the last question
             self._freshen(entry)
             self._step(entry, "ask", "in-progress", "Another question.")
-        self._step(entry, "ask", "blocked", question)
+        self._step(entry, "ask", "blocked", origin.signed(question, origin.USER))
 
     # For agents
 
@@ -303,7 +317,9 @@ class Store:
         entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
 
     def withdraw(self, entry: Entry, reason: str) -> None:
-        self._step(entry, "skip", "completed", "Withdrawn by its author: " + reason)
+        who = origin.me()
+        self._step(entry, "skip", "completed", origin.signed(
+            "Withdrawn by its author: " + reason, origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
         self._unlink(entry)
 
     def put(self, entry: Entry, again: str = "") -> str:
@@ -315,12 +331,15 @@ class Store:
             if end["state"] != "withdrawn" and not again:
                 raise StoreError("closed-by-user", f"this was already closed ({end['state']}: {end['note']}). "
                                                    "Add it again only with a new reason, using --again")
+        mine = {**origin.me(), "at": text.stamp(text.now())}
         if not history or history[-1]["state"] != "open":
+            entry.author = {"added": mine}
             self._publish(entry, len(history) + 1)
             return "added"
         snapshot = history[-1]
         old = entries.from_snapshot(snapshot)
         if old is None:  # a full entry replaces an unreadable one
+            entry.author = {"added": mine}
             self._write("revise", snapshot["request_id"], snapshot["revision"], packet=entries.to_packet(entry))
             return "repaired"
         self._with_history(old)
@@ -328,9 +347,11 @@ class Store:
         for item in sorted(set(entry.items) - set(old.items)):
             old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
                 "work_item_id": item, "session_id": self.session})
-        packet = entries.to_packet(entry)
-        if packet == snapshot["packet"]:
+        entry.author = old.author
+        if entries.to_packet(entry) == snapshot["packet"]:
             return "unchanged"
+        entry.author = {**old.author, "changed": mine}
+        packet = entries.to_packet(entry)
         try:
             self._write("revise", old.request_id, old.revision, packet=packet)
             return "updated"
@@ -406,21 +427,28 @@ class Store:
             raise StoreError("too-long", "there is no room to keep the reason")
         entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
 
+    def closed(self, since: datetime, *states: str) -> list[dict[str, Any]]:
+        """Requests of this list in these states that changed since then."""
+        rows = []
+        for state in states:
+            after = ""
+            while True:
+                page = self.invoke("list", {"limit": 100, "state": state, **({"after_request_id": after} if after else {})})
+                rows += [s for s in page["requests"] if entries.is_entry(s) and text.parse_time(s["updated_at"]) >= since]
+                if len(page["requests"]) < 100:
+                    break
+                after = page["next_after_request_id"]
+        return rows
+
     def recently_settled(self, days: int = 7) -> list[tuple[Entry, str]]:
         """Entries that left the list without the user, newest first, with the evidence."""
-        rows, after, since = [], "", text.now() - timedelta(days=days)
         waiting = {e.key for e in self.load().entries}
-        while True:
-            page = self.invoke("list", {"limit": 100, "state": "reported-performed",
-                                        **({"after_request_id": after} if after else {})})
-            rows += [s for s in page["requests"] if entries.is_entry(s) and text.parse_time(s["updated_at"]) >= since]
-            if len(page["requests"]) < 100:
-                break
-            after = page["next_after_request_id"]
+        rows = self.closed(text.now() - timedelta(days=days), "reported-performed")
         found = []
         for snapshot in sorted(rows, key=lambda s: s["updated_at"], reverse=True):
-            entry, note = entries.from_snapshot(snapshot), self.ending(snapshot)["note"]
-            if entry and entry.key not in waiting and note.startswith((settled.MARK, "Already done, found by the check of:")):
+            entry, end = entries.from_snapshot(snapshot), self.ending(snapshot)
+            note = end["note"]
+            if entry and entry.key not in waiting and end["kind"] == "settled":
                 waiting.add(entry.key)  # only the last request of a key counts
                 found.append((entry, note))
         return found

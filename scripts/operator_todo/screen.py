@@ -26,26 +26,23 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import actions, settled, shell, text
+from . import actions, origin, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import QUICK, Entry
-from .store import Store, StoreError, Unreachable
+from .store import FOUND_BY_CHECK, Store, StoreError, Unreachable
 from .text import quote
 
 KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in": "sign in", "look": "look"}
 _KEYS = {b"\x1b[A": "up", b"\x1b[B": "down", b"\x1bOA": "up", b"\x1bOB": "down", b"\x1b[D": "back",
          b"\x1b[5~": "page up", b"\x1b[6~": "page down", b" ": "page down", b"b": "page up",
          b"\x1b": "back", b"\x7f": "back", b"\r": "enter", b"\n": "enter", b"k": "up", b"j": "down"}
-NOTE = 2000  # characters that the server keeps of one question
+NOTE = 1850  # characters of one question; the server keeps 2048, with the line that says who wrote it
 UNREVIEWED = "NOT REVIEWED: an agent wrote these steps. Read each command before you use it."
 
 
 def agent_session() -> str:
-    """Name the marker that says an agent started this process, if there is one."""
-    for name in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "CODEX_SANDBOX", "AI_AGENT", "OPENCODE"):
-        if os.environ.get(name):
-            return name
-    return ""
+    """Name what says that an agent started this process, if anything does."""
+    return origin.agent_sign()
 
 
 def is_terminal() -> bool:
@@ -423,12 +420,15 @@ class App:
         self.entries, self.others, self.unreadable = loaded.entries, len(loaded.others), loaded.unreadable
         if not keep:
             self.close_finished()
+        self.give_numbers(numbers)
+        self.store.save_copy(self.entries)
+
+    def give_numbers(self, numbers: dict[str, int]) -> None:
         self.entries.sort(key=lambda e: bool(e.later))
         for entry in self.entries:
             entry.number = numbers.get(entry.key, 0) or max(numbers.values(), default=0) + 1
             numbers[entry.key] = entry.number
         self.entries.sort(key=lambda e: e.number)
-        self.store.save_copy(self.entries)
 
     def settled(self) -> None:
         """What left the list without the user, and the way to bring it back."""
@@ -510,7 +510,7 @@ class App:
                     continue
                 evidence = outcome.detail or "the check passes"
                 try:
-                    self.store.done(entry, f"Already done, found by the check of: {ready.what()} "
+                    self.store.done(entry, f"{FOUND_BY_CHECK} {ready.what()} "
                                            f"Result: {evidence} ({ready.source()})", by_user=False)
                 except StoreError:
                     continue
@@ -575,14 +575,7 @@ class App:
                 problem = str(exc)
         top, moved_from = 0, None
         while True:
-            can_run = entry.kind == "decide" or bool(ready and ready.action.run)
-            keys = [f"[Enter] {walk_label(entry)}"] if entry.steps else []
-            keys += ["[d] decide" if entry.kind == "decide" else "[d] do it now"] if can_run else []
-            if any(s.get("run") for s in entry.steps):
-                keys.append("[c] copy")
-            if entry.kind != "decide":
-                keys.append("[h] done by hand")
-            keys += ["[s] skip", "[a] ask", "[q] back"]
+            keys = entry_keys(entry, bool(ready and ready.action.run))
             top, up, down = self.draw_entry(entry, ready, problem, keys, top)
             if top == moved_from:
                 self.notice = "There is nothing more in that direction."
@@ -878,8 +871,7 @@ class App:
     def decide(self, entry: Entry, chosen: int = 0) -> bool:
         term, say = self.term, self.term.say
         if not chosen:
-            say(*option_rows(entry, term.width), "",
-                "Type the number of your choice, or your own answer. q goes back.")
+            say(*question_rows(entry, term.width))
         while not chosen:
             answer = term.line("> ")
             if not answer:
@@ -1024,6 +1016,22 @@ def commands(entry: Entry) -> list[tuple[int, str]]:
 
 
 # Drawing
+
+def entry_keys(entry: Entry, can_run: bool) -> list[str]:
+    """The keys that the page of this entry offers. `can_run`: it has a reviewed action to run."""
+    keys = [f"[Enter] {walk_label(entry)}"] if entry.steps else []
+    if entry.kind == "decide" or can_run:
+        keys.append("[d] decide" if entry.kind == "decide" else "[d] do it now")
+    if any(s.get("run") for s in entry.steps):
+        keys.append("[c] copy")
+    if entry.kind != "decide":
+        keys.append("[h] done by hand")
+    return [*keys, "[s] skip", "[a] ask", "[q] back"]
+
+
+def question_rows(entry: Entry, width: int) -> list[str]:
+    return [*option_rows(entry, width), "", "Type the number of your choice, or your own answer. q goes back."]
+
 
 def why_not(entry: Entry, key: str) -> str:
     """Why a key does nothing on the page of this entry."""
@@ -1205,6 +1213,7 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
     part("Way back", entry.way_back)
     if entry.done_when and "cannot_check" not in entry.done_when[0]:
         part("Settled when", "; ".join(map(settled.describe, entry.done_when)))
+    lines += author_rows(entry, width)
     checked = text.parse_time(entry.precondition["checked_at"])
     lines.append(f"Checked by its author {text.ago(checked)}" + (", may be out of date" if entry.stale else ""))
     lines += foreign_rows(f"{entry.precondition['check']}: {entry.precondition['result']}", width,
@@ -1214,6 +1223,18 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
     if entry.check:
         lines += command_rows(entry.check, width, "To check afterwards, NOT REVIEWED")
     return lines
+
+
+def author_rows(entry: Entry, width: int) -> list[str]:
+    """Which session put it here and last changed it. Nothing proves it: it is what they said about themselves."""
+    def told(row: dict[str, str]) -> str:
+        return f"{row['agent']}, session {row['session']}, {text.ago(text.parse_time(row['at']))}"
+
+    rows = [f"{word} {told(entry.author[part])}" for part, word in (("added", "Added by"), ("changed", "Last changed by"))
+            if part in entry.author]
+    if "added" not in entry.author and entry.links:
+        rows.insert(0, "Added by session " + ", ".join(sorted({d["session_id"] for d in entry.links})[:3]))
+    return ["Who put it here, in their own words", *(row for value in rows for row in quote(value, width)), ""] if rows else []
 
 
 def plan_lines(ready: Ready, width: int, finding: str) -> list[str]:
