@@ -19,17 +19,22 @@ link to them; scratch stays in the root. The store is $AGENTOPS_ARTIFACTS_STORE,
 Worktrees are not artifacts: rigs that need a checkout are registered worktrees
 under <repo>.worktrees/, retired with `git worktree remove`. The report flags any
 registered worktree under _artifacts, and retire refuses a set holding one.
+`report --worktrees` lists which worktrees are finished, and `retire --worktrees LIST`
+removes the ones on that list after a confirmation.
 
 Commands:
   new      create a set with its manifest (prints the path)
   report   read-only: every set and unmanaged directory, with size, exposure,
            worktrees and git citations; --check exits 1 when attention is due;
-           --legacy-before DATE lists older entries and worktrees as legacy
+           --legacy-before DATE lists older entries and worktrees as legacy;
+           --worktrees reports the repositories' worktrees instead: removable,
+           keep (with the reason), could not tell
   redate   move a set's review-by date, recording the reason
   relocate move evidence or a release input from the root to the store; dry run
            unless --apply; the old path becomes a link
   retire   delete scratch, archive evidence; dry run unless --apply; appends
-           the old path's answer to <root>/PATH-MAP.jsonl
+           the old path's answer to <root>/PATH-MAP.jsonl;
+           --worktrees LIST removes the worktrees a report listed as removable
   resolve  answer for a cited _artifacts path: live set, or where it went
 
 Examples:
@@ -41,6 +46,8 @@ Examples:
       --review-by 2026-12-31 --reason "W-12 review moved"
   agentops artifacts retire _artifacts/myrepo/w12-frames --apply
   agentops artifacts resolve _artifacts/myrepo/w12-frames/f0001.png
+  agentops artifacts report --worktrees --output /tmp/worktrees.json
+  agentops artifacts retire --worktrees /tmp/worktrees.json --apply --confirm ID
 
 The root is $AGENTOPS_ARTIFACTS_DIR or /projects/dev/_artifacts; --root overrides.
 Exit status: 0 success, 1 refused / attention / not found, 2 usage error.
@@ -54,6 +61,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -63,8 +71,10 @@ from pathlib import Path
 SCHEMA = "agentops-artifact-set/v1"
 REPORT_SCHEMA = "agentops-artifacts-report/v1"
 MAP_SCHEMA = "agentops-artifact-path-map/v1"
+WORKTREES_SCHEMA = "agentops-worktrees-report/v1"
 MANIFEST = "artifact-set.json"
 PATH_MAP = "PATH-MAP.jsonl"
+WORKTREE_CACHES = "WORKTREE-CACHES.json"  # {repository: [further cache directory names]}, reviewed by hand
 CACHEDIR_TAG = "CACHEDIR.TAG"
 TAG_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
 DEFAULT_ROOT = "/projects/dev/_artifacts"
@@ -460,7 +470,7 @@ def classify(root: Path, dev_root: Path) -> tuple[list[Path], list[tuple[Path, s
     repo_names = {p.name for p in repos(dev_root)}
     sets, unmanaged = [], []
     for top in sorted(root.iterdir()) if root.is_dir() else []:
-        if top.name in (PATH_MAP,) or top.name.startswith(f".{PATH_MAP}"):
+        if top.name in (PATH_MAP, WORKTREE_CACHES) or top.name.startswith(f".{PATH_MAP}"):
             continue
         if top.is_dir() and not top.is_symlink() and (top / MANIFEST).exists():
             sets.append(top)
@@ -724,6 +734,10 @@ def cmd_new(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    if args.worktrees:
+        return cmd_report_worktrees(args)
+    if args.repo:
+        raise ValueError("--repo goes with --worktrees")
     doc = build_report(args.root, list_min=int(args.unmanaged_list_mib * MIB),
                        attention_bytes=int(args.unmanaged_attention_gib * GIB),
                        exclusive=not args.no_exclusive, with_citations=not args.no_citations,
@@ -873,7 +887,164 @@ def remove_tree(path: Path) -> None:
     shutil.rmtree(path)
 
 
+# -------------------------------------------------------------- worktrees
+
+def worktree_checks():
+    if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+        sys.path.insert(0, here)
+    import artifact_worktrees
+    return artifact_worktrees
+
+
+def survey(root: Path, idle_days: float, only: list[str] | None = None):
+    """The worktree checks over the dev root's repositories (all, or the named ones)."""
+    if not 0 <= idle_days < float("inf"):
+        raise ValueError("--idle-days must be a number of days, 0 or more")
+    found = repos(root.parent)
+    if missing := sorted(set(only or []) - {p.name for p in found}):
+        raise Refused(f"no repository {', '.join(missing)} under {root.parent}")
+    extra: dict = {}
+    if (root / WORKTREE_CACHES).exists():
+        try:
+            extra = json.loads((root / WORKTREE_CACHES).read_text(encoding="utf-8"))
+            if not all(isinstance(names, list) and all(isinstance(n, str) and NAME.match(n.lstrip("."))
+                                                       for n in names) for names in extra.values()):
+                raise ValueError("expected {repository: [directory name, ...]}")
+        except (OSError, ValueError, AttributeError) as exc:
+            raise Refused(f"{root / WORKTREE_CACHES} cannot be used: {exc}") from exc
+    return worktree_checks().Survey([p for p in found if not only or p.name in only],
+                                    idle_days=idle_days, extra_caches=extra)
+
+
+def printable(text: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def cmd_report_worktrees(args: argparse.Namespace) -> int:
+    if args.check or args.legacy_before:
+        raise ValueError("--check and --legacy-before are for artifact sets, not --worktrees")
+    wt = worktree_checks()
+    look = survey(args.root, args.idle_days, args.repo)
+    rows, unread = look.scan()
+    lists = {state: [r for r in rows if r.state == state] for state in ("removable", "keep", "unknown")}
+    if not args.no_size:
+        wt.measure(lists["removable"], args.size_seconds)
+    ident = wt.list_id([r.confirmed() for r in lists["removable"]], args.idle_days)
+    sized = [r.size_bytes for r in lists["removable"] if r.size_bytes is not None]
+    first: dict[str, int] = {}
+    for row in lists["keep"]:
+        first[row.keep[0]["code"]] = first.get(row.keep[0]["code"], 0) + 1
+    doc = {"schema": WORKTREES_SCHEMA, "generated_at": iso(utcnow()), "idle_days": args.idle_days,
+           "list_id": ident, "unread_repositories": unread,
+           "counts": {"worktrees": len(rows), "repositories": len({r.repo for r in rows}),
+                      **{state: len(found) for state, found in lists.items()}, "keep_by_first_reason": first,
+                      "removable_bytes": sum(sized), "removable_unsized": len(lists["removable"]) - len(sized)},
+           "removable": [{**r.confirmed(), "size_bytes": r.size_bytes, "recreate": shlex.join(r.recreate())}
+                         for r in lists["removable"]],
+           **{state: [{"repo": r.repo, "path": r.path, "branch": r.branch, "head": r.head,
+                       "reasons": r.keep + r.unknown} for r in lists[state]] for state in ("keep", "unknown")}}
+    if args.output:
+        atomic_write(args.output, json.dumps(doc, indent=2) + "\n")
+    if args.json:
+        print(json.dumps(doc, indent=2))
+        return 0
+    counts = doc["counts"]
+    print(f"worktrees: {len(rows)} in {counts['repositories']} repositories: {counts['removable']} removable, "
+          f"{counts['keep']} keep, {counts['unknown']} could not tell")
+    for state, title in (("removable", "REMOVABLE"), ("keep", "KEEP"), ("unknown", "COULD NOT TELL")):
+        if lists[state]:
+            print(f"\n{title}")
+        for row in lists[state]:
+            path = os.path.relpath(row.path, args.root.parent) if Path(row.path).is_relative_to(args.root.parent) \
+                else row.path
+            if state == "removable":
+                caches = sorted({d.rsplit("/", 1)[-1] for d in row.drops})
+                why = (f"{row.branch or 'detached'} at {row.head[:10]}, "
+                       f"{human(row.size_bytes) if row.size_bytes is not None else 'size unknown'}"
+                       + (f", deletes caches: {', '.join(caches)}" if caches else ""))
+            else:
+                why = "; ".join(r["text"] for r in row.keep + row.unknown)
+            print(printable(f"  {path}  {why}"))
+    for repo in unread:
+        print(printable(f"  {repo['repo']}: its worktrees could not be listed ({repo['error']})"))
+    if first:
+        print("\nkeep by first reason: " + ", ".join(f"{k} {n}" for k, n in sorted(first.items(), key=lambda i: -i[1])))
+    if sized:
+        print(f"removing the {counts['removable']} would free up to {human(sum(sized))}"
+              + (f" ({counts['removable_unsized']} not measured)" if counts["removable_unsized"] else "")
+              + "; snapshots and shared files can hold some of it back")
+    if lists["removable"]:
+        print("nothing was removed. next: " + (
+            f"agentops artifacts retire --worktrees {shlex.quote(str(args.output))} --apply --confirm {ident}"
+            if args.output else "rerun with --output LIST to save this list for `retire --worktrees LIST`"))
+    return 0
+
+
+def cmd_retire_worktrees(args: argparse.Namespace) -> int:
+    wt = worktree_checks()
+    try:
+        doc = json.loads(args.worktrees.read_text(encoding="utf-8"))
+        if doc["schema"] != WORKTREES_SCHEMA:
+            raise ValueError(f"not a {WORKTREES_SCHEMA} list")
+        listed = [{k: row[k] for k in ("repo", "repo_path", "path", "head", "branch", "drops")}
+                  for row in doc["removable"]]
+        idle_days = float(doc["idle_days"])
+        ident = wt.list_id(listed, doc["idle_days"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"{args.worktrees} is not a worktree list: {exc!r}") from exc
+    if ident != doc.get("list_id"):
+        raise Refused(f"{args.worktrees} was changed after the report wrote it; run the report again "
+                      "(--repo narrows it)")
+    if args.apply and args.confirm != ident:
+        raise Refused(f"--apply needs --confirm {ident}, the id of this list of {len(listed)} worktree(s)"
+                      if not args.confirm else f"--confirm {args.confirm} is not the id of this list")
+    look = survey(args.root, idle_days)
+
+    def record(row, action: str, error: str) -> None:
+        path = Path(row.path)
+        key = rel(args.root, path) if path.is_relative_to(args.root) else row.path
+        again = shlex.join(row.recreate())
+        answer = {"removing": f"removal started; if it is gone, recreate with: {again}",
+                  "removed": f"worktree removed; recreate with: {again}",
+                  "partly-removed": f"worktree partly removed: {error}; commit and branch are kept"
+                  }.get(action, f"worktree not removed: {error}")
+        append_path_map(args.root, {
+            "schema": MAP_SCHEMA, "old_path": key, "class": "worktree", "action": action, "new_location": None,
+            "retired_at": iso(utcnow()), "reason": args.reason, "repo": row.repo, "repo_path": row.repo_path,
+            "path": row.path, "branch": row.branch, "commit": row.head, "deleted_caches": row.drops,
+            "recreate": again, "answer": answer})
+
+    results = []
+    for entry in listed:
+        try:
+            if args.apply:
+                result = look.remove(entry, record)
+            else:
+                row = look.recheck(entry)
+                result = {"path": row.path, "result": "kept" if row.keep or row.unknown else "would-remove",
+                          "reasons": row.keep + row.unknown}
+        except Exception as exc:  # noqa: BLE001 - one failure must not stop the others
+            result = {"path": entry["path"], "result": "failed", "error": f"{type(exc).__name__}: {exc}"}
+        results.append(result)
+        if not args.json:
+            why = result.get("error") or "; ".join(r["text"] for r in result.get("reasons") or [])
+            print(printable(f"{result['result']}: {result['path']}" + (f" ({why})" if why else "")), flush=True)
+    if args.json:
+        print(json.dumps({"dry_run": not args.apply, "list_id": ident, "results": results}, indent=2))
+    elif not args.apply:
+        print(f"dry run, nothing was removed. next: rerun with --apply --confirm {ident}")
+    return 0 if all(r["result"] in ("removed", "would-remove") for r in results) else 1
+
+
 def cmd_retire(args: argparse.Namespace) -> int:
+    if bool(args.path) == bool(args.worktrees):
+        raise ValueError("retire takes either a set path or --worktrees LIST")
+    if args.worktrees:
+        if args.archive_to or args.delete or args.replacement:
+            raise ValueError("--archive-to, --delete and --replacement are for artifact sets, not --worktrees")
+        return cmd_retire_worktrees(args)
+    if args.confirm:
+        raise ValueError("--confirm goes with --worktrees")
     root = args.root
     path, doc = managed(root, args.path)
     key = rel(root, path)
@@ -952,6 +1123,13 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     root = args.root
     text = args.path
     marker = root.name + "/"
+    entry = read_path_map(root).get(os.path.abspath(text))
+    if entry and entry.get("class") == "worktree":  # a removed worktree outside the root
+        live = Path(entry["old_path"]).exists()
+        print(json.dumps({"path": entry["old_path"], "state": "live" if live else entry["action"],
+                          "answer": entry["answer"], "retired": entry}, indent=2) if args.json
+              else f"{entry['old_path']}: {'live' if live else entry['answer']}")
+        return 0
     key = (os.path.normpath(text[text.index(marker):]) if marker in text
            else rel(root, resolve_set_path(root, text)))
     retired = read_path_map(root)
@@ -1061,6 +1239,14 @@ def build_parser() -> Parser:
     rep.add_argument("--no-exclusive", action="store_true", help="skip btrfs exclusive sizes")
     rep.add_argument("--no-citations", action="store_true", help="skip the git citation scan")
     rep.add_argument("--limit", type=int, default=25, help="unmanaged rows shown in text (0: all)")
+    fin = rep.add_argument_group("worktrees", "Which worktrees of the repositories beside the root are finished. "
+                                 "Reads the main branch from each server; removes nothing.")
+    fin.add_argument("--worktrees", action="store_true", help=f"report worktrees instead ({WORKTREES_SCHEMA}); "
+                     "goes with --json, --output and the options below")
+    fin.add_argument("--repo", action="append", metavar="NAME", help="only this repository (repeatable)")
+    fin.add_argument("--idle-days", type=float, default=7, help="keep what was used this recently (default 7)")
+    fin.add_argument("--no-size", action="store_true", help="skip measuring what a removal frees")
+    fin.add_argument("--size-seconds", type=float, default=300, help="stop measuring after this (default 300)")
     rep.set_defaults(func=cmd_report)
 
     red = sub.add_parser("redate", parents=[common], help="move a set's review-by date with a reason", formatter_class=fmt,
@@ -1090,7 +1276,12 @@ def build_parser() -> Parser:
                          "Examples:\n"
                          "  agentops artifacts retire _artifacts/r/frames\n"
                          "  agentops artifacts retire _artifacts/r/review --archive-to /projects/archive --apply")
-    ret.add_argument("path")
+    ret.add_argument("path", nargs="?")
+    ret.add_argument("--worktrees", metavar="LIST", type=Path, help="instead of a set: the removable worktrees of "
+                     "a list written by `report --worktrees --output LIST`. Each is checked again right before "
+                     "`git worktree remove` (never forced); branches stay, and the path map records how to "
+                     "recreate it")
+    ret.add_argument("--confirm", metavar="ID", help="with --worktrees --apply: the id the report printed for that list")
     ret.add_argument("--apply", action="store_true", help="act; without it only the plan is printed")
     ret.add_argument("--archive-to", metavar="DIR", help="durable directory to move the set into")
     ret.add_argument("--delete", action="store_true", help="delete a release input (evidence is "

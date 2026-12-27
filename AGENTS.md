@@ -70,6 +70,8 @@ python scripts/materialize_project.py setup|sync --project <home-repo>/project.t
   worktree (`git worktree list`); that is a cleanup outcome, not a merge
   outcome. Clean up separately: `git worktree remove <path>`, then
   `git branch -d <branch>`.
+- `agentops artifacts report --worktrees` lists the finished worktrees of all repositories
+  and why the others stay; `retire --worktrees LIST` removes a confirmed list.
 - If you cannot separate the outcomes at the call site, use
   `--delete-branch=false` and do the cleanup explicitly.
 
