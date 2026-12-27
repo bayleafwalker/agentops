@@ -37,8 +37,24 @@ Open an entry with its number or Enter, then:
 | `1` to `6` | On a decision: choose that option. It asks before it records. |
 | `h` | You did it by hand. The check runs. Without a check it asks for your word, and records that it was not checked. |
 | `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason; it asks before it drops the entry. |
+| `m` | Not mine: leave this entry to its author. See below. |
 | `a` | Ask a question; a paste may have several lines. The answer appears at the same entry. |
 | `c` | Copy one command, chosen by number if there are several. It uses `wl-copy`, `xclip`, tmux or the terminal itself (OSC 52) and says which of these it cannot be sure of. |
+
+`m` has two answers. Both take the entry off the list and take a remark if you want.
+
+- `1`, you decide: its author makes this choice. The page shows what the author recommends
+  and the way back, or that there is none.
+- `2`, you could already decide this: the same, and `results` tells the author, with a count,
+  that it did not have to ask.
+
+This hands over the choice. It isn't approval to delete, publish, sign, spend or change access;
+whatever needed your approval before still does. If only you can do the step, `1` is missing and `2`
+says "find a way without me, or explain why it needs me". That holds for `sign` and `sign-in`,
+for an action that needs a key or cannot be read, and for steps that name a key, a password or a
+signature. It approves nothing.
+
+Until its author takes it, `u` on the list shows it and takes it back.
 
 Rows that start with `|` hold text from agents, repositories or programs. The
 other rows are the tool's own. A long entry turns pages with space and `b`.
@@ -61,9 +77,9 @@ never recorded as done.
 
 When the list opens, and with `r`, it fetches the reviewed actions again and runs
 the checks that say `auto_check = true`. An entry whose check already passes leaves
-the list. What the action does and the evidence are shown and recorded. After a
-failed or unfinished attempt a passing check is not enough; you confirm it with `d`
-or `h`. An attempt without a result is shown as started, and `d` asks before it runs
+the list, unless it is one that no program may take off ([the rule](#what-it-notices-by-itself)).
+What the action does and the evidence are shown and recorded. After a failed or
+unfinished attempt a passing check is not enough; you confirm it with `d` or `h`. An attempt without a result is shown as started, and `d` asks before it runs
 a second time.
 
 An entry or action that cannot be read is named as such. The others still work.
@@ -108,6 +124,37 @@ to stop. A line of marks shows how far you are.
   such as password, secret, token or authorization that is the rest of the line. It catches the
   usual forms, not every one, so read the text before you send it.
 
+## What it notices by itself
+
+`agentops todo sweep` looks once at every entry and starts nothing that changes
+something else. `--dry-run` only tells.
+
+- Settled, by `done_when`: the entry leaves the list with the evidence. `u` on the list, or
+  `agentops todo --settled`, shows what left without you in the last 7 days. There you can
+  bring it back, and then no program takes it off again.
+- Never taken off by a program: things to decide, sign or look at; an entry you have
+  started, tried, asked about or begun the steps of; one you brought back; one whose author
+  left a field blank; and one that says `cannot_check`, even if the check of its reviewed
+  action passes. If its conditions hold, it is marked. With `cannot_check` there is nothing
+  to look at, so only its age or closed work items mark it.
+- The same rule holds when you open the list or press `r`. Then only the checks of reviewed
+  actions run; the other conditions are left to the sweep and to opening an entry.
+- Marked "probably not needed" or "may be out of date": its pull request was closed without
+  a merge, its work items are closed, or its author has not confirmed it for `fresh_days`
+  (14 if not given). Adding the entry again confirms it.
+- A source that fails or does not answer counts as unknown. It settles nothing.
+
+When you open an entry it looks again. If the entry is settled, it says so before you
+start. It also names folders, programs and variables that the steps need and that are not
+here. That is a hint: it reads simple commands only.
+
+To do this every hour, once, from the main checkout:
+
+```sh
+agentops todo timer install   # a systemd user timer; way back: agentops todo timer remove
+agentops todo timer status
+```
+
 ## Settings, once
 
 `~/.config/agentops/todo.json`:
@@ -136,10 +183,44 @@ agentops todo add --example > entry.json   # to fill in; also: --example decide,
 agentops todo add entry.json            # add, or update by key; - reads stdin
 agentops todo add entry.json --dry-run  # check it, record nothing
 agentops todo withdraw KEY --reason "It rained"
+agentops todo take KEY "I use mint"      # take what the user left to you
 agentops todo questions                 # open questions from the user, any session
 agentops todo answer KEY "The left tap"
 agentops todo show KEY --json           # how it ended: the note, the decision, the reason
 ```
+
+To see what the user sees, and what became of your entries:
+
+```sh
+agentops todo view                      # the user's list; --width 60 for a narrow window
+agentops todo view KEY                  # the page of one entry, its keys, and why a key is missing
+agentops todo results --since 3d --mine # done, decided, put off, dropped, failed, open questions; also --json
+agentops todo practice entry.json       # press the keys yourself on a throwaway list
+```
+
+- `view` and `results` only read. They start no command and no check, so `view` says what the
+  real page would look up in addition.
+- `practice` needs a terminal for the keys; without one it prints the pages. It is marked
+  PRACTICE on every page. Nothing reaches the server or the clipboard and no command or check
+  of the entry runs: it shows what would run, and you say whether it worked. For a reviewed
+  action it reads the definition from `main`, as the real page does.
+- `results` says who recorded each thing: the user at the terminal, a program, or an agent.
+  A question, a wait and a doubt are told for as long as they stand, whatever `--since` says.
+- `left to you` (`"kind": "delegated"`) hands you the choice, not the permission: whatever
+  needed the user's approval before still does. It stays open until you end it with
+  `agentops todo take KEY "what you do"`; until then the user can take it back. If it needs the
+  user, add it again with `--again` and why.
+- `could_have_decided` means that the choice was yours without asking. It never means that an
+  approval, a signature or a sign-in can be left out next time. `find_another_way` means: look for
+  a way without the user, or explain why it needs the user.
+- Each entry shows which session added it and last changed it. That is what the session says
+  about itself.
+
+In the user's own list an agent cannot run, decide, skip or close anything. It can take an
+entry off in two other ways: `withdraw`, recorded as withdrawn by its author, and `sweep`, but
+only if the entry's `done_when` holds, and recorded as settled by a program with the evidence.
+The user is refused too in a terminal that an agent started, such as one inside the OpenCode
+app or in a `tmux` server first started from a Claude Code session: open a normal terminal.
 
 When you write to the user about an entry, use its title or its name (`key`), never its
 number: numbers change. `--plain` therefore shows names.
@@ -159,7 +240,9 @@ Add only what needs the person. An entry looks like this:
   "action": {"repo": "garden", "id": "water-plants", "params": {"bed": "herbs", "minutes": 3}},
   "precondition": {"check": "Read the soil sensor", "result": "dry", "checked_at": "2026-05-01T09:00:00Z"},
   "expected": "The sensor says wet.",
-  "way_back": "None needed; the valve closes by itself."
+  "way_back": "None needed; the valve closes by itself.",
+  "done_when": {"action_check": true},
+  "no_routine": "The timers on garden-pi only read sensors; none waters this bed."
 }
 ```
 
@@ -182,13 +265,35 @@ website or on no particular machine; never guess a host.
   to stop and what to send. `expect_match` is text or a pattern that must be in the output.
 - `gives` names a value in the output, by a pattern whose first group is the value. A
   later step uses it only as `$PLAN` or `${PLAN}`, also inside quotes or `ssh`; forms such as
-  `${PLAN%/}` are refused, because they would run empty. Let the value be plain: see above. A
+  `${PLAN%/}` are refused, because they would run empty, and so is `$PLAN>file`, where bash takes a number for a file
+  descriptor: write a space before `<` or `>`. Let the value be plain: see above. A
   variable that no earlier step gives and the command does not set is refused. Write `<bed>` for what only the user can fill in.
 - More than four commands are hard to follow. Make them one script or a reviewed action.
 
 A decision has `options`, each with `label` and `outcome`, one of them
 `recommended`. Optional: `by` (a real deadline), `check` (a command shown as text)
 and `fresh_days`.
+
+`done_when` says how a program can see that the entry is settled. It is one of these
+forms, or a list of up to four that must all hold. It is never a command.
+
+| Form | Settled when |
+| --- | --- |
+| `{"item_closed": 12}` | the work item is done (see below) |
+| `{"pull_request": "github:garden/tools#5"}` | it is merged (see below); with `"is": "closed"`, closed is enough. Also `forgejo:owner/name#5`. |
+| `{"release": "github:garden/tools", "at_least": "1.2.0"}` | that release or a later one is published; `"tag_prefix"` if its tags have one other than `v` |
+| `{"installed": "gardenctl", "at_least": "1.2.0", "host": "workstation"}` | the uv tool has that version |
+| `{"file": "~/status.json", "host": "workstation"}` | the file exists; with `"json": "/disks/0/ok"` and `"equals": true`, it holds that value |
+| `{"action_check": true}` | the check of its own reviewed action passes; the action needs `auto_check = true` |
+| `{"cannot_check": "Only the user can see the colour."}` | never by itself |
+
+A merged pull request or a closed work item is about other work, so alone it only marks the
+entry. Add `"proves": "The merge starts the job that opens the valve."` to say why it shows
+that this step was done; then the entry can leave the list.
+
+`no_routine` says where you looked for a timer, backup or other routine that already does
+this. A decision does not need it. Entries from before these two fields keep working; add
+them again with `done_when` so that the list can notice when they are settled.
 
 An entry is refused without a reason, a precondition checked in the last seven
 days, an expected result and a way back. It is also refused if its check already
@@ -259,15 +364,21 @@ max = 10
   invisible characters, and every row of it starts with `|`, except the unbroken lines
   to copy. It can still say
   something untrue, or use letters that look like others in a title or a reason.
-- Acting needs a real terminal, and a session that is marked as an agent's is
-  refused. This stops accidents and non-interactive callers. It does not stop a
-  program that runs as the same user and wants to pretend: it can open a
-  pseudo-terminal, clear the markers, change the settings file, change the
+- Acting needs a real terminal. It is refused if a variable marks the session as an
+  agent's, or if a process of Claude Code, Codex or OpenCode is above it; that also holds
+  after `env -i` or `sudo`, and in a pseudo-terminal. Each closure, question and failed try
+  keeps the names of the processes above it, and `results` points out an agent among them.
+- This stops accidents. It misses a process that the service manager or an already running
+  `tmux` server starts, an agent program with another name, and systems without `/proc`; the
+  recorded names then show no agent, only an unusual chain. It does not stop a
+  program that runs as the same user and wants to pretend: it can write to the
+  server without this list, change the settings file, change the
   new copy in the moment before it runs, or run the script itself. What an account
   must never do has to be prevented by the rights of its
   credentials or a hardware key, not by this list.
 - Everything with the same profile writes under one identity, so the record cannot
-  prove that a person pressed the key.
+  prove that a person pressed the key. "Not known" in `results` means that something was
+  recorded before this was kept, or not through this list. Who put an entry off is not kept.
 
 ## How it is stored
 
@@ -275,5 +386,7 @@ An entry is an `operator-request/v1` packet with procedure version
 `agentops-todo/1`. Its request ID is derived from the key. Attempts, questions and
 "not doing it" are progress events on the steps `do`, `ask` and `skip`. Done is
 `report-performed`, followed by an attestation if the profile has that right.
+An entry that you left to its author stays open there, as progress on `skip`, until the author
+takes it: a resolved request would tell waiting sessions that a person had approved it.
 "Never" is `decline`, or without that right the reason on `skip` and withdrawn links.
 A later entry with the same key is a new request.

@@ -1,0 +1,96 @@
+"""Who is using the list: what the environment and the processes above this one say.
+
+Both are signs, not proof. A program that runs as the same user can start itself where
+neither shows, for example through the service manager, or write past this list.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from . import text
+
+MARKERS = ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "CODEX_SANDBOX", "AI_AGENT", "OPENCODE")
+SESSIONS = {"CLAUDE_CODE_SESSION_ID": "claude", "CODEX_THREAD_ID": "codex"}
+_AGENT = re.compile(r"\.?(claude|codex|opencode)(?!-desktop)(?:[-.].*)?")
+_SIGNED = re.compile(r"\n\[recorded by (user|author|program)(?:: ([^\n\]]*))?\]\Z")
+USER, AUTHOR, PROGRAM = "user", "author", "program"
+
+
+def ancestors() -> list[str]:
+    """The names of the processes above this one, nearest first; empty where the system does not tell."""
+    names: list[str] = []
+    pid = os.getppid()
+    while pid > 1 and len(names) < 40:
+        try:
+            # The name may hold anything, also spaces and brackets.
+            name, _, rest = Path(f"/proc/{pid}/stat").read_text(errors="replace").partition(" (")[2].rpartition(") ")
+            if name in ("node", "bun", "deno"):  # the program that it runs says more
+                words = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                name = Path(os.fsdecode(words[1])).name if len(words) > 2 else name
+            pid = int(rest.split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        names.append(re.sub(r"[^\w.+-]", "_", text.clean(name))[:20] or "_")
+    return names
+
+
+def agent_in(names: list[str]) -> str:
+    return next((m[1] for name in names if (m := _AGENT.fullmatch(name))), "")
+
+
+def agent_sign() -> str:
+    """What says that an agent started this process, or nothing."""
+    marker = next((name for name in MARKERS if os.environ.get(name)), "")
+    above = "" if marker else agent_in(ancestors())
+    return marker or (f"the process {above} above it" if above else "")
+
+
+def me() -> dict[str, str]:
+    """What this session says about itself."""
+    name = next((agent for variable, agent in SESSIONS.items() if os.environ.get(variable)), "")
+    name = name or ("opencode" if os.environ.get("OPENCODE") else "") or agent_in(ancestors())
+    return {"agent": name or ("an agent" if agent_sign() else "no agent"), "session": session()[:64]}
+
+
+def session() -> str:
+    return next((os.environ[name][:200] for name in SESSIONS if os.environ.get(name)), "terminal")
+
+
+def author(said: dict[str, dict[str, str]], sessions: set[str]) -> str:
+    """The author of an entry in one line, by its own word."""
+    if "added" in said:
+        return f"{said['added']['agent']}, session {said['added']['session']}"
+    return "session " + text.clean(", ".join(sorted(sessions)[:2]))
+
+
+def signed(note: str, who: str, detail: str = "", room: int = 2048) -> str:
+    """The note with a last line that says who recorded it, and from under which processes."""
+    if who == USER:
+        detail = " < ".join(ancestors())
+    detail = re.sub(r"[\[\]\n]", "", detail)
+    # The end of a long chain is only the system; an agent in it must stay readable.
+    if len(detail) > 120:
+        above = agent_in(detail.split(" < ")) if who == USER else ""
+        detail = detail[:100].rpartition(" < ")[0] + (f" < {above}" if above else "") + " < ..."
+    line = f"\n[recorded by {who}" + (f": {detail}" if detail else "") + "]"
+    return note[:room - len(line)] + line
+
+
+def unsign(note: str) -> tuple[str, dict[str, str]]:
+    """The note itself, and who recorded it: `who`, `detail` and, if one was above the user's list, `agent_above`."""
+    found = _SIGNED.search(note)
+    if not found:
+        return note, {"who": "unknown", "detail": "", "agent_above": ""}
+    who, detail = found[1], text.clean(found[2] or "")
+    return note[:found.start()], {"who": who, "detail": detail,
+                                  "agent_above": agent_in(detail.split(" < ")) if who == USER else ""}
+
+
+def words(by: dict[str, str]) -> str:
+    if by["agent_above"]:
+        return f"in the user's list, but under a process of {by['agent_above']}: ask the user whether it was them"
+    return {USER: "the user, at the terminal", PROGRAM: "a program, without the user",
+            AUTHOR: f"an agent: {by['detail']}"}.get(
+                by["who"], "not known: recorded before this was kept, or not through this list")

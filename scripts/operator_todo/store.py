@@ -12,15 +12,22 @@ import queue
 import subprocess
 import threading
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import entry as entries, shell, text
-from . import text
+from . import entry as entries
+from . import origin, settled, shell, text
 from .entry import Entry
 
 ROOT = Path(__file__).resolve().parents[2]
+LIMIT = ("This hands over the choice. It isn't approval to delete, publish, sign, spend or change access; "
+         "whatever needed the user's approval before still does.")
+CHOICE = "The user leaves this choice to its author. "
+COULD_HAVE = "The author could have made it without asking. "
+ANOTHER_WAY = "The user has not done this. Find a way without the user, or explain why it needs the user. This approves nothing."
+_REMARK = "\nRemark: "
+FOUND_BY_CHECK = "Already done, found by the check of:"
 Invoke = Callable[[str, dict[str, Any]], Any]
 
 
@@ -108,6 +115,31 @@ class Loaded(NamedTuple):
     others: list[dict[str, Any]]      # open requests written for other tools
     unreadable: list[dict[str, Any]]  # entries of this list that cannot be read
 
+    @property
+    def waiting(self) -> list[Entry]:
+        """Those that wait for the user, without what the user left to its author."""
+        return [e for e in self.entries if not e.delegated]
+
+
+def delegation(event: dict[str, Any]) -> dict[str, Any] | None:
+    """What the user said when leaving an entry to its author, if this event is that."""
+    details = event.get("details") or {}
+    note, by = origin.unsign(str(details.get("note", "")))
+    if details.get("step_id") != "skip" or details.get("status") != "in-progress" or not note.startswith((CHOICE, ANOTHER_WAY)):
+        return None
+    return {"note": text.clean(note, multiline=True), "at": str(event["recorded_at"]), "by": by,
+            "could_have_decided": note.startswith(CHOICE + COULD_HAVE), "find_another_way": note.startswith(ANOTHER_WAY),
+            "remark": text.clean(note.partition(_REMARK)[2], multiline=True)}
+
+
+def begun(walk: dict[str, Any]) -> bool:
+    """The one rule for whether the user has begun with the steps, wherever in them the user is now."""
+    return bool(walk["at"] or walk["done"] or walk["failed"] or walk["running"])
+
+
+def follow(entry: Entry, walk: dict[str, Any]) -> None:
+    entry.at_step, entry.begun = walk["at"], begun(walk)
+
 
 class Store:
     def __init__(self, invoke: Invoke, repo: str = "agentops", session: str = "terminal",
@@ -143,7 +175,7 @@ class Store:
             except Exception:
                 unreadable.append(snapshot)
         for entry in found:
-            entry.at_step = self.walk(entry)["at"]
+            follow(entry, self.walk(entry))
         at = text.now()
         found.sort(key=lambda e: (-e.score(at), e.created or at, e.key))
         return Loaded(found, others, unreadable)
@@ -161,7 +193,12 @@ class Store:
     def _with_history(self, entry: Entry) -> Entry:
         if entry.revision > 1:  # revision 1 has nothing but its publication
             attention = self.invoke("attention", {"request_id": entry.request_id})
-            entries.add_history(entry, self._events(entry.request_id), attention["review"], attention["deferral"])
+            events = self._events(entry.request_id)
+            entries.add_history(entry, events, attention["review"], attention["deferral"])
+            for event in events:
+                details = event.get("details") or {}
+                if details.get("step_id") == "skip":
+                    entry.delegated, entry.skip_status = delegation(event), str(details.get("status"))
         return entry
 
     def reload(self, entry: Entry) -> Entry:
@@ -182,21 +219,43 @@ class Store:
                 raise
         return found
 
-    def ending(self, snapshot: dict[str, Any]) -> dict[str, str]:
-        """How a request ended: `done`, `not doing it`, `withdrawn` or `open`, with the note."""
-        if snapshot["state"] == "open":
-            return {"state": "open", "note": ""}
-        note, skipped = "", snapshot["state"] == "declined"
+    def ending(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        """How a request ended: `done`, `not doing it`, `withdrawn` or `open`, with the note and who recorded it.
+
+        `kind` is finer: a program found it `settled`, or the user `decided`, `dropped` it, has it `done`
+        or left it to the author, `delegated`.
+        """
+        still_open = snapshot["state"] == "open"
+        if still_open and snapshot["revision"] == 1:
+            return {"state": "open", "note": "", "kind": "open"}
+        note, skipped, by = "", snapshot["state"] == "declined", origin.unsign("")[1]
+        left = None
         for event in self._events(snapshot["request_id"]):
             details = event.get("details") or {}
             if event["action"] == "performed-reported":
-                note = str(details.get("note", ""))
+                note, skipped = str(details.get("note", "")), False
             elif event["action"] == "declined":
                 note = str(details.get("reason", ""))
             elif details.get("step_id") == "skip":
                 note, skipped = str(details.get("note", "")), details.get("status") == "blocked"
+                if details.get("status") != "completed":
+                    left = delegation(event)
+            else:
+                continue
+            note, by = origin.unsign(note)
+        at = str(snapshot["updated_at"])
+        if still_open:
+            return {"state": "open", "note": "", "kind": "open"} | (
+                {"kind": "delegated", "taken": None, **left} if left else {})
         word = "not doing it" if skipped else "withdrawn" if snapshot["state"] in ("withdrawn", "superseded") else "done"
-        return {"state": word, "note": text.clean(note), "at": str(snapshot["updated_at"])}
+        kind = {"not doing it": "dropped", "withdrawn": "withdrawn"}.get(word, "done")
+        if kind == "withdrawn" and left:
+            return {"state": "delegated", "kind": "delegated", **left, "at": at, "taken": text.clean(note, multiline=True)}
+        if kind == "done" and note.startswith((settled.MARK, FOUND_BY_CHECK)):
+            kind = "settled"
+        elif kind == "done" and note.startswith("Decision: "):
+            kind = "decided"
+        return {"state": word, "note": text.clean(note, multiline=True), "at": at, "kind": kind, "by": by}
 
     # Writing. Every write names the revision that was read; a retry repeats the same key.
 
@@ -242,17 +301,18 @@ class Store:
         entry.started = text.stamp(text.now())
 
     def failed(self, entry: Entry, note: str) -> None:
-        self._step(entry, "do", "blocked", note)
+        self._step(entry, "do", "blocked", origin.signed(note, origin.USER))
         entry.started = ""
 
     def done(self, entry: Entry, note: str, *, by_user: bool) -> None:
+        note = origin.signed(note, origin.USER if by_user else origin.PROGRAM)
         entry.revision = self._write("report-performed", entry.request_id, entry.revision, outcome="performed",
-                                     note=note[:2048])
+                                     note=note)
         if by_user:
             # Confirms it for good where the profile may do that. Without that right the
             # report above stands and the entry has left the list all the same.
             try:
-                self._write("attest", entry.request_id, entry.revision, statement=note[:2048],
+                self._write("attest", entry.request_id, entry.revision, statement=note,
                             performed_at=text.stamp(text.now()))
             except StoreError:
                 pass
@@ -263,6 +323,7 @@ class Store:
                                      trigger={"kind": "until", "until": until})
 
     def close_for_good(self, entry: Entry, reason: str) -> None:
+        reason = origin.signed(reason, origin.USER)
         try:
             entry.revision = self._write("decline", entry.request_id, entry.revision, reason=reason)
             return
@@ -272,8 +333,30 @@ class Store:
             if exc.code == "revision-conflict":
                 raise
         # This profile may not decline: keep the reason, then take the entry off the list.
+        if entry.skip_status == "blocked":  # taken back from its author before
+            self._freshen(entry)
+            self._step(entry, "skip", "in-progress", "Looked at again.")
         self._step(entry, "skip", "blocked", reason)
         self._unlink(entry)
+
+    def delegate(self, entry: Entry, *, person: bool, could_have: bool = False, remark: str = "") -> None:
+        """The user leaves it to the author. The request stays open until the author takes it.
+
+        So the server never holds it as something that a person did or decided: sessions that wait for a
+        resolved request would go on as if it were approved.
+        """
+        note = ANOTHER_WAY if person else CHOICE + (COULD_HAVE if could_have else "") + LIMIT
+        self._freshen(entry)
+        self._step(entry, "skip", "in-progress", origin.signed(note + (_REMARK + remark if remark else ""), origin.USER))
+
+    def take_back(self, entry: Entry) -> None:
+        self._step(entry, "skip", "blocked", origin.signed("The user took it back.", origin.USER))
+
+    def take(self, entry: Entry, words: str) -> None:
+        """Its author takes what the user left to it. That ends the request."""
+        if not entry.delegated:
+            raise StoreError("not-yours", "the user has not left this entry to you")
+        self.withdraw(entry, words, "Taken by its author: ")
 
     def _unlink(self, entry: Entry) -> None:
         for link in entry.links:
@@ -284,7 +367,7 @@ class Store:
         if entry.questions:  # the step is still marked from the last question
             self._freshen(entry)
             self._step(entry, "ask", "in-progress", "Another question.")
-        self._step(entry, "ask", "blocked", question)
+        self._step(entry, "ask", "blocked", origin.signed(question, origin.USER))
 
     # For agents
 
@@ -302,8 +385,10 @@ class Store:
                     raise StoreError("too-long", "the answers are too long: keep this one short")
         entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
 
-    def withdraw(self, entry: Entry, reason: str) -> None:
-        self._step(entry, "skip", "completed", "Withdrawn by its author: " + reason)
+    def withdraw(self, entry: Entry, reason: str, how: str = "Withdrawn by its author: ") -> None:
+        who = origin.me()
+        self._step(entry, "skip", "completed", origin.signed(
+            how + reason, origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
         self._unlink(entry)
 
     def put(self, entry: Entry, again: str = "") -> str:
@@ -315,23 +400,33 @@ class Store:
             if end["state"] != "withdrawn" and not again:
                 raise StoreError("closed-by-user", f"this was already closed ({end['state']}: {end['note']}). "
                                                    "Add it again only with a new reason, using --again")
+        mine = {**origin.me(), "at": text.stamp(text.now())}
         if not history or history[-1]["state"] != "open":
+            entry.author = {"added": mine}
             self._publish(entry, len(history) + 1)
             return "added"
         snapshot = history[-1]
         old = entries.from_snapshot(snapshot)
         if old is None:  # a full entry replaces an unreadable one
+            entry.author = {"added": mine}
             self._write("revise", snapshot["request_id"], snapshot["revision"], packet=entries.to_packet(entry))
             return "repaired"
         self._with_history(old)
-        entry.answers, entry.again = old.answers, again or old.again
+        if old.delegated and not again:
+            raise StoreError("left-to-you", "the user left this to you: end it with `agentops todo take`, or add it again "
+                                            "with --again and why it needs the user")
+        entry.answers, entry.again, entry.kept = old.answers, again or old.again, old.kept
         for item in sorted(set(entry.items) - set(old.items)):
             old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
                 "work_item_id": item, "session_id": self.session})
-        packet = entries.to_packet(entry)
-        if packet == snapshot["packet"]:
+        entry.author = old.author
+        if not old.delegated and entries.to_packet(entry) == snapshot["packet"]:
             return "unchanged"
+        entry.author = {**old.author, "changed": mine}
+        packet = entries.to_packet(entry)
         try:
+            if old.delegated:  # it comes back as a new request, so that what the user said stays with the old one
+                raise StoreError("step-unsettled")
             self._write("revise", old.request_id, old.revision, packet=packet)
             return "updated"
         except StoreError as exc:
@@ -345,11 +440,13 @@ class Store:
         self._publish(entry, len(history) + 1)
         return "replaced"
 
-    def _publish(self, entry: Entry, generation: int) -> None:
+    def _publish(self, entry: Entry, generation: int, packet: dict[str, Any] | None = None) -> None:
         request_id = entries.request_id(self.repo, entry.key, generation)
         self.invoke("publish", {
-            "request_id": request_id, "packet": entries.to_packet(entry),
-            "dependants": [{"work_item_id": item, "session_id": self.session} for item in entry.items],
+            "request_id": request_id, "packet": packet or entries.to_packet(entry),
+            # An entry that comes back stays with the sessions that asked for it.
+            "dependants": [{"work_item_id": d["work_item_id"], "session_id": d["session_id"]} for d in entry.links]
+            or [{"work_item_id": item, "session_id": self.session} for item in entry.items],
             "idempotency_key": f"todo-add-{request_id[4:]}"})
 
     # Where the user is in the steps. It stays on this machine, because it holds values from the output.
@@ -387,6 +484,63 @@ class Store:
             self._walk_file(entry).unlink(missing_ok=True)
         except OSError:
             pass
+
+    # What a program found out by itself
+
+    def settle(self, entry: Entry, evidence: str) -> None:
+        if begun(self.walk(entry)):  # perhaps only since the list was read
+            raise StoreError("changed", "the user is in the middle of its steps")
+        self.done(entry, settled.MARK + evidence, by_user=False)
+        self.forget_walk(entry)
+
+    def mark(self, entry: Entry, reason: str) -> None:
+        """Keep why an entry may no longer be needed, or take that back with an empty reason."""
+        if entry.later:  # a change of the request would end the wait that the user chose
+            return
+        snapshot = self.invoke("get", {"request_id": entry.request_id})
+        if snapshot["revision"] != entry.revision:
+            raise StoreError("changed", "this entry changed in the meantime")
+        packet = snapshot["packet"]
+        do = next(s for s in packet["procedure"]["steps"] if s["step_id"] == "do")
+        meta = json.loads(do["partial_progress"])
+        entry.doubt = meta["doubt"] = {"reason": reason[:600], "at": text.stamp(text.now())} if reason else None
+        do["partial_progress"] = json.dumps(meta, sort_keys=True, ensure_ascii=False)
+        if len(do["partial_progress"]) > 4096:
+            raise StoreError("too-long", "there is no room to keep the reason")
+        entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+
+    def closed(self, since: datetime, *states: str) -> list[dict[str, Any]]:
+        """Requests of this list in these states that changed since then."""
+        rows = []
+        for state in states:
+            after = ""
+            while True:
+                page = self.invoke("list", {"limit": 100, "state": state, **({"after_request_id": after} if after else {})})
+                rows += [s for s in page["requests"] if entries.is_entry(s) and text.parse_time(s["updated_at"]) >= since]
+                if len(page["requests"]) < 100:
+                    break
+                after = page["next_after_request_id"]
+        return rows
+
+    def recently_settled(self, days: int = 7) -> list[tuple[Entry, str]]:
+        """Entries that left the list without the user, newest first, with the evidence."""
+        waiting = {e.key for e in self.load().entries}
+        rows = self.closed(text.now() - timedelta(days=days), "reported-performed")
+        found = []
+        for snapshot in sorted(rows, key=lambda s: s["updated_at"], reverse=True):
+            entry, end = entries.from_snapshot(snapshot), self.ending(snapshot)
+            note = end["note"]
+            if entry and entry.key not in waiting and end["kind"] == "settled":
+                waiting.add(entry.key)  # only the last request of a key counts
+                found.append((entry, note))
+        return found
+
+    def bring_back(self, entry: Entry) -> None:
+        """The user says that it is still needed. No program takes it off again."""
+        entry.kept, entry.doubt, entry.again = True, None, "You brought it back after a program found it settled."
+        packet = entries.to_packet(entry)
+        packet["blocker"]["fresh_until"] = text.stamp(text.now() + timedelta(days=14))
+        self._publish(entry, len(self.generations(entry.key)) + 1, packet)
 
     # The copy for when the server is away
 

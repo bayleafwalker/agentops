@@ -26,26 +26,23 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import actions, shell, text
+from . import actions, origin, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import QUICK, Entry
-from .store import Store, StoreError, Unreachable
+from .store import LIMIT, Store, StoreError, Unreachable
 from .text import quote
 
 KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in": "sign in", "look": "look"}
 _KEYS = {b"\x1b[A": "up", b"\x1b[B": "down", b"\x1bOA": "up", b"\x1bOB": "down", b"\x1b[D": "back",
          b"\x1b[5~": "page up", b"\x1b[6~": "page down", b" ": "page down", b"b": "page up",
          b"\x1b": "back", b"\x7f": "back", b"\r": "enter", b"\n": "enter", b"k": "up", b"j": "down"}
-NOTE = 2000  # characters that the server keeps of one question
+NOTE = 1850  # characters of one question; the server keeps 2048, with the line that says who wrote it
 UNREVIEWED = "NOT REVIEWED: an agent wrote these steps. Read each command before you use it."
 
 
 def agent_session() -> str:
-    """Name the marker that says an agent started this process, if there is one."""
-    for name in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "CODEX_SANDBOX", "AI_AGENT", "OPENCODE"):
-        if os.environ.get(name):
-            return name
-    return ""
+    """Name what says that an agent started this process, if anything does."""
+    return origin.agent_sign()
 
 
 def is_terminal() -> bool:
@@ -314,6 +311,10 @@ def badge(entry: Entry) -> str:
         return "you asked, no answer yet"
     if entry.failed:
         return "last try failed"
+    if entry.blanks:
+        return "incomplete"
+    if entry.doubt:
+        return "probably not needed" if entry.doubt["reason"].startswith("Probably") else "may be out of date"
     if entry.at_step:
         at = min(entry.at_step + 1, len(entry.steps))
         return ("answered, " if entry.questions else "") + f"step {at} of {len(entry.steps)}"
@@ -330,6 +331,7 @@ class App:
         self.entries: list[Entry] = []
         self.others = 0
         self.unreadable: list[dict[str, Any]] = []
+        self.left: list[Entry] = []  # left to their authors, who have not taken them yet
         self.news: list[tuple[str, str, str]] = []
         self.show_later = self.only_quick = False
         self.place = 0
@@ -337,6 +339,7 @@ class App:
         self.on_screen = range(0)
         self.skipped = ""  # which steps a finished walk left out, for the record
         self.passed_over = False  # whether one of them failed
+        self.warnings: list[str] = []  # what the steps of the open entry need and is not here
 
     # The list
 
@@ -367,6 +370,11 @@ class App:
                 self.show_later = not self.show_later
             elif key == "f" and (self.only_quick or self.some_quick()):
                 self.only_quick, self.place = not self.only_quick, 0
+            elif key == "u":
+                try:
+                    self.settled()
+                except StoreError as exc:
+                    self.notice = f"That did not work ({exc.code}). Nothing changed that is known; try r."
             elif key == "/" and self.entries:
                 self.find()
             elif key == "r":
@@ -413,15 +421,71 @@ class App:
         if not keep:
             self.library.forget()
         loaded = self.store.load()
-        self.entries, self.others, self.unreadable = loaded.entries, len(loaded.others), loaded.unreadable
+        self.entries, self.others, self.unreadable = loaded.waiting, len(loaded.others), loaded.unreadable
+        self.left = [e for e in loaded.entries if e.delegated]
         if not keep:
             self.close_finished()
+        self.give_numbers(numbers)
+        self.store.save_copy(self.entries)
+
+    def give_numbers(self, numbers: dict[str, int]) -> None:
         self.entries.sort(key=lambda e: bool(e.later))
         for entry in self.entries:
             entry.number = numbers.get(entry.key, 0) or max(numbers.values(), default=0) + 1
             numbers[entry.key] = entry.number
         self.entries.sort(key=lambda e: e.number)
-        self.store.save_copy(self.entries)
+
+    def settled(self) -> None:
+        """What left the list without the user, and the way to bring it back."""
+        self.term.say("Reading...")
+        self.left = [e for e in self.store.load().entries if e.delegated]
+        left = self.left[:9]
+        found = self.store.recently_settled()[:9 - len(left)]
+        self.term.clear()
+        if left:
+            self.term.say(bold("Left to their authors, who have not taken them yet"), "")
+            for number, entry in enumerate(left, 1):
+                self.term.say(*quote(f"{number}. {entry.title}", self.term.width),
+                              *map(dim, quote(f"   Name: {entry.key}. {(entry.delegated or {})['note']}", self.term.width)), "")
+        self.term.say(*settled_lines(found, self.term.width, len(left) + 1))
+        if not found and not left:
+            self.term.pause()
+            return
+        self.term.say("", bold("[number] bring it back   [any other key] back"))
+        key = self.term.key(fresh=True)
+        if not (key.isascii() and key.isdigit() and 1 <= int(key) <= len(left) + len(found)):
+            return
+        if int(key) <= len(left):
+            entry = left[int(key) - 1]
+            self.page(entry)
+            if self.term.yes("Take it back? It waits for you again."):
+                self.store.take_back(entry)
+                self.refresh(keep=True)
+                self.notice = "It is back on the list."
+            return
+        entry, _ = found[int(key) - 1 - len(left)]
+        self.page(entry)
+        if self.term.yes("Put it back on the list? No program will take it off again."):
+            self.store.bring_back(entry)
+            self.refresh(keep=True)
+            self.notice = "It is back on the list."
+
+    def on_opening(self, entry: Entry) -> bool:
+        """Look again before the user starts. True if it was settled and has left the list."""
+        if entry.done_when and "cannot_check" not in entry.done_when[0] or entry.action:
+            self.page(entry)
+            self.term.say("Looking whether it is still needed...")
+            verdict = settled.judge(entry, settled.Sources(self.library, 5))
+            if verdict.doubt:
+                entry.doubt = {"reason": verdict.doubt, "at": text.stamp(text.now())}
+            if verdict.settled:
+                self.term.say("This is settled already:")
+                self.term.quote(verdict.settled)
+                if self.term.yes("Take it off the list?"):
+                    self.store.done(entry, f"Already settled: {verdict.settled}", by_user=True)
+                    return True
+        self.warnings = settled.dry_check(entry)
+        return False
 
     def visible(self) -> list[Entry]:
         self.only_quick = self.only_quick and self.some_quick()
@@ -454,33 +518,28 @@ class App:
             self.notice = f"{len(hits)} entries fit; one is chosen. Find again for the next one."
 
     def close_finished(self) -> None:
-        """Entries whose reviewed check already passes leave the list, with the evidence."""
-        candidates = [e for e in self.entries if e.action]
+        """Entries that wait only for the check of their reviewed action: the same rule as in the sweep.
+
+        Other conditions need the network and are left to the sweep and to opening the entry.
+        """
+        candidates = [e for e in self.entries if e.action and all("action_check" in c for c in settled.conditions(e))]
         if not candidates:
             return
         self.term.say("Checking what is already done...")
+        sources = settled.Sources(self.library)
         with ThreadPoolExecutor(4) as pool:
-            for entry, (ready, outcome) in zip(candidates, pool.map(self._quiet_check, candidates)):
-                # After a failed or unfinished try a passing check is not enough; the user decides then.
-                if ready is None or outcome.state != "done" or entry.failed or entry.started:
+            for entry, answer in zip(candidates, pool.map(lambda e: settled.ask(e, sources), candidates)):
+                verdict = settled.conclude(entry, answer)
+                if verdict.doubt:
+                    entry.doubt = {"reason": verdict.doubt, "at": text.stamp(text.now())}
+                if not verdict.settled:
                     continue
-                evidence = outcome.detail or "the check passes"
                 try:
-                    self.store.done(entry, f"Already done, found by the check of: {ready.what()} "
-                                           f"Result: {evidence} ({ready.source()})", by_user=False)
+                    self.store.settle(entry, verdict.settled)
                 except StoreError:
                     continue
                 self.entries.remove(entry)
-                self.news.append((ready.what(), entry.title, evidence))
-
-    def _quiet_check(self, entry: Entry) -> tuple[Ready | None, Outcome]:
-        try:
-            ready = self.library.prepare(entry.action or {})
-            if ready.action.auto_check:
-                return ready, actions.check(ready)
-        except Exception:  # one bad action must not stop the list; its own page says what is wrong
-            pass
-        return None, Outcome("unknown", "")
+                self.news.append((answer.effect, entry.title, answer.seen))
 
     def draw_list(self, shown: list[Entry]) -> None:
         width = self.term.width
@@ -494,6 +553,9 @@ class App:
         if self.others:
             word = "request" if self.others == 1 else "requests"
             after.append(dim(f"{self.others} {word} from other tools: agentops todo --others"))
+        if self.left:
+            after.append(dim(f"{len(self.left)} left to {'its author' if len(self.left) == 1 else 'their authors'}: "
+                             "u shows and takes back"))
         later = sum(bool(e.later) for e in self.entries)
         keys = ["up/down choose", "number or Enter open"] if shown else []
         if later:
@@ -502,6 +564,7 @@ class App:
             keys.append("/ find")
         if self.only_quick or self.some_quick():
             keys.append("f show all" if self.only_quick else "f only the quick ones")
+        keys.append("u settled without you")
         after += ["", *(map(bold, text.wrap(self.notice, width)) if self.notice else []),
                   *map(dim, text.beside([*keys, "r read again", "q quit"], width))]
         self.term.clear()
@@ -515,6 +578,13 @@ class App:
         self.term.say(*map(bold, quote(entry.title, self.term.width)), "")
 
     def open(self, entry: Entry) -> None:
+        try:
+            if self.on_opening(entry):
+                self.refresh(keep=True)
+                return
+        except StoreError as exc:
+            self.notice = f"It could not be recorded ({exc.code}). Read the list again with r."
+            return
         ready, problem = None, ""
         if entry.action:
             try:
@@ -523,14 +593,7 @@ class App:
                 problem = str(exc)
         top, moved_from = 0, None
         while True:
-            can_run = entry.kind == "decide" or bool(ready and ready.action.run)
-            keys = [f"[Enter] {walk_label(entry)}"] if entry.steps else []
-            keys += ["[d] decide" if entry.kind == "decide" else "[d] do it now"] if can_run else []
-            if any(s.get("run") for s in entry.steps):
-                keys.append("[c] copy")
-            if entry.kind != "decide":
-                keys.append("[h] done by hand")
-            keys += ["[s] skip", "[a] ask", "[q] back"]
+            keys = entry_keys(entry, bool(ready and ready.action.run))
             top, up, down = self.draw_entry(entry, ready, problem, keys, top)
             if top == moved_from:
                 self.notice = "There is nothing more in that direction."
@@ -544,6 +607,7 @@ class App:
                 top += {"up": -1, "down": 1, "page up": -up, "page down": down}[key]
                 continue
             step = {"d": self.do, "h": self.by_hand, "s": self.skip, "a": self.ask, "c": self.copy,
+                    "m": partial(self.not_mine, ready=ready),
                     "enter": self.walk}.get(key)
             if entry.kind == "decide" and key.isascii() and key.isdigit() and 1 <= int(key) <= len(entry.options):
                 step = partial(self.decide, chosen=int(key))
@@ -584,7 +648,10 @@ class App:
         width = self.term.width
         foot = ["", *(map(bold, text.wrap(self.notice, width)) if self.notice else []),
                 *map(bold, text.beside(keys, width, "  "))]
-        return self.draw(entry_head(entry, width), entry_lines(entry, width, ready=ready, problem=problem), foot, top)
+        body = entry_lines(entry, width, ready=ready, problem=problem)
+        if self.warnings:
+            body = ["Its steps may not work here", *(row for w in self.warnings for row in quote(w, width)), "", *body]
+        return self.draw(entry_head(entry, width), body, foot, top)
 
     def draw(self, head: list[str], body: list[str], foot: list[str], top: int) -> tuple[int, int, int]:
         """Head and keys always stay; only the text between them moves.
@@ -823,8 +890,7 @@ class App:
     def decide(self, entry: Entry, chosen: int = 0) -> bool:
         term, say = self.term, self.term.say
         if not chosen:
-            say(*option_rows(entry, term.width), "",
-                "Type the number of your choice, or your own answer. q goes back.")
+            say(*question_rows(entry, term.width))
         while not chosen:
             answer = term.line("> ")
             if not answer:
@@ -947,6 +1013,52 @@ class App:
         self.term.pause()
         return True
 
+    def not_mine(self, entry: Entry, ready: Ready | None = None) -> bool:
+        """Leave it to the author, and say if it should not have been asked at all."""
+        term, person = self.term, needs_person(entry, ready)
+        self.current(entry)
+        term.say("Not yours to decide or do. What fits?", "")
+        if person:
+            term.say("[1] is not offered: only you can do this step, or it is not clear that anyone else can.",
+                     "[2] Find a way without me, or explain why it needs me.")
+        else:
+            term.say("[1] You decide: its author makes this choice.",
+                     "[2] You could already decide this: the same, and its author learns that it did not have to ask.")
+        term.say("", bold(("[2]" if person else "[1] or [2]") + "   [any other key] back"))
+        key = term.key(fresh=True)
+        if key not in (("2",) if person else ("1", "2")):
+            return False
+        remark = ""
+        while True:
+            self.page(entry)
+            term.say(bold("Find a way without me, or explain why it needs me." if person else
+                          "You could already decide this." if key == "2" else "You decide."),
+                     *left_rows(entry, person, term.width))
+            if remark:
+                term.say("Your remark:")
+                term.quote(remark)
+            term.say("", bold("[y] take it off the list   [r] " + ("change the remark" if remark else "add a remark")
+                              + "   [n] back"))
+            answer = term.key(fresh=True)
+            if answer in ("n", "N", "q", "back", "quit"):
+                term.say("Nothing was recorded.")
+                term.pause()
+                return False
+            if answer == "r":
+                typed = term.line("Your remark, q goes back > ", paste=True)
+                if len(typed) > 600:
+                    term.say("It was not taken: it is longer than 600 characters.")
+                    term.pause()
+                else:  # the page shows it as it will be kept
+                    remark = shell.mask(typed) or remark
+            elif answer in ("y", "Y"):
+                break
+        self.store.delegate(entry, person=person, could_have=key == "2" and not person, remark=remark)
+        term.say("Recorded. It is off the list, and its author sees this.",
+                 "Until its author takes it, you can take it back: u on the list.")
+        term.pause()
+        return True
+
     def ask(self, entry: Entry, place: int | None = None) -> bool:
         term = self.term
         if entry.open_question and not term.yes("Your last question has no answer yet. Ask another one?"):
@@ -972,6 +1084,56 @@ def commands(entry: Entry) -> list[tuple[int, str]]:
 
 
 # Drawing
+
+def entry_keys(entry: Entry, can_run: bool) -> list[str]:
+    """The keys that the page of this entry offers. `can_run`: it has a reviewed action to run."""
+    keys = [f"[Enter] {walk_label(entry)}"] if entry.steps else []
+    if entry.kind == "decide" or can_run:
+        keys.append("[d] decide" if entry.kind == "decide" else "[d] do it now")
+    if any(s.get("run") for s in entry.steps):
+        keys.append("[c] copy")
+    if entry.kind != "decide":
+        keys.append("[h] done by hand")
+    return [*keys, "[s] skip", "[m] not mine", "[a] ask", "[q] back"]
+
+
+_PERSON = re.compile(r"(?i)\b(?:yubikey|(?:security|hardware|private) key|passwords?|passphrases?|2fa|(?:one-time|verification) code"
+                     r"|fingerprint|sign(?:s|ed|ing|ature)?|sign-?in|log ?-?in|sudo)\b|\bPIN\b")
+_NO_WAY_BACK = re.compile(r"(?i)\W*(?:(?:there is )?no(?:ne|t possible)?\b(?! need)|(?:it |this )?(?:can\s?not|can't)\b|irreversible|gone\b)")
+
+
+def needs_person(entry: Entry, ready: Ready | None = None) -> bool:
+    """Whether only the user can do this step. Where that is not clear, yes: then nothing is handed over."""
+    if entry.kind == "decide":
+        return False
+    if entry.kind in ("sign", "sign-in") or entry.action and (ready is None or ready.action.needs_key):
+        return True
+    steps = (part for step in entry.steps for part in (step["say"], step.get("run", "")))
+    return any(_PERSON.search(part) for part in (entry.title, entry.why, entry.expected, *steps))
+
+
+def left_rows(entry: Entry, person: bool, width: int) -> list[str]:
+    """What leaving it to the author means, before the user agrees."""
+    if person:
+        return [*text.wrap("Its author has to find a way without you, or explain why it needs you. Until then it is not done.",
+                           width), *text.wrap("This approves nothing.", width)]
+    rows = []
+    if entry.kind == "decide":
+        best = next(o for o in entry.options if o.get("recommended"))  # every decision has exactly one
+        rows = ["Its author recommends:", *foreign_rows(f"{best['label']}: {best['outcome']}", width)]
+    else:
+        rows = text.wrap("Its author chooses whether and how to do it.", width)
+    rows += [bold(row) for row in text.wrap(LIMIT, width)]
+    if _NO_WAY_BACK.match(text.clean(entry.way_back)):
+        rows += [bold("There is no way back: what it changes is gone for good. Its author says:")]
+    else:
+        rows += ["The way back"]
+    return rows + foreign_rows(entry.way_back, width)
+
+
+def question_rows(entry: Entry, width: int) -> list[str]:
+    return [*option_rows(entry, width), "", "Type the number of your choice, or your own answer. q goes back."]
+
 
 def why_not(entry: Entry, key: str) -> str:
     """Why a key does nothing on the page of this entry."""
@@ -1046,6 +1208,15 @@ def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = No
     return lines
 
 
+def settled_lines(found: list[tuple[Entry, str]], width: int, first: int = 1) -> list[str]:
+    if not found:
+        return ["Nothing left the list without you in the last 7 days."]
+    lines = [bold("Left the list without you in the last 7 days"), ""]
+    for number, (entry, note) in enumerate(found, first):
+        lines += [*quote(f"{number}. {entry.title}", width), *map(dim, quote(f"   Name: {entry.key}. {note}", width)), ""]
+    return lines[:-1]
+
+
 def unreadable_rows(some: list[dict[str, Any]], count: int, width: int) -> list[str]:
     if not count:
         return []
@@ -1113,6 +1284,10 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
         part("Its reviewed action", f"{entry.action['id']} of {entry.action['repo']}" + (f" ({given})" if given else ""))
         if problem:
             part("It cannot run now", problem)
+    if entry.blanks:
+        lines += [*text.wrap(f"Incomplete: its author left this blank: {', '.join(entry.blanks)}", width), ""]
+    if entry.doubt:
+        part("Look again before you start", entry.doubt["reason"])
     if entry.again:
         part("Back on the list because", entry.again)
     part("Why", entry.why)
@@ -1140,13 +1315,30 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
         lines.append("")
     part("When it worked", entry.expected)
     part("Way back", entry.way_back)
+    if entry.done_when and "cannot_check" not in entry.done_when[0]:
+        part("Settled when", "; ".join(map(settled.describe, entry.done_when)))
+    lines += author_rows(entry, width)
     checked = text.parse_time(entry.precondition["checked_at"])
     lines.append(f"Checked by its author {text.ago(checked)}" + (", may be out of date" if entry.stale else ""))
     lines += foreign_rows(f"{entry.precondition['check']}: {entry.precondition['result']}", width,
                           entry.precondition["check"], entry.precondition["result"])
+    if entry.no_routine:
+        lines += foreign_rows(f"No routine does it: {entry.no_routine}", width, entry.no_routine)
     if entry.check:
         lines += command_rows(entry.check, width, "To check afterwards, NOT REVIEWED")
     return lines
+
+
+def author_rows(entry: Entry, width: int) -> list[str]:
+    """Which session put it here and last changed it. Nothing proves it: it is what they said about themselves."""
+    def told(row: dict[str, str]) -> str:
+        return f"{row['agent']}, session {row['session']}, {text.ago(text.parse_time(row['at']))}"
+
+    rows = [f"{word} {told(entry.author[part])}" for part, word in (("added", "Added by"), ("changed", "Last changed by"))
+            if part in entry.author]
+    if "added" not in entry.author and entry.links:
+        rows.insert(0, "Added by session " + ", ".join(sorted({d["session_id"] for d in entry.links})[:3]))
+    return ["Who put it here, in their own words", *(row for value in rows for row in quote(value, width)), ""] if rows else []
 
 
 def plan_lines(ready: Ready, width: int, finding: str) -> list[str]:

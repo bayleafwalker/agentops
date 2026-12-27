@@ -7,12 +7,20 @@
   agentops todo show KEY --command 2   only the second command, to copy or pipe
 
 For agents:
+  agentops todo view [NAME]         what the user sees: the list or one entry, with its keys
+  agentops todo results             what became of the entries: done, decided, put off, failed (--since 3d, --mine)
+  agentops todo practice [FILE]     try the real pages on a throwaway list
   agentops todo add --example       print an entry to fill in (or: --example decide, --example action)
   agentops todo add FILE            add or update an entry by its key (- reads stdin)
   agentops todo withdraw KEY --reason TEXT
+  agentops todo take KEY TEXT       take what the user left to you, with what you do about it
   agentops todo questions           open questions from the user
   agentops todo answer KEY TEXT
   agentops todo check-actions FILE  check a reviewed action file
+
+Without anyone:
+  agentops todo sweep               take off what is settled, mark what may be outdated (--dry-run only tells)
+  agentops todo timer install       do that every hour; way back: timer remove
 
 Guide: docs/runbooks/todo.md
 """
@@ -20,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import sys
 from pathlib import Path
@@ -28,7 +35,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from operator_requests import RequestClientError, _check_content  # noqa: E402
-from operator_todo import actions, entry as entries, screen, text  # noqa: E402
+from operator_todo import actions, entry as entries, lane, origin, practice, screen, settled, text  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.entry import EntryError  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
@@ -40,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="print JSON")
     parser.add_argument("--plain", action="store_true", help="print the list and stop")
     parser.add_argument("--others", action="store_true", help="also name open requests from other tools")
+    parser.add_argument("--settled", action="store_true", help="what left the list without you in the last 7 days")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     show = commands.add_parser("show", help="one entry and how it ended")
     show.add_argument("key")
@@ -54,22 +62,30 @@ def _parser() -> argparse.ArgumentParser:
     withdraw = commands.add_parser("withdraw", help="take back an entry that is no longer needed")
     withdraw.add_argument("key")
     withdraw.add_argument("--reason", required=True)
+    view = commands.add_parser("view", help="what the user sees: the list, or one entry with its keys")
+    view.add_argument("key", nargs="?")
+    view.add_argument("--width", type=int, default=80, metavar="N", help="columns of the window (30 to 400, default 80)")
+    told = commands.add_parser("results", help="what became of the entries")
+    told.add_argument("--since", default="7d", metavar="TIME", help="3d, 12h, 2026-05-01 or a full time (default 7d)")
+    told.add_argument("--mine", action="store_true", help="only entries that this session added or changed")
+    trial = commands.add_parser("practice", help="the real pages on a throwaway list")
+    trial.add_argument("file", nargs="?", help="JSON file with one entry, or - for stdin; without it two invented ones")
     commands.add_parser("questions", help="open questions from the user")
     answer = commands.add_parser("answer", help="answer the open question of an entry")
     answer.add_argument("key")
     answer.add_argument("text")
+    take = commands.add_parser("take", help="take an entry that the user left to you")
+    take.add_argument("key")
+    take.add_argument("text", help="what you do about it")
     check = commands.add_parser("check-actions", help="check a reviewed action file")
     check.add_argument("file")
-    for sub in (show, add, withdraw, answer, commands.choices["questions"]):
+    look = commands.add_parser("sweep", help="look which entries are settled or may be outdated")
+    look.add_argument("--dry-run", action="store_true", help="only tell, record nothing")
+    clock = commands.add_parser("timer", help="the hourly sweep: install, remove or show it")
+    clock.add_argument("what", choices=("install", "remove", "status"))
+    for sub in (look, told, show, add, withdraw, answer, commands.choices["questions"]):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
     return parser
-
-
-def _session() -> str:
-    for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
-        if os.environ.get(name):
-            return os.environ[name][:200]
-    return "terminal"
 
 
 def _print_json(value: Any) -> None:
@@ -83,10 +99,12 @@ def show_list(store: Store, args: argparse.Namespace) -> int:
     except Unreachable as exc:
         return _show_copy(store, exc, args.json, width)
     found, others, unreadable = loaded
+    left, found = [e for e in found if e.delegated], loaded.waiting
     store.save_copy(found)
     if args.json:
         _print_json({"schema": "agentops-todo-list/v1", "source": "server", "at": text.stamp(text.now()),
-                     "entries": [entries.as_json(e) for e in found], "other_requests": len(others),
+                     "entries": [entries.as_json(e) for e in found],
+                     "left_to_authors": [entries.as_json(e) for e in left], "other_requests": len(others),
                      "unreadable": [text.clean(s.get("request_id")) for s in unreadable]})
         return 0
     print("\n".join(screen.list_lines(found, width)).rstrip())
@@ -125,7 +143,11 @@ def _show_copy(store: Store, why: Exception, as_json: bool, width: int) -> int:
 def interactive(store: Store, library: Library) -> int:
     marker = screen.agent_session()
     if marker:
-        print(f"Agents can read this list but not act on it (this session has {marker}). Use --plain.", file=sys.stderr)
+        print(f"Agents can read this list but not act on it (this session has {marker}).\n"
+              "  agentops todo view [NAME]       what the user sees\n"
+              "  agentops todo results --mine    what became of your entries\n"
+              "  agentops todo practice [FILE]   try the keys on a throwaway list\n"
+              "If you are the user, open a normal terminal, one that no agent started, and run it there.", file=sys.stderr)
         return 2
     app = screen.App(store, library)
     try:
@@ -174,14 +196,15 @@ def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
     print(f"\nState: {end['state']}")
     if end["note"]:
         print("\n".join(text.quote(end["note"], 80)))
+        print(f"Recorded by {origin.words(end['by'])}")
     return 0
 
 
-def add(store: Store, library: Library, args: argparse.Namespace) -> int:
-    if not args.file:
+def _read(file: str | None) -> entries.Entry:
+    if not file:
         raise EntryError(["name the JSON file, or - for stdin"])
     try:
-        raw = sys.stdin.read(200_000) if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        raw = sys.stdin.read(200_000) if file == "-" else Path(file).read_text(encoding="utf-8")
         doc = json.loads(raw)
     except (OSError, ValueError) as exc:
         raise EntryError([f"cannot read the entry: {exc}"]) from None
@@ -189,6 +212,26 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
     problems = entries.step_problems(entry)
     if problems:
         raise EntryError(problems)
+    return entry
+
+
+def results(store: Store, args: argparse.Namespace) -> int:
+    start = lane.since(args.since)
+    if start is None:
+        raise EntryError(["--since needs 3d, 12h, 2w, a day such as 2026-05-01, or a full time"])
+    if args.mine and store.session == "terminal":
+        raise EntryError(["--mine needs a session, and this terminal has none; leave it out"])
+    rows = lane.results(store, start, store.session if args.mine else "")
+    if getattr(args, "json", False):
+        _print_json({"schema": "agentops-todo-results/v1", "since": text.stamp(start), "results": rows,
+                     "could_have_decided": lane.needless(rows)})
+    else:
+        print("\n".join(lane.result_lines(rows, 100)))
+    return 0
+
+
+def add(store: Store, library: Library, args: argparse.Namespace) -> int:
+    entry = _read(args.file)
     _check_content([entries.to_packet(entry), entry.action["params"] if entry.action else {}])
     if not entry.items:
         if library.config.default_item is None:
@@ -204,6 +247,15 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
             raise EntryError([f"this is already done, so there is nothing to add: {outcome.detail or 'the check passes'}"])
         if outcome.state == "unknown":
             note = f"the check gave no clear answer here: {outcome.detail}"
+    notes = [note] if note else []
+    if entry.done_when and "cannot_check" not in entry.done_when[0] and not entry.action:
+        answer = settled.ask(entry, settled.Sources(library))
+        if answer.state == "settled":
+            raise EntryError([f"this is already settled, so there is nothing to add: {answer.words}"])
+        if answer.state != "open":
+            notes.append(f"`done_when` cannot be answered now: {answer.words}")
+    notes += [f"the steps may not work here: {row}" for row in settled.dry_check(entry)]
+    note = "; ".join(notes)
     result = "valid" if args.dry_run else store.put(entry, text.clean(args.again).strip()[:300])
     if getattr(args, "json", False):
         _print_json({"key": entry.key, "result": result, "note": note or None})
@@ -223,6 +275,30 @@ def _no_entry(store: Store, key: str, *, still_open: bool = False) -> StoreError
         return StoreError("not-found", f"{key} is no longer open ({end['state']}{': ' if end['note'] else ''}{end['note']})")
     return StoreError("not-found", f"there is no entry with the key {key}"
                       + entries.alike(key, [e.key for e in store.load().entries]))
+
+
+def sweep(store: Store, library: Library, args: argparse.Namespace) -> int:
+    rows = settled.sweep(store, settled.Sources(library), record=not args.dry_run)
+    if getattr(args, "json", False):
+        _print_json({"schema": "agentops-todo-sweep/v1", "recorded": not args.dry_run,
+                     "rows": [{"what": what, "key": e.key, "title": text.clean(e.title), "words": text.clean(words)}
+                              for what, e, words in rows]})
+    else:
+        for what, e, words in rows:
+            print(f"{what}: {e.key}: {text.clean(words)}")
+        print(f"{sum(w == 'settled' for w, *_ in rows)} settled, {sum(w == 'marked' for w, *_ in rows)} newly marked"
+              + (", nothing recorded" if args.dry_run else ""))
+    return 1 if any(what == "failed" for what, *_ in rows) else 0
+
+
+def show_settled(store: Store, as_json: bool) -> int:
+    found = store.recently_settled()
+    if as_json:
+        _print_json({"schema": "agentops-todo-settled/v1",
+                     "entries": [{"key": e.key, "title": text.clean(e.title), "evidence": note} for e, note in found]})
+    else:
+        print("\n".join(screen.settled_lines(found, max(min(shutil.get_terminal_size((80, 24)).columns, 100), 30))))
+    return 0
 
 
 def _open_entry(store: Store, key: str) -> entries.Entry:
@@ -261,14 +337,31 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "add" and args.example:
             _print_json(entries.example(args.example))
             return 0
+        if args.command == "timer":
+            print("\n".join(settled.timer(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
+            return 0
         library = library or Library(Config.load())
+        if args.command == "practice":
+            found = [_read(args.file)] if args.file else practice.examples()
+            for entry in found:
+                entry.items = entry.items or [1]
+            return practice.practice(found, library, origin.session(), 80)
         if store is None:
             owner = Owner(library.config.store_repo, library.config.profile)
-            store = Store(owner, library.config.store_repo, _session())
+            store = Store(owner, library.config.store_repo, origin.session())
         if args.command == "add":
             return add(store, library, args)
         if args.command == "show":
             return show_one(store, args.key, args.json, args.number, args.commands)
+        if args.command == "view":
+            width = min(max(args.width, 30), 400)
+            if args.key:
+                lane.view_entry(store, _open_entry(store, args.key), width)
+            else:
+                lane.view_list(store, width)
+            return 0
+        if args.command == "results":
+            return results(store, args)
         if args.command == "questions":
             return questions(store, args.json)
         if args.command == "answer":
@@ -286,6 +379,17 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             store.withdraw(_open_entry(store, args.key), reason[:1500])
             print("withdrawn")
             return 0
+        if args.command == "take":
+            words = text.clean(args.text).strip()
+            if not words:
+                raise EntryError(["say what you do about it"])
+            store.take(_open_entry(store, args.key), words[:1500])
+            print("taken; the user cannot take it back any more")
+            return 0
+        if args.command == "sweep":
+            return sweep(store, library, args)
+        if args.settled:
+            return show_settled(store, args.json)
         if args.json or args.plain or args.others or not screen.is_terminal():
             return show_list(store, args)
         return interactive(store, library)
