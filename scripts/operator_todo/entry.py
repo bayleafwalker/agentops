@@ -30,6 +30,7 @@ _USUAL = dict.fromkeys(("USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "EDITOR", "
 _NOTHING = "See step do."
 _RUN_MARK = "\n$ "
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+QUICK = 10  # minutes
 _PLACEHOLDER = re.compile(r"\s*<[^<>]+>\s*")
 _FIELDS = {
     "key", "title", "why", "kind", "minutes", "waiting", "items", "by", "where", "action", "steps", "options",
@@ -53,7 +54,8 @@ def example(form: str = "steps") -> dict[str, Any]:
     elif form == "action":
         doc["action"] = {"repo": "<repository>", "id": "<action>", "params": {}}
     else:
-        doc["steps"] = [{"say": "<what to do first>", "run": "<its command; leave run out if there is none>"},
+        doc["steps"] = [{"say": "<what to do first>", "run": "<its command; leave run out if there is none>",
+                         "expect": "<what the user sees when it worked>", "if_wrong": "<when to stop, and what to do then>"},
                         {"say": "<what to do next>"}]
     return {**doc, "precondition": {"check": "<what you checked to know that it is still needed>",
                                     "result": "<what you found>", "checked_at": "<when, as 2026-05-01T09:00:00Z>"},
@@ -107,6 +109,7 @@ class Entry:
     later: str = ""
     failed: dict[str, str] | None = None
     at_step: int = 0  # how many steps are behind the user, kept on this machine
+    number: int = 0  # its place in the list on the screen, kept while that list is open
     started: str = ""  # when an attempt began that has no result yet
 
     @property

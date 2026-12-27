@@ -9,16 +9,24 @@ second database and no service.
 2 things wait for you, about 7 min in all
 
 | > 1  Sign the spring newsletter                                    sign, 2 min
-|      Waiting: 120 members get the planting calendar.  12 days ago
+|      Waiting: 120 members get the planting calendar.
+|      Name: sign-newsletter, 12 days ago
 
 |   2  Water the herb bed                                         by hand, 5 min
-|      Waiting: Planting the basil.  2 days ago
+|      Waiting: Planting the basil.
 ```
 
 The order is by use: a near deadline, how much work an entry frees and how short
 it is. Age only decides near-ties.
 
 ## Using it
+
+The chosen entry is told in full, with its name. The name never changes. A number stays
+with its entry until you read the list again with `r` or open it again, so gaps show what
+is done. In a message, use the name or the title.
+
+On the list, `/` finds an entry by its name or by words from its title. `f` shows only
+those that take 10 minutes or less.
 
 Open an entry with its number or Enter, then:
 
@@ -116,6 +124,7 @@ to stop. A line of marks shows how far you are.
 ## For agents
 
 ```sh
+agentops todo add --example > entry.json   # to fill in; also: --example decide, --example action
 agentops todo add entry.json            # add, or update by key; - reads stdin
 agentops todo add entry.json --dry-run  # check it, record nothing
 agentops todo withdraw KEY --reason "It rained"
@@ -123,6 +132,9 @@ agentops todo questions                 # open questions from the user, any sess
 agentops todo answer KEY "The left tap"
 agentops todo show KEY --json           # how it ended: the note, the decision, the reason
 ```
+
+When you write to the user about an entry, use its title or its name (`key`), never its
+number: numbers change. `--plain` therefore shows names.
 
 Add only what needs the person. An entry looks like this:
 
