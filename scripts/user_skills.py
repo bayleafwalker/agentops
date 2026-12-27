@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# Kept apart from skills/, which holds what a repository can select in its dispatch manifest.
 SKILLS = ("before-asking-the-user",)
 # Where each tool looks for the skills of a user. OpenCode reads all three. It has its own
 # link because a sandbox may show it only ~/.config/opencode.
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
         print(f"user-skills: {root} is not a main checkout, and links into it would break when it is removed. "
               "Run this from the main checkout.", file=sys.stderr)
         return 2
-    rows = [(tool, args.home.absolute() / place / name, root / "skills" / name)
+    rows = [(tool, args.home.absolute() / place / name, root / "user-skills" / name)
             for name in SKILLS for tool, place in PLACES.items()]
     found = [state(link, target) for _, link, target in rows]
     missing = sorted({str(target) for _, _, target in rows if not (target / "SKILL.md").is_file()})

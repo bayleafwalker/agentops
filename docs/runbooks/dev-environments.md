@@ -42,7 +42,8 @@ telemetry project is not required.
 ### Skills every session has
 
 `agentops user-skills install` (first with `--dry-run`) links the shared skills, now
-`before-asking-the-user`, from the main checkout into the folder where each tool looks
+`before-asking-the-user`, from `user-skills/` in the main
+checkout into the folder where each tool looks
 for a user's skills. `agentops user-skills remove` takes the links away again. Run it
 once per host, and again only when a skill is added to the list; a changed skill
 arrives with the checkout.

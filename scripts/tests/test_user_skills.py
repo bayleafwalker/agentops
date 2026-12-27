@@ -18,8 +18,8 @@ def world(tmp_path):
     root, home = tmp_path / "checkout", tmp_path / "home"
     (root / ".git").mkdir(parents=True)
     for name in user_skills.SKILLS:
-        (root / "skills" / name).mkdir(parents=True)
-        (root / "skills" / name / "SKILL.md").write_text("first")
+        (root / "user-skills" / name).mkdir(parents=True)
+        (root / "user-skills" / name / "SKILL.md").write_text("first")
     home.mkdir()
     return root, home, lambda *argv: user_skills.main([*argv, "--home", str(home)], root=root)
 
@@ -34,11 +34,11 @@ def test_install_repeat_update_and_way_back(world):
     assert run("status") == 1
     assert run("install") == 0 and run("install") == 0 and run("status") == 0
     files = [home / place / "before-asking-the-user" / "SKILL.md" for place in user_skills.PLACES.values()]
-    (root / "skills/before-asking-the-user/SKILL.md").write_text("second")
+    (root / "user-skills/before-asking-the-user/SKILL.md").write_text("second")
     assert [f.read_text() for f in files] == ["second"] * 3
     assert run("remove", "--dry-run") == 0 and run("status") == 0
     assert run("remove") == 0 and run("remove") == 0 and tree(home) == []
-    assert (root / "skills/before-asking-the-user/SKILL.md").read_text() == "second"
+    assert (root / "user-skills/before-asking-the-user/SKILL.md").read_text() == "second"
 
 
 @pytest.mark.parametrize("kind", ["folder", "link", "broken link"])
@@ -65,7 +65,7 @@ def test_a_temporary_worktree_is_refused(world):
 
 
 def test_the_skill_is_short_and_what_it_names_exists():
-    text = (REPO / "skills/before-asking-the-user/SKILL.md").read_text()
+    text = (REPO / "user-skills/before-asking-the-user/SKILL.md").read_text()
     head = re.match(r"---\nname: before-asking-the-user\ndescription: (.+)\n---\n", text)
     assert head and len(head[1]) < 500 and len(text) < 4500
     import todo
