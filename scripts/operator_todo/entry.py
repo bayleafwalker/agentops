@@ -318,7 +318,7 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
         entry.created = text.parse_time(snapshot["created_at"])
         entry.stale = snapshot["freshness"] != "current" or any(d["source_changed"] for d in links)
         return entry
-    except (KeyError, IndexError, TypeError, ValueError):
+    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
         return None
 
 

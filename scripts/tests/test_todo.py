@@ -144,6 +144,10 @@ def test_record_written_past_the_check_is_not_shown_as_an_entry(world):
     found, others = world.store.load()
     assert found == [] and len(others) == 1
     assert "\x1b" not in screen.outside_words(others[0], 80)
+    packet["required_outcome"] = "Fine"
+    for broken in ("[" * 4096, "{}", "null", '{"key": 1}'):
+        packet["procedure"]["steps"][0]["partial_progress"] = broken
+        assert world.load() == []
 
 
 # Reviewed actions
