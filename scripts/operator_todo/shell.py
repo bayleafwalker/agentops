@@ -1,0 +1,178 @@
+"""Commands that an agent wrote and the user starts: find what is missing, run them, mask secrets.
+
+A command runs in a terminal of its own whose input and output pass through unchanged,
+so that it can ask for a password or draw as usual while its last lines are kept.
+"""
+from __future__ import annotations
+
+import errno
+import fcntl
+import os
+import pty
+import re
+import select
+import shlex
+import signal
+import sys
+import termios
+import time
+import tty
+from collections.abc import Collection, Mapping
+from pathlib import Path
+
+from . import text
+
+MASK = "[masked]"
+_KEEP = 64 * 1024
+_SECRETS = (
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), MASK),
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|hv[sb]\.|npm_|AKIA|ASIA|AIza)[A-Za-z0-9_.-]{8,}"), MASK),
+    (re.compile(r"\bAGE-SECRET-KEY-[A-Z0-9]+"), MASK),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?"), MASK),
+    (re.compile(r"(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1" + MASK),
+    (re.compile(r"(://[^/\s:@]*:)[^/\s@]+@"), r"\1" + MASK + "@"),
+    # The separator goes too: the server refuses any text of the form `password: ...`.
+    (re.compile(r"""(?ix)([\w-]*(?:passw(?:or)?d|passphrase|secret|token|api[_-]?key|access[_-]?key|credential)[\w-]*
+                    ["']?)\s*[=:]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;]+)"""), r"\1 " + MASK),
+    (re.compile(r"(?i)(--?(?:password|passphrase|token|secret|api-key)[ =])\S+"), r"\1" + MASK),
+    (re.compile(r"\b(?=[\w+-]*[a-z])(?=[\w+-]*[A-Z])(?=[\w+-]*[0-9])[\w+-]{32,}={0,2}"), MASK),
+)
+_ANGLED = re.compile(r"<[A-Za-z](?:[\w .:-]*[\w.])?>")
+_OTHER = re.compile(r"\bYOUR[_-]\w+|\bXXX+\b|(?<=\s)(?:N|NN|\.\.\.)(?=\s|$)")
+_NAMED = re.compile(r"\b(?:replace|fill in|change)\s+([A-Z][A-Z0-9_]+)\b", re.I)
+_BASH = {"HOME", "PATH", "PWD", "OLDPWD", "SHELL", "HOSTNAME", "UID", "EUID", "PPID", "RANDOM", "SECONDS", "LINENO",
+         "IFS", "REPLY", "EPOCHSECONDS", "SRANDOM", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASHPID"}
+_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+
+
+def mask(value: str) -> str:
+    """Hide what looks like a secret. It catches the usual forms, not every one."""
+    for pattern, instead in _SECRETS:
+        value = pattern.sub(instead, value)
+    return value
+
+
+def _outside_single_quotes(command: str) -> str:
+    """What bash would expand: without '...' and without escaped characters."""
+    out, quote, at = "", "", 0
+    while at < len(command):
+        char = command[at]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == "\\":
+            at += 1
+        elif char == '"':
+            quote = "" if quote else char
+        elif char == "'" and not quote:
+            quote = char
+        else:
+            out += char
+        at += 1
+    return out
+
+
+def missing(command: str, say: str = "", env: Mapping[str, str] = os.environ,
+            known: Collection[str] = ()) -> list[str]:
+    """What must still be filled in: `<name>`, a word that the step says to replace, or a variable without a value.
+
+    Variables in `known` belong to the entry, so the environment does not supply them.
+    """
+    found = [m[0] for m in _ANGLED.finditer(command)] + [m[0] for m in _OTHER.finditer(command)]
+    found += [m[1] for m in _NAMED.finditer(say) if m[1].isupper() and re.search(rf"\b{m[1]}\b", command)]
+    for m in _VARIABLE.finditer(_outside_single_quotes(command)):
+        name = m[1] or m[2]
+        set_here = re.search(rf"(?:^|[\s;&|(]){name}\+?=|\b(?:for|select) {name}\b"
+                             rf"|\b(?:read|mapfile|readarray|printf -v|getopts)\b[^;&|]*\b{name}\b", command)
+        if not set_here and ("$" + name in known or name not in env and name not in _BASH):
+            found.append("$" + name)
+    return list(dict.fromkeys(found))
+
+
+def fill(command: str, name: str, value: str) -> str | None:
+    """Put a value in place of `name`; None if it cannot be done safely."""
+    if name.startswith("$"):
+        return f"{name[1:]}={shlex.quote(value)}; {command}"
+    out, at = "", 0
+    for m in re.finditer(re.escape(name) if name[0] in "<." else rf"\b{re.escape(name)}\b", command):
+        before = command[:m.start()]
+        quoted = before.count("'") % 2 or before.count('"') % 2
+        if quoted and re.search(r"""["'$`\\!]""", value):
+            return None
+        out += command[at:m.start()] + (value if quoted else shlex.quote(value))
+        at = m.end()
+    return out + command[at:]
+
+
+def plain(raw: bytes) -> str:
+    """The output as it stood on the screen, without colours and redrawn progress."""
+    shown = text.without_escapes(raw.decode(errors="replace")).replace("\r\n", "\n")
+    rows = [text.clean(row.rstrip("\r").rpartition("\r")[2]).rstrip() for row in shown.split("\n")]
+    return "\n".join(rows).strip("\n")
+
+
+def run(command: str, place: Path) -> tuple[int, str]:
+    """Run with bash; the exit status (negative: the signal) and the end of the output."""
+    fd = sys.stdin.fileno()
+    before = termios.tcgetattr(fd)
+    pid, main = pty.fork()
+    if pid == 0:  # the child
+        try:
+            os.chdir(place)
+            # A window that the command opened must outlive this terminal.
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            os.execvp("bash", ["bash", "-c", command])
+        except OSError as exc:
+            os.write(2, f"it could not start: {exc.strerror}\n".encode())
+        os._exit(127)
+
+    def size(*_: object) -> None:
+        fcntl.ioctl(main, termios.TIOCSWINSZ, fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+
+    kept, status = b"", None
+    resized = signal.signal(signal.SIGWINCH, size)
+    try:
+        size()
+        tty.setraw(fd, termios.TCSANOW)
+        sources = [fd, main]
+        while status is None:
+            # The exit ends it, not the end of output: something in the background may keep that open.
+            done, code = os.waitpid(pid, os.WNOHANG)
+            if done:
+                status = code
+            while True:
+                able = select.select(sources, [], [], 0 if status is not None else 0.1)[0]
+                if main in able:
+                    data = _read(main)
+                    if not data:
+                        sources = [s for s in sources if s != main]
+                        time.sleep(0.02)
+                        break
+                    _write(1, data)
+                    kept = (kept + data)[-_KEEP:]
+                if fd in able and status is None:
+                    data = _read(fd)
+                    if not data:
+                        sources = [s for s in sources if s != fd]
+                    else:
+                        _write(main, data)
+                if main not in able or status is None:
+                    break
+    finally:
+        signal.signal(signal.SIGWINCH, resized)
+        termios.tcsetattr(fd, termios.TCSANOW, before)
+        os.close(main)
+    return os.waitstatus_to_exitcode(status), plain(kept)
+
+
+def _write(fd: int, data: bytes) -> None:
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def _read(fd: int) -> bytes:
+    try:
+        return os.read(fd, 65536)
+    except OSError as exc:
+        if exc.errno == errno.EIO:  # the other side is closed
+            return b""
+        raise

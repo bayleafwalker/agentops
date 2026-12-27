@@ -16,7 +16,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import entry as entries
+from . import entry as entries, shell, text
 from . import text
 from .entry import Entry
 
@@ -142,6 +142,8 @@ class Store:
                 raise
             except Exception:
                 unreadable.append(snapshot)
+        for entry in found:
+            entry.at_step = self.walk(entry)["at"]
         at = text.now()
         found.sort(key=lambda e: (-e.score(at), e.created or at, e.key))
         return Loaded(found, others, unreadable)
@@ -350,19 +352,50 @@ class Store:
             "dependants": [{"work_item_id": item, "session_id": self.session} for item in entry.items],
             "idempotency_key": f"todo-add-{request_id[4:]}"})
 
+    # Where the user is in the steps. It stays on this machine, because it holds values from the output.
+
+    def _walk_file(self, entry: Entry) -> Path:
+        return self.state_dir / f"steps-{entry.request_id}.json"
+
+    def walk(self, entry: Entry) -> dict[str, Any]:
+        """The next step (from 0), the numbers of the steps that are done, and the values found so far."""
+        try:
+            doc = json.loads(self._walk_file(entry).read_text(encoding="utf-8"))
+            if (doc["steps"] == entries.steps_digest(entry) and type(doc["at"]) is int
+                    and 0 <= doc["at"] <= len(entry.steps) and all(type(n) is int for n in doc["done"])
+                    and all(isinstance(v, str) for v in doc["values"].values())):
+                return {"at": doc["at"], "done": doc["done"], "values": doc["values"]}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return {"at": 0, "done": [], "values": {}}
+
+    def save_walk(self, entry: Entry, state: dict[str, Any]) -> None:
+        # A value that looks like a secret is asked for again instead of being kept.
+        kept = {k: v for k, v in state["values"].items() if shell.mask(f"{k[1:]}={v}") == f"{k[1:]}={v}"}
+        self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry)})
+
+    def forget_walk(self, entry: Entry) -> None:
+        try:
+            self._walk_file(entry).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     # The copy for when the server is away
 
     def save_copy(self, found: list[Entry]) -> None:
+        self._save(self.state_dir / "last-list.json",
+                   {"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found]})
+
+    def _save(self, path: Path, doc: dict[str, Any]) -> None:
         try:
             self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            path = self.state_dir / "last-list.json"
             part = path.with_suffix(f".{os.getpid()}")
             fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found]}, handle)
+                json.dump(doc, handle)
             os.replace(part, path)
         except OSError:
-            pass  # the copy is a convenience; the list itself was read
+            pass  # both files are a convenience
 
     def read_copy(self) -> dict[str, Any] | None:
         try:

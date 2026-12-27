@@ -180,6 +180,9 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         raise EntryError([f"cannot read the entry: {exc}"]) from None
     entry = entries.from_input(doc)
+    problems = entries.step_problems(entry)
+    if problems:
+        raise EntryError(problems)
     _check_content([entries.to_packet(entry), entry.action["params"] if entry.action else {}])
     if not entry.items:
         if library.config.default_item is None:
@@ -187,6 +190,7 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
                               f"(or set default_item in {Config.path()})"])
         entry.items = [library.config.default_item]
     note = "" if entry.action or entry.kind == "decide" else "its steps are shown to the user as not reviewed"
+    note = "\nnote: ".join(filter(None, [note, *entries.step_hints(entry)]))
     if entry.action:
         ready = library.prepare(entry.action, fresh=True)
         outcome = actions.check(ready)

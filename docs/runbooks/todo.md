@@ -24,13 +24,13 @@ Open an entry with its number or Enter, then:
 
 | Key | What happens |
 | --- | --- |
+| Enter | Goes through the steps one by one, or goes on where you were. See below. |
 | `d` | Checks that it is still needed, shows exactly what will run and where, runs it when you press Enter, checks the result and records it. For a decision: choose an option or type your own answer. |
 | `1` to `6` | On a decision: choose that option. It asks before it records. |
 | `h` | You did it by hand. The check runs. Without a check it asks for your word, and records that it was not checked. |
 | `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason; it asks before it drops the entry. |
 | `a` | Ask a question; a paste may have several lines. The answer appears at the same entry. |
 | `c` | Copy one command, chosen by number if there are several. It uses `wl-copy`, `xclip`, tmux or the terminal itself (OSC 52) and says which of these it cannot be sure of. |
-| `r` | Run one command here: it shows the exact command, asks once, and runs it with `bash` in the entry's directory, in your terminal. Then it shows the exit status. It records nothing; use `h` when the entry is done. |
 
 Rows that start with `|` hold text from agents, repositories or programs. The
 other rows are the tool's own. A long entry turns pages with space and `b`.
@@ -45,9 +45,8 @@ characters written as numbers, and is neither copied nor run.
 `agentops todo show KEY --commands` prints only the commands, one per line;
 `--command 1` prints one.
 
-`d` is there only for a reviewed action. Other commands are marked NOT REVIEWED.
-`r` runs them with all your rights, just as if you had pasted them, so read them
-first. It refuses if the entry names another machine or changed in the meantime.
+`d` is there only for a reviewed action. Other commands are marked NOT REVIEWED:
+they run with all your rights, just as if you had pasted them, so read them first.
 
 A failed attempt with `d` stays on the list with what went wrong. It is
 never recorded as done.
@@ -65,6 +64,33 @@ Without a terminal, with `--plain` or with `--json`, the list is only printed: n
 check runs and nothing changes. If the server cannot be reached, the last copy is
 shown with its age and can only be read (exit code 3). Without a copy it says that
 what waits is unknown, which is not the same as an empty list.
+
+### Step by step
+
+Each step is one screen: what to do, the whole command, what you should see, and when
+to stop. A line of marks shows how far you are.
+
+| Key | What happens |
+| --- | --- |
+| Enter | Runs the command that is shown, in the entry's directory and in your terminal. When it looks right, Enter goes on. For a step without a command it means done. |
+| `c` | Copies the command and stays. Enter then means that it worked. |
+| `x` | Something is wrong: the step, its command and the output are filled in, and you can add a sentence. You see exactly what is sent before it is sent. |
+| `n`, `p`, `a`, `q` | Skip, the step before, ask about this step, leave. |
+
+- A step stops at an exit status other than 0, or if the text that its author expects
+  is missing. Then you report it, try again, or go on anyway with `g`.
+- If a step prints a value that a later one needs, it is kept and put into that command,
+  quoted, before you see it. A value that is missing is asked for. The value is never
+  run as code.
+- Every command starts anew in the entry's directory. A `cd` or `export` does not reach
+  the next step.
+- Where you are, and the values, are kept on this machine only. The list shows
+  `step 4 of 8`. A value that looks like a secret is not kept.
+- After the last step it offers the entry's check, shows what you should see, and asks
+  before it records the entry as done. Skipped steps are named in the record.
+- A command that names another machine or a missing directory can only be copied.
+- In a report, what looks like a secret is replaced by `[masked]`. That catches the usual
+  forms, not every one, so read the text before you send it.
 
 ## Settings, once
 
@@ -118,7 +144,24 @@ Add only what needs the person. An entry looks like this:
 ```
 
 `kind` is `hands`, `sign`, `decide`, `sign-in` or `look`. Instead of `action`, give
-`steps`: `[{"say": "Open the tap.", "run": "tap --open"}]`, where `run` is optional.
+`steps`, where only `say` is required:
+
+```json
+[
+  {"say": "Prepare the watering plan.", "run": "tap plan", "expect": "One bed, and a plan number.",
+   "expect_match": "plan [0-9]+", "if_wrong": "It names more than one bed.",
+   "gives": {"name": "PLAN", "pattern": "plan ([0-9]+)"}},
+  {"say": "Open the tap.", "run": "tap open --plan \"$PLAN\"", "expect": "Water at the herbs."}
+]
+```
+
+- `expect` and `if_wrong` are for the person: what it looks like when it worked, and when
+  to stop and what to send. `expect_match` is text or a pattern that must be in the output.
+- `gives` names a value in the output, by a pattern whose first group is the value. A
+  later step uses it as `$PLAN`. A variable that no earlier step gives and the command
+  does not set is refused. Write `<bed>` for what only the user can fill in.
+- More than four commands are hard to follow. Make them one script or a reviewed action.
+
 A decision has `options`, each with `label` and `outcome`, one of them
 `recommended`. Optional: `by` (a real deadline), `check` (a command shown as text)
 and `fresh_days`.

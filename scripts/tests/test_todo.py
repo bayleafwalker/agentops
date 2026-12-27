@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import todo  # noqa: E402
 import todo_support as support  # noqa: E402
-from operator_todo import actions, entry as entries, screen, text  # noqa: E402
+from operator_todo import actions, entry as entries, screen, shell, text, walk  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
 
@@ -36,6 +36,8 @@ def world(tmp_path, monkeypatch):
     owner = support.FakeOwner()
     config = Config(remotes=[str(tmp_path / "server") + "/"], workspace=tmp_path / "workspace", default_item=7)
     library = Library(config, tmp_path / "private")
+
+    monkeypatch.setattr(walk, "QUICK", 0)
 
     class World:
         pass
@@ -834,7 +836,7 @@ def with_commands(world, *commands, **over):
 def test_a_long_command_is_one_unbroken_line(world, width):
     assert len(LONG) > 200
     with_commands(world, LONG, check=LONG + " --check", way_back="Run " + LONG + " --undo", expected=f"See {LINK}.")
-    play = Screenplay(world, size=(70, width)).until("read again").press("\r").until("[q] back").press("qq")
+    play = Screenplay(world, size=(70, width)).until("read again").press("\r").until("back").press("qq")
     assert play.end() == 0
     page = play.seen.split("\x1b[H\x1b[2J")[2]
     for exact in (LONG, LONG + " --check", "Run " + LONG + " --undo", LINK):
@@ -905,55 +907,6 @@ def test_copy_takes_the_way_that_works(world, tmp_path, env, log, says):
     assert ("\x1b]52;c;" in play.seen) == ("if your terminal allows it;" in play.seen)
 
 
-def test_a_command_runs_in_the_terminal_after_one_question(world):
-    ask = "pwd; read -p 'Which bed? ' bed; echo \"wet: $bed\" | tee result; exit 3"
-    with_commands(world, "true", ask)
-    before = world.owner.calls.count("record-step-progress")
-    play = Screenplay(world).until("q quit").press("\r").until("[r] run a command").press("r").until("Which one?")
-    play.press("2\r").until("NOT REVIEWED").until(ask).until("[Enter] run it").press("\r")
-    play.until(str(world.bed)).until("Which bed?").press("roses\r").until("wet: roses").until("exit status 3")
-    play.until("Nothing is recorded").press(" ").until("The last command ended: exit status 3.").until("[q] back")
-    play.press("qq").end()
-    assert (world.bed / "result").read_text() == "wet: roses\n"
-    assert world.owner.calls.count("record-step-progress") == before and len(world.load()) == 1
-
-
-def test_ctrl_c_stops_the_command_and_not_the_list(world):
-    with_commands(world, "echo waiting; sleep 30")
-    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("[Enter] run it").press("\r")
-    play.until("waiting\n").press("\x03").until("The last command ended").press(" ").until("[q] back").press("qq")
-    assert play.end() == 0
-
-
-def test_no_command_runs_without_the_key_or_in_the_wrong_place(world):
-    mark = world.bed / "ran"
-    with_commands(world, f"touch {mark}")
-    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("[Enter] run it").press("x")
-    play.until("Nothing was run.").press(" ").until("[q] back").press("qq").end()
-    for where, says in (({"host": "garden-pi", "directory": "-"}, "belong on another machine"),
-                        ({"host": "-", "directory": str(world.bed / "gone")}, "does not exist here")):
-        with_commands(world, f"touch {mark}", where=where)
-        play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until(says)
-        play.press(" ").until("[q] back").press("qq").end()
-    with_commands(world, f"touch\n{mark}")
-    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("Not run: it has more than")
-    play.press(" ").until("[q] back").press("qq").end()
-    assert not mark.exists()
-
-
-def test_a_command_that_changed_while_it_was_read_does_not_run(world, monkeypatch):
-    mark = world.bed / "ran"
-    with_commands(world, f"touch {mark}")
-    app = screen.App(world.store, world.library)
-    app.refresh()
-    entry = app.entries[0]
-    with_commands(world, f"touch {mark} --new")
-    monkeypatch.setattr(app.term, "key", lambda **_: "enter")
-    with pytest.raises(StoreError, match="changed"):
-        app.run_step(entry)
-    assert not mark.exists()
-
-
 def decision(world):
     assert world.add(kind="decide", action=None, options=[
         {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}]) == 0
@@ -1006,30 +959,31 @@ def test_no_key_is_silent(world):
     assert world.add(key="second", action=None, steps=[{"say": "Look."}], kind="look", by="2099-01-01") == 0
     first = "1" if world.load()[0].key == "second" else "2"
     play = Screenplay(world).until("q quit").press(first).until("[h] done by hand")
-    for key, says in (("d", "no reviewed action"), ("\r", "Enter does nothing"), ("1", "opens an entry on the list")):
+    for key, says in (("d", "no reviewed action"), ("r", "Press Enter to go through"), ("1", "opens an entry on the list")):
         play.press(key).until(says).until("[q] back")
     assert play.press("qq").end() == 0
 
 
-@pytest.mark.parametrize("length,runs", [(900, True), (1300, False), (4000, False)])
-def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, runs):
+@pytest.mark.parametrize("length,size,runs", [(700, (30, 80), True), (1300, (24, 80), False), (1500, (14, 60), False)])
+def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, size, runs):
     mark = world.bed / "ran"
     command = f"touch {mark}; : "
-    command += "x" * (min(length, 1500) - len(command))
+    command += "x" * (length - len(command))
     with_commands(world, command)
-    size = (24, 80) if length < 4000 else (14, 60)
-    play = Screenplay(world, size=size).until("read again").press("\r").until("[q] back").press("r")
+    play = Screenplay(world, size=size).until("read again").press("\r").until("[a] ask").press("\r").until("something is")
+    play.until("later").press("\r")
     if runs:
-        play.until("[Enter] run it")
         page = re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", play.seen.split("\x1b[H\x1b[2J")[-1])
-        assert sum(max(-(-len(row) // 80), 1) for row in page.split("\n")) <= 24
-        play.press("\r").until("exit status 0").press(" ")
+        assert sum(max(-(-len(row) // 80), 1) for row in page.split("\n")) <= 30
+        play.until("exit status 0").until("[q] leave")
     else:
-        play.until("too small").until("Nothing was run.").press("\r")
-    play.until("[q] back").press("c").until("Copied")
+        for _ in range(4):
+            play.until("The whole command must be").until("later").press(" ").until("later").press("\r")
+        play.until("The whole command must be").until("later")
+    play.press("q").until("read again").press("\r").until("[a] ask").press("c").until("Copied")
     if not runs:
         play.until("scroll up and read")
-    play.until("Press a key").press(" ").until("[q] back").press("qq")
+    play.until("Press a key").press(" ").until("[a] ask").press("qq")
     assert play.end() == 0 and mark.exists() == runs
 
 
@@ -1052,8 +1006,8 @@ def test_the_reviewed_plan_must_fit_with_its_title(world):
 
 def test_a_directory_of_an_unknown_user_is_a_plain_message(world):
     with_commands(world, "true", where={"host": "-", "directory": "~nosuchuser/x"})
-    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("does not exist here")
-    play.until("Press a key").press(" ").until("[q] back").press("qq")
+    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("\r").until("does not exist on this machine")
+    play.until("later").press("q").until("q quit").press("q")
     assert play.end() == 0
 
 
@@ -1087,3 +1041,295 @@ def test_a_very_long_paste_keeps_its_beginning_and_end(world):
     play.press("q").end()
     sent = world.load()[0].questions[0]["question"]
     assert sent.startswith("first\n") and "[...]" in sent and sent.endswith("last") and len(sent) <= 2000
+
+
+@pytest.mark.parametrize("command,say,env,expected", [
+    ("tool --bed <bed name> --all", "", {}, ["<bed name>"]),
+    ("tool new CARD -p 'x'", "Plan it (replace CARD).", {}, ["CARD"]),
+    ("tool --minutes N --post GET", "", {}, ["N"]),
+    ("tool apply --hash \"$H\" $HOME", "", {"HOME": "/"}, ["$H"]),
+    ("for n in 1 2; do H=$(date); echo $n $H; done", "", {}, []),
+    ("ssh pi 'echo $BED' && cat <(date) < in > out", "", {}, []),
+    ('echo "it\'s $BED" \\$X ${Y:-z}', "", {}, ["$BED"]),
+    ("curl -X POST https://garden.example.invalid", "Replace the filter.", {}, []),
+])
+def test_missing_values_are_found(command, say, env, expected):
+    assert shell.missing(command, say, env) == expected
+
+
+def test_a_value_is_put_in_where_it_belongs():
+    assert shell.fill("a <x> '<x>'", "<x>", "two words") == "a 'two words' 'two words'"
+    assert shell.fill("a \"$H\"", "$H", "it's") == "H='it'\"'\"'s'; a \"$H\""
+    assert shell.fill("a '<x>'", "<x>", "it's; rm") is None
+
+
+SECRET = "ghp_" + "a1B2" * 9
+
+
+def test_masked_text_is_accepted_by_the_client():
+    from operator_requests import _check_content
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
+    for secret in (SECRET, "Bearer " + "x1" * 12, "password: hunter2", "PASSPHRASE = 'a b'", "access_token=abc", key,
+                   "https://me:hunter2@garden.example.invalid/", "--password hunter2", "AKIA" + "A1" * 8, "Aa1" * 14):
+        shown = shell.mask(f"before {secret} after")
+        assert "[masked]" in shown and shown.startswith("before ") and shown.endswith("after"), shown
+        assert "hunter2" not in shown and "abc" not in shown
+        _check_content(shown)
+    plain = "commit 672d530c5756556abed778e0bab79857abf04753 in /srv/garden/plans/spring-planting-2026.json"
+    assert shell.mask(plain) == plain and shell.mask("H=" + "c06feb57" * 8) == "H=" + "c06feb57" * 8
+
+
+# Going through the steps
+
+HASH = "c06feb57" * 8
+
+
+def eight_steps(world, **over):
+    """The shape of a real entry that went wrong: a value from step 3 is needed in steps 5 and 6."""
+    script = world.bed / "plan.sh"
+    script.write_text(f"""case $1 in
+      prepare) echo "changed: tool"; echo "manifest {HASH}";;
+      check) [ "$2" = {HASH} ] && echo "hash is the same";;
+      apply) [ "$2" = {HASH} ] && echo COMMITTED | tee committed;;
+      start) test -e pump-works || {{ echo "row one"; echo "pump: no power"; exit 5; }}; echo started;;
+    esac""")
+    steps = [
+        {"say": "Stop the old pump.", "run": "echo DONE", "expect": "The word DONE.", "expect_match": "DONE",
+         "if_wrong": "It does not say DONE."},
+        {"say": "Look at the pump.", "run": "echo stopped"},
+        {"say": "Prepare the plan.", "run": "sh plan.sh prepare", "expect": "Only the tool is changed.",
+         "gives": {"name": "H", "pattern": "manifest ([0-9a-f]{64})"}},
+        {"say": "Ask a neighbour to compare the hash.", "expect": "The same hash."},
+        {"say": "Check it.", "run": 'sh plan.sh check "$H"', "expect_match": "same"},
+        {"say": "Apply it.", "run": 'sh plan.sh apply "$H"', "expect_match": "^COMMITTED$"},
+        {"say": "Start the pump.", "run": "sh plan.sh start"},
+        {"say": "Read the log.", "run": "echo fine > log; cat log"}]
+    return support.entry(**{"action": None, "steps": steps, "check": "test -e log",
+                            "where": {"host": "-", "directory": str(world.bed)}, **over})
+
+
+def put(world, doc):
+    """As if published: `add` is stricter than what can already be on the list."""
+    world.store.put(entries.from_input(doc))
+
+
+def opened(world, **kwargs):
+    return Screenplay(world, **{"size": (44, 90), **kwargs}).until("q quit").press("\r").until("[q] back")
+
+
+def ran(play, number, total=8):
+    return play.until(f"Step {number} of {total}").until("[Enter] run it here").press("\r").until("[Enter] next step").press("\r")
+
+
+def test_eight_steps_with_nothing_but_enter(world):
+    (world.bed / "pump-works").touch()
+    put(world, eight_steps(world))
+    play = opened(world).press("\r").until("Step 1 of 8").until("| The word DONE.").until("| It does not say DONE.")
+    play.at = 0
+    for number in (1, 2, 3):
+        ran(play, number)
+    assert "A later step will use this value:" in play.seen
+    play.until("Step 4 of 8").until("[Enter] done, next step").press("\r")
+    play.until("Step 5 of 8").until(f"H={HASH}; sh plan.sh check \"$H\"")
+    play.until("[Enter] run it here").press("\r").until("It looks right.").until("next step").press("\r")
+    for number in (6, 7, 8):
+        ran(play, number)
+    play.until("After the last of 8 steps").until("run the check").press("\r").until("exit status 0")
+    play.until("on your word?").press("y").until("Recorded as done.").press(" ").until("Nothing waits").press("q")
+    assert play.end() == 0
+    assert (world.bed / "committed").read_text() == "COMMITTED\n"
+    assert "exit status 0" in ending(world)["note"] and "skipped" not in ending(world)["note"]
+    assert not list((world.bed.parent / "state").glob("steps-*"))
+
+
+SECRET = "ghp_" + "a1B2" * 9
+
+
+def test_a_failure_at_step_seven_is_reported_from_there(world, capsys):
+    doc = eight_steps(world)
+    doc["steps"][6]["run"] = f"echo token={'ghp_'}$(printf {SECRET[4:]}); sh plan.sh start"
+    put(world, doc)
+    play = opened(world).press("\r")
+    for number in (1, 2, 3):
+        ran(play, number)
+    play.until("[Enter] done").press("\r")
+    for number in (5, 6):
+        ran(play, number)
+    play.until("Step 7 of 8").until("run it here").press("\r").until("pump: no power").until("ended with an error")
+    play.until("[x] report it").press("\r").until("Enter does not go on").until("[q] leave").press("x")
+    play.until("sentence of your own?").press("y").until("> ").press("\x1b[200~The lamp is off.\rSo is the pump.\x1b[201~")
+    time.sleep(0.2)
+    play.press("\r").until("This will be sent").until("is masked").until("Send it?").press("y").until("Reported.")
+    play.press(" ").until("stopped at step 7, reported").until("q quit").press("\r").until("[Enter] go on at step 7 of 8")
+    assert play.until("[q] back").press("qq").end() == 0
+    sent = world.load()[0].questions[0]["question"]
+    assert sent.startswith("Step 7 of 8 failed: exit status 5\nRemark: The lamp is off.\nSo is the pump.\n$ echo token")
+    assert sent.endswith("Output:\ntoken [masked]\nrow one\npump: no power") and SECRET not in sent
+    capsys.readouterr()
+    assert world.main("questions") == 0 and "pump: no power" in capsys.readouterr().out
+
+
+def test_a_value_that_no_step_gives_is_asked_for_and_quoted(world):
+    doc = eight_steps(world)
+    del doc["steps"][2]["gives"]
+    doc["steps"] = doc["steps"][2:5]
+    put(world, doc)
+    play = opened(world).press("\r")
+    ran(play, 1, 3)
+    play.until("[Enter] done").press("\r").until("Step 3 of 3").until("still needs a value for\n").until("| $H")
+    play.until("[Enter] fill in the value").press("\r").until("No step says where it comes from.")
+    play.until("goes back > ").press("$(touch bad); 'x\r").until("H='$(touch bad); '\"'\"'x'; sh plan.sh check")
+    play.until("[Enter] run it here").press("\r").until("Stopped").until("[t] try again").press("t")
+    play.until("Step 3 of 3").until("leave").press("q").until("q quit").press("q").end()
+    assert not (world.bed / "bad").exists()
+
+
+def test_a_value_that_is_not_in_the_output_is_asked_for(world):
+    doc = eight_steps(world)
+    doc["steps"] = [{"say": "Prepare.", "run": "echo nothing", "gives": {"name": "H", "pattern": "manifest (\\w+)"}},
+                    {"say": "Use it.", "run": "echo got $H > log"}]
+    put(world, doc)
+    play = opened(world).press("\r").until("run it here").press("\r").until("was not found in the output")
+    play.until("goes back > ").press("manifest rose1\r").until("| $H = rose1").until("next step").press("\r")
+    play.until("H=rose1; echo got $H > log").until("run it here").press("\r").until("next step").press("q")
+    assert play.until("q quit").press("q").end() == 0
+    assert (world.bed / "log").read_text() == "got rose1\n"
+
+
+def test_the_place_is_kept_when_the_terminal_closes(world):
+    put(world, eight_steps(world))
+    play = opened(world).press("\r")
+    for number in (1, 2, 3):
+        ran(play, number)
+    play.until("Step 4 of 8").until("x x x >")
+    os.close(play.fd)
+    os.waitpid(play.pid, 0)
+    play = Screenplay(world, size=(44, 90)).until("step 4 of 8").until("q quit").press("\r")
+    play.until("[Enter] go on at step 4 of 8").until("[q] back").press("\r").until("Step 4 of 8").until("[Enter] done")
+    play.press("\r").until(f"H={HASH}; sh plan.sh check").until("leave").press("q").until("step 5 of 8").until("q quit")
+    assert play.press("q").end() == 0
+
+
+def test_a_changed_entry_starts_again(world):
+    put(world, eight_steps(world))
+    entry = world.load()[0]
+    world.store.save_walk(entry, {"at": 3, "done": [1, 2, 3], "values": {"$H": "x", "$TOKEN": SECRET}})
+    assert world.store.walk(entry) == {"at": 3, "done": [1, 2, 3], "values": {"$H": "x"}}
+    doc = eight_steps(world)
+    doc["steps"][0]["run"] = "echo other"
+    put(world, doc)
+    assert world.load()[0].at_step == 0
+
+
+def test_copy_stays_on_the_step_and_skip_and_back_work(world):
+    put(world, eight_steps(world))
+    play = opened(world).press("\r").until("Step 1 of 8").until("leave").press("c").until("Copied").until("when it worked.")
+    play.until("[Enter] it worked, next step").until("leave").press("\r").until("Step 2 of 8").until("leave").press("n")
+    play.until("Step 3 of 8").until("x - >").until("leave").press("c").until("when it worked").until("leave").press("\r")
+    play.until("copy it from what was printed").until("goes back > ").press(f"\x1b[200~changed\rmanifest {HASH}\r\x1b[201~")
+    time.sleep(0.2)
+    play.press("\r").until("Step 4 of 8").until("leave").press("p").until("Step 3 of 8").until("leave").press("z")
+    play.until("That key does nothing here").until("leave").press("q").until("q quit").press("q")
+    assert play.end() == 0 and world.store.walk(world.load()[0])["values"] == {"$H": HASH}
+
+
+@pytest.mark.parametrize("marks", [("\x1b[200~", "\x1b[201~"), ("", "")])
+def test_something_is_wrong_takes_a_pasted_error(world, marks):
+    with_commands(world, "tap --open")
+    pasted = marks[0] + "$ tap --open\rTraceback:\r\r  password: hunter2\rq\ry" + marks[1]
+    play = opened(world).press("\r").until("[x] something is wrong").until("leave").press("x").until("What happened?")
+    play.until("> ").press(pasted)
+    time.sleep(0.3)
+    play.press("\r").until("This will be sent").until("Send it?").press("n").until("Nothing was sent.").press(" ")
+    play.until("Step 1 of 1").until("leave").press("x").until("> ").press(pasted)
+    time.sleep(0.3)
+    play.press("\r").until("Send it?").press("y").until("Reported.").press(" ").until("stopped at step 1").until("q quit")
+    assert play.press("q").end() == 0
+    (question,) = world.load()[0].questions
+    assert question["question"] == ("Step 1 of 1 failed\n$ tap --open\nOutput:\n$ tap --open\nTraceback:\n\n"
+                                    "  password [masked]\nq\ny")
+
+
+def test_a_question_names_the_step(world):
+    with_commands(world, "true", "tap --open")
+    play = opened(world).press("\r").until("leave").press("n").until("Step 2 of 2").until("leave").press("a")
+    play.until("> ").press("Which tap?\r").until("Asked.").press(" ").until("you asked").until("q quit").press("q").end()
+    assert world.load()[0].questions[0]["question"] == "About step 2: Which tap?"
+
+
+def test_a_command_can_ask_and_ctrl_c_stops_only_the_command(world):
+    ask = "read -p 'Which bed? ' bed; echo \"wet: $bed\" > result; echo waiting; sleep 30"
+    with_commands(world, ask)
+    play = opened(world).press("\r").until(ask).until("run it here").press("\r").until("Which bed? ").press("roses\r")
+    play.until("waiting\n").press("\x03").until("Stopped").until("[q] leave").press("q").until("q quit").press("q")
+    assert play.end() == 0
+    assert (world.bed / "result").read_text() == "wet: roses\n"
+
+
+def test_a_window_that_a_command_opened_stays_open(world):
+    with_commands(world, "(sleep 1; touch opened) & echo started")
+    opened(world).press("\r").until("run it here").press("\r").until("next step").press("q").until("q quit").press("q").end()
+    time.sleep(1.3)
+    assert (world.bed / "opened").exists()
+
+
+def test_expected_text_that_is_missing_stops_although_the_status_is_0(world):
+    put(world, support.entry(action=None, where={"host": "-", "directory": "-"}, steps=[
+        {"say": "Look.", "run": "echo dry", "expect_match": "wet (v1.2)"}, {"say": "Go on."}]))
+    play = opened(world).press("\r").until("run it here").press("\r").until("is not in the output").until("| wet (v1.2)")
+    play.until("[g] go on anyway").until("[q] leave").press("g").until("Step 2 of 2").until("leave").press("n")
+    play.until("You should now see").until("on your word?").press("y").until("Recorded as done.").press(" ")
+    play.until("Nothing waits").press("q").end()
+    assert "Steps skipped: 2." in ending(world)["note"]
+
+
+def test_no_command_runs_twice_from_one_quick_press_or_in_the_wrong_place(world, monkeypatch):
+    mark = world.bed / "ran"
+    with_commands(world, f"touch {mark}")
+    monkeypatch.setattr(walk, "QUICK", 30)
+    play = opened(world).press("\r").until("run it here").until("leave").press("\r").until("That was quick")
+    play.until("leave").press("q").until("q quit").press("q").end()
+    monkeypatch.setattr(walk, "QUICK", 0)
+    for where, says in (({"host": "garden-pi", "directory": "-"}, "belongs on another machine"),
+                        ({"host": "-", "directory": str(world.bed / "gone")}, "does not exist on this machine")):
+        with_commands(world, f"touch {mark}", where=where)
+        play = opened(world).press("\r").until(says).until("leave")
+        assert "run it here" not in play.seen
+        play.press("q").until("q quit").press("q").end()
+    with_commands(world, f"touch\n{mark}")
+    play = opened(world).press("\r").until("cannot be run or copied here").until("leave").press("c")
+    play.until("does nothing here").until("leave").press("q").until("q quit").press("q").end()
+    assert not mark.exists()
+
+
+def test_a_command_that_changed_while_it_was_read_does_not_run(world):
+    mark = world.bed / "ran"
+    with_commands(world, f"touch {mark}")
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    entry = app.entries[0]
+    with_commands(world, f"touch {mark} --new")
+    with pytest.raises(StoreError, match="changed"):
+        walk.Walk(app, entry).run(0, f"touch {mark}", world.bed)
+    assert not mark.exists()
+
+
+def test_add_wants_to_know_where_values_come_from(world, capsys):
+    doc = eight_steps(world)
+    assert world.main("add", write(world, doc)) == 0
+    said = capsys.readouterr().out
+    assert "some commands have no `expect`" in said and "7 commands are many" in said
+    assert world.load()[0].steps == doc["steps"]
+    del doc["steps"][2]["gives"]
+    assert world.main("add", write(world, doc)) == 2
+    said = capsys.readouterr().err
+    assert "step 5 uses $H, but no earlier step `gives` it" in said and "step 6 uses $H" in said
+    for gives in ("H", {"name": "a b", "pattern": "x"}, {"name": "H", "pattern": "("}):
+        doc["steps"][2]["gives"] = gives
+        assert world.main("add", write(world, doc)) == 2 and "`gives`" in capsys.readouterr().err
+
+
+def write(world, doc):
+    path = world.bed / "entry.json"
+    path.write_text(json.dumps(doc))
+    return str(path)
