@@ -47,6 +47,10 @@ def clean(value: object, *, multiline: bool = False) -> str:
     return "".join(out)
 
 
+def without_escapes(value: str) -> str:
+    return _ESCAPE.sub("", value)
+
+
 def cells(text: str) -> int:
     return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
                for c in text)
