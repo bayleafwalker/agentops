@@ -1,0 +1,5 @@
+{"session_id": "1672df89-44b3-46b0-b417-c8d4bb723998", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "1672df89-44b3-46b0-b417-c8d4bb723998", "prompt_id": "7532923b-3a23-4af6-85e0-43a761a81eb6", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "1672df89-44b3-46b0-b417-c8d4bb723998", "prompt_id": "7532923b-3a23-4af6-85e0-43a761a81eb6", "hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"description": "x", "prompt": "SUBTASK FGAG", "subagent_type": "general-purpose", "run_in_background": false}}
+{"session_id": "1672df89-44b3-46b0-b417-c8d4bb723998", "prompt_id": "7532923b-3a23-4af6-85e0-43a761a81eb6", "agent_id": "aca4124722f87da57", "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}
+{"session_id": "1672df89-44b3-46b0-b417-c8d4bb723998", "prompt_id": "7532923b-3a23-4af6-85e0-43a761a81eb6", "agent_id": "aca4124722f87da57", "agent_type": "general-purpose", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 30; echo two > garden/notes.txt", "description": "y"}}

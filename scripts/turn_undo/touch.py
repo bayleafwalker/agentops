@@ -24,8 +24,8 @@ import sys
 import time
 
 START = time.monotonic()
-LIMIT = 2.0  # for the whole call
-HARD, SOFT, SEARCH = LIMIT - 0.25, LIMIT - 0.6, 0.5  # child killed; work stopped; looking for paths stopped
+LIMIT = float(os.environ.get("AGENTOPS_UNDO_LIMIT") or 2)  # for the whole call; tests on a busy machine set more
+HARD, SOFT, SEARCH = LIMIT * .875, LIMIT * .7, LIMIT / 4  # child killed; work stopped; looking for paths stopped
 KEEP_TURNS = 50
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_ONLY = {"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch", "AskUserQuestion", "Agent", "Task"}
@@ -43,7 +43,10 @@ TAKES_ALL = {"rm", "mv", "cp", "chmod", "chown", "sed", "in", "touch"}
 READERS = {"cat": (), "ls": (), "head": (), "tail": (), "wc": (), "grep": (), "stat": (), "pwd": (), "echo": (), "cd": (),
            "true": (), "rg": ("--pre", "--hostname-bin"), "git": ("--ou", "--ex", "--te")}
 GIT_READERS = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame"}
-PLAIN = re.compile(r"[A-Za-z0-9 ._/:=@,+&|-]+")
+PIECE = re.compile(r"""([A-Za-z0-9._/:=@,+-]+)|'([^'\x00-\x1f]*)'|( +)|(&&|;|\|)""")
+SILENCED = re.compile(r" 2>/dev/null(?=[ ;|]|$)")
+RANGE = re.compile(r"\d+(,(\d+|\$))?p")
+MAX_EDIT = 2 * 1024 * 1024
 FINISHED = {"completed", "failed", "killed", "stopped"}
 
 
@@ -66,12 +69,33 @@ def until(moment: float):
 
 
 def only_reads(command: str) -> bool:
-    """Whether a shell command is one plain line of known readers, joined by && or |. Everything else may write."""
-    if not PLAIN.fullmatch(command):
-        return False
-    for part in re.split(r"&&|\|", command):
-        program, *given = part.split() or [""]
-        if "&" in part or program not in READERS or READERS[program] and any(w.startswith(READERS[program]) for w in given):
+    """Whether a shell command is one line of known readers, joined by && ; or |. Everything else may write.
+
+    Words are plain characters and 'single quotes', in which the shell reads nothing special.
+    """
+    parts: list = [[]]
+    word, at, command = None, 0, SILENCED.sub("", command)
+    while at < len(command):
+        piece = PIECE.match(command, at)
+        if not piece:
+            return False
+        at = piece.end()
+        plain, quoted, space, join = piece.groups()
+        if space or join:
+            word = None
+            if join:
+                parts.append([])
+        elif word is None:
+            word = plain if quoted is None else quoted
+            parts[-1].append(word)
+        else:
+            parts[-1][-1] += plain if quoted is None else quoted
+    for program, *given in (part or [""] for part in parts):
+        if program == "sed":
+            if len(given) < 2 or given[0] != "-n" or not RANGE.fullmatch(given[1]) or any(w.startswith("-") for w in given[2:]):
+                return False
+            continue
+        if program not in READERS or READERS[program] and any(w.startswith(READERS[program]) for w in given):
             return False
         if program == "git":
             while given[:1] == ["-C"] or given[:1] == ["--no-pager"]:
@@ -233,15 +257,83 @@ def helper(data: dict, name: str, agent: str) -> None:
 
 def watch(data: dict, event: dict) -> bool:
     """Take in what an event says about work beside the turn, and tell whether any may still be running."""
-    name, given, tasks = event.get("hook_event_name"), event.get("tool_input"), event.get("background_tasks")
-    if isinstance(tasks, list):
-        data["tasks"] = any(not isinstance(t, dict) or t.get("status") not in FINISHED and not only_reads(str(t.get("command", "")))
-                            for t in tasks if not (isinstance(t, dict) and name == "SubagentStop" and t.get("id") == event.get("agent_id")))
-    elif name == "PreToolUse" and (event.get("tool_name") == "Monitor" or isinstance(given, dict) and given.get("run_in_background")):
+    name, given, listed = event.get("hook_event_name"), event.get("tool_input"), event.get("background_tasks")
+    if isinstance(listed, list) or name == "SessionEnd":  # which has no list, and ends what the session started
+        going = [t if isinstance(t, dict) else {} for t in listed or []]
+        going = [t for t in going if t.get("status") not in FINISHED and not only_reads(str(t.get("command", "")))]
+        data["tasks"] = any(t.get("type") != "subagent" for t in going)
+        if name != "SubagentStop":  # an interrupted subagent sends no stop of its own
+            data["helpers"] = [str(t.get("id")) for t in going if t.get("type") == "subagent"]
+    elif name == "PreToolUse" and (event.get("tool_name") == "Monitor" or isinstance(given, dict) and given.get("run_in_background")
+                                   and event.get("tool_name") != "Agent"):
         data["tasks"] = True  # until a list says otherwise
     if event.get("agent_id") and (name in HELPERS or name == "PreToolUse"):
         helper(data, name, str(event["agent_id"]))
     return bool(data["tasks"] or data["helpers"])
+
+
+# --- What an edit makes of a file ---------------------------------------------------
+
+def blob(data) -> str:
+    """Git's name for this content; empty for no file."""
+    return "" if data is None else hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def results(tool: str, given: dict, data) -> list:
+    """What a file may hold after a call of Edit, MultiEdit or Write. A wrong guess only means that nothing is proven."""
+    if tool == "Write":
+        text = str(given.get("content", ""))
+        return [text.encode()] + ([text.replace("\n", "\r\n").encode()] if data and b"\r\n" in data else [])
+    windows, found = bool(data) and b"\r\n" in data, {(data or b"").decode().replace("\r\n", "\n")}
+    for edit in given.get("edits") or [given]:
+        old, new = str(edit.get("old_string", "")), str(edit.get("new_string", ""))
+        times = -1 if edit.get("replace_all") else 1
+        if not old:
+            found = {new for text in found if not text}
+            continue
+        # Claude Code takes the line end along when it removes text.
+        found = {text.replace(o, new, times) for text in found for o in ([old] if new else [old, old + "\n"]) if o in text}
+    return [(text.replace("\n", "\r\n") if windows else text).encode() for text in found]
+
+
+def edit_of(event: dict):
+    """The content before a file tool's call and what it will be after it."""
+    tool, given = str(event.get("tool_name", "")), event.get("tool_input")
+    if event.get("hook_event_name") != "PreToolUse" or tool not in FILE_TOOLS or tool == "NotebookEdit" or not isinstance(given, dict):
+        return None
+    path = os.path.realpath(os.path.join(str(event.get("cwd") or os.getcwd()), str(given.get("file_path") or "")))
+    top = repository(path)
+    try:
+        data = None
+        if os.path.lexists(path):
+            if os.path.getsize(path) > MAX_EDIT or not os.path.isfile(path):
+                return None
+            with open(path, "rb") as handle:
+                data = handle.read()
+        after = [blob(result) for result in results(tool, given, data)]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return {"top": top, "path": os.path.relpath(path, top), "before": blob(data), "after": after} if top else None
+
+
+def note_edit(session: str, turn, edit) -> None:
+    """One line per edit, without a lock. A missing one breaks the chain, so that nothing is proven."""
+    if turn and edit:
+        with contextlib.suppress(OSError), open(session_path(session) + ".edits", "a") as handle:
+            handle.write(json.dumps({"n": turn["n"], **edit}) + "\n")
+
+
+def edits(session: str, top: str, number: int) -> dict:
+    """The session's own edits in the turn that began with this save point: path -> [(before, possible results)]."""
+    turns = [n for t in load(session_path(session))["turns"] if t["folders"].get(top) == number for n in (t["n"], *t.get("also", []))]
+    found: dict = {}
+    with contextlib.suppress(OSError), open(session_path(session) + ".edits") as handle:
+        for line in handle:
+            with contextlib.suppress(ValueError, KeyError):
+                edit = json.loads(line)
+                if edit["n"] in turns and edit["top"] == top:
+                    found.setdefault(edit["path"], []).append((edit["before"], edit["after"]))
+    return found
 
 
 def put(name: str, data: dict) -> None:
@@ -305,7 +397,7 @@ def handle(event: dict, tell) -> str:
         return ""
     path, key = session_path(session), str(event.get("prompt_id") or event.get("turn_id") or "")
     tops, outside, complete = touched(event) if name == "PreToolUse" else (set(), "", True)
-    data = load(path)
+    data, edit = load(path), edit_of(event)
     turn = current(data)
     if name == "PreToolUse":
         was = data["tasks"], list(data["helpers"])
@@ -315,6 +407,7 @@ def handle(event: dict, tell) -> str:
             miss(session, turn and turn["n"], unchecked=1)
         if not news and (turn and not tops - set(turn["folders"]) and (not outside or "outside" in data["told"])
                          or not (tops or outside)):
+            note_edit(session, turn, edit)
             return ""
         tell({"number": turn and turn["n"], "folders": sorted(tops - set(turn["folders"] if turn else ()))})
     elif turn and name not in HELPERS:
@@ -344,6 +437,7 @@ def handle(event: dict, tell) -> str:
             if name == "Stop" and event.get("stop_hook_active") and turn.get("late") and before and before.get("key") == key:
                 # A hook had sent the agent straight back to work: that is still the same turn.
                 data["turns"].remove(turn)
+                before["also"] = [*before.get("also", []), turn["n"], *turn.get("also", [])]
                 for top, number in turn["folders"].items():
                     if before["folders"].get(top):
                         work.append(("end", top, before["folders"][top], {"instead": number}))
@@ -354,6 +448,8 @@ def handle(event: dict, tell) -> str:
             else:
                 work = [("end", top, number, {}) for top, number in turn["folders"].items()]
             data["current"] = None
+        if name == "SessionEnd":  # nobody will try again to save an end that failed
+            data["busy"] = sorted({*data["busy"], *(top for old in data["turns"] for top in old.pop("again", []))})
         if name != "PreToolUse":
             ended, now = {top for _, top, *_ in work}, current(data)
             work = [(kind, top, number, {**more, "busy": True} if running else more) for kind, top, number, more in work]
@@ -388,6 +484,7 @@ def handle(event: dict, tell) -> str:
         fresh = [(tag, text) for tag, text in problems if tag not in data["told"]]
         data["told"] += [tag for tag, _ in fresh]
         write(path, data)
+    note_edit(session, turn, edit)
     if work:
         undo.prune_soon()
     return "; ".join(([unsaved] if unsaved else []) + [text for _, text in fresh])

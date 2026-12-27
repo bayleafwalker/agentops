@@ -24,7 +24,7 @@ class Folder:
     def __init__(self, base: Path, name: str = "garden"):
         self.top, self.store = base / name, base / "store"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        self.env.update(AGENTOPS_UNDO_HOME=str(self.store), HOME=str(base), GIT_CONFIG_NOSYSTEM="1",
+        self.env.update(AGENTOPS_UNDO_HOME=str(self.store), AGENTOPS_UNDO_LIMIT="30", HOME=str(base), GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_NAME="Ana", GIT_AUTHOR_EMAIL="ana@example.org",
                         GIT_COMMITTER_NAME="Ana", GIT_COMMITTER_EMAIL="ana@example.org")
 
@@ -425,7 +425,7 @@ def test_two_sessions_in_one_folder_are_not_guessed_apart(garden):
     garden.hook("Stop", "two")
     for session in ("one", "two"):
         done = garden.run("turn", "--session", session)
-        assert done.returncode == 5 and "also worked here" in done.stdout
+        assert done.returncode == 5 and "may also have worked here" in done.stdout
     garden.undo("--session", "one", "--only", "plan.py")
     assert garden.read("plan.py") == "plan 1\n" and garden.read("notes.txt") == "two\n"
 
@@ -466,7 +466,7 @@ def test_unsaved_or_long_turn_of_another_session_stops_the_undo(garden):
     garden.turn("echo one > plan.py; echo two > theirs.txt", session="one")
     garden.hook("Stop", "two")
     done = garden.run("turn")
-    assert done.returncode == 5 and "two also worked here" in done.stdout
+    assert done.returncode == 5 and "two may also have worked here" in done.stdout
     assert garden.run("turn", "--only", ".").returncode == 5
     garden.turn("echo again > notes.txt", session="one", key="p2")
     garden.undo()
@@ -819,40 +819,51 @@ def test_git_told_not_to_watch_a_file(garden):
     assert done.returncode in (0, 5) and (done.returncode == 0 or garden.picture() == before)
 
 
-def hanging_git(folder, tmp_path, *tops) -> None:
-    """A Git that never answers in some folders."""
+def hanging_git(folder, tmp_path, *tops) -> Path:
+    """A Git that never answers in some folders, and notes each time it is asked there. Sets the real time limit."""
     real, fake = shutil.which("git"), tmp_path / "bin/git"
     fake.parent.mkdir()
     cases = "|".join(f"*{t.top}*" for t in tops)
-    fake.write_text(f'#!/bin/sh\ncase "$*" in {cases}) sleep 60;; esac\nexec {real} "$@"\n')
+    fake.write_text(f'#!/bin/sh\ncase "$*" in {cases}) echo >> {tmp_path}/asked; exec sleep 300;; esac\nexec {real} "$@"\n')
     fake.chmod(0o755)
     folder.env["PATH"] = f"{fake.parent}:{folder.env['PATH']}"
+    folder.env.pop("AGENTOPS_UNDO_LIMIT")
+    return tmp_path / "asked"
 
 
-def quick(call, *args, limit=3, **more) -> str:
-    """The limit is 2 s; the rest is for a busy test machine. A call that waits for nothing stays below 1.4 s."""
+def cut_off(call, *args, **more) -> str:
+    """What waits here would wait for minutes; how long exactly it takes depends on the machine's load."""
     began = time.monotonic()
     said = call(*args, **more)
-    assert time.monotonic() - began < limit
+    assert time.monotonic() - began < 60
     return said
+
+
+def test_the_limit_is_two_seconds():
+    touch = undo.touch
+    assert touch.LIMIT == 2 and touch.SEARCH < touch.SOFT < touch.HARD <= 1.75
 
 
 def test_git_that_hangs_is_cut_off_and_said(yard, tmp_path):
     top, garden, shed, barn = yard
     path = garden.env["PATH"]
-    hanging_git(garden, tmp_path, shed)
+    asked = hanging_git(garden, tmp_path, shed)
     garden.hook("UserPromptSubmit", cwd=top)
-    quick(garden.tool, "touch garden/x shed/x 'my barn/x'", cwd=top)
-    quick(garden.tool, "touch garden/y shed/y", cwd=top, limit=1.3)  # not tried again in this turn
+    cut_off(garden.tool, "touch garden/x shed/x 'my barn/x'", cwd=top)
+    times = asked.read_text()
+    garden.tool("touch garden/y shed/y", cwd=top)
+    assert asked.read_text() == times  # not tried again in this turn
     for folder in (garden, shed, barn):
         folder.write("x", "")
     garden.hook("Stop", cwd=top)
     assert f"an earlier turn was not saved in time: {shed.top}: can't be taken back there" in \
         garden.hook("UserPromptSubmit", key="p2", cwd=top)
-    assert "no longer saved in this session" in quick(garden.tool, "touch shed/z", key="p2", cwd=top)
+    assert "no longer saved in this session" in cut_off(garden.tool, "touch shed/z", key="p2", cwd=top)
     garden.hook("Stop", key="p2", cwd=top)
     assert "not saved in time" in garden.hook("UserPromptSubmit", key="p3", cwd=top, tool=0)
-    quick(garden.tool, "touch shed/z", key="p3", cwd=top, limit=1.3)
+    times = asked.read_text()
+    garden.tool("touch shed/z", key="p3", cwd=top)
+    assert asked.read_text() == times
     assert garden.hook("UserPromptSubmit", key="p4", cwd=top, tool=0) == ""
     garden.env["PATH"] = path
     preview = everywhere(garden, top, "turn", "ana-sess:1").stdout
@@ -868,7 +879,7 @@ def test_many_repositories_that_hang_stay_within_the_limit(tmp_path):
     folders = [Folder(tmp_path, f"r{n}").start() for n in range(20)]
     hanging_git(folders[0], tmp_path, *folders)
     folders[0].hook("UserPromptSubmit", cwd=tmp_path, tool=0)
-    quick(folders[0].tool, "rm r*/plan.py", cwd=tmp_path)
+    cut_off(folders[0].tool, "rm r*/plan.py", cwd=tmp_path)
     assert "and 17 more: can't be taken back there" in folders[0].hook("UserPromptSubmit", key="p2", cwd=tmp_path, tool=0)
 
 
@@ -877,13 +888,14 @@ def test_session_lock_that_is_held(yard):
     top, garden, *_ = yard
     garden.hook("UserPromptSubmit", cwd=top, tool=0)
     [lock] = garden.store.glob("sessions/*.lock")
+    garden.env.pop("AGENTOPS_UNDO_LIMIT")
     with open(lock) as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        assert quick(garden.tool, "rm garden/plan.py", cwd=top) == ""
-        assert quick(garden.tool, "rm garden/plan.py", cwd=top, limit=1.3) == ""
+        assert cut_off(garden.tool, "rm garden/plan.py", cwd=top) == ""
+        assert cut_off(garden.tool, "rm garden/plan.py", cwd=top) == ""
         (garden.top / "plan.py").unlink()
-        quick(garden.hook, "Stop", cwd=top)
-        assert "took too long" in quick(garden.hook, "UserPromptSubmit", key="p2", cwd=top, tool=0)
+        cut_off(garden.hook, "Stop", cwd=top)
+        assert "took too long" in cut_off(garden.hook, "UserPromptSubmit", key="p2", cwd=top, tool=0)
     assert f"{garden.top}: can't be taken back there" in garden.hook("UserPromptSubmit", key="p3", cwd=top, tool=0)
     assert "could be saved" in garden.run("turn").stderr
 
@@ -892,7 +904,7 @@ def test_session_lock_that_is_held(yard):
                                      "$A" * 90_000, "a=b " * 45_000, "'" * 199_999, "rm " + "*/" * 60_000])
 def test_a_long_search_is_cut_off_and_said(garden, command):
     garden.hook("UserPromptSubmit")
-    quick(garden.tool, command)
+    cut_off(garden.tool, command)
     garden.hook("Stop")
     told = garden.hook("UserPromptSubmit", key="p2")
     if told:
@@ -905,7 +917,7 @@ def test_end_that_was_not_saved_is_saved_with_the_next_prompt(garden, tmp_path):
     garden.hook("UserPromptSubmit")
     garden.write("plan.py", "agent\n")
     hanging_git(garden, tmp_path, garden)
-    quick(garden.hook, "Stop")
+    cut_off(garden.hook, "Stop")
     garden.env["PATH"] = path
     assert "the end was saved later or not at all" in garden.hook("UserPromptSubmit", key="p2")
     assert any("next message" in n for n in garden.preview("1")["notes"])
@@ -953,12 +965,14 @@ def test_a_missing_end_counts_as_still_open(garden, tmp_path):
     assert garden.run("turn").returncode == 5
 
 
-def stop(folder, session, *tasks, event="Stop", **more) -> str:
+def stop(folder, session, *tasks, event="Stop", helpers=(), **more) -> str:
     """Claude Code's Stop or SubagentStop with the work that is still in flight."""
     return folder.hook(event, session, stop_hook_active=False, last_assistant_message="Started.", permission_mode="default",
                        session_crons=[], background_tasks=[
                            {"id": f"b{n}", "type": "shell", "status": "running", "description": "Wait, then write", "command": c}
-                           for n, c in enumerate(tasks)], **more)
+                           for n, c in enumerate(tasks)] + [
+                           {"id": h, "type": "subagent", "status": "running", "description": "x", "agent_type": "Explore"} for h in helpers],
+                       **more)
 
 
 SLOW = "sleep 25; echo two > notes.txt"
@@ -996,10 +1010,10 @@ def test_subagent_that_outlives_the_turn_counts_as_open(garden):
     helper = {"agent_id": "a5b4", "agent_type": "general-purpose"}
     garden.hook("UserPromptSubmit", "two")
     garden.hook("SubagentStart", "two", **helper)
-    stop(garden, "two")  # Claude Code lists nothing here while the subagent still runs
+    stop(garden, "two", helpers=["a5b4"])
     garden.turn("echo two > notes.txt", "one")
     assert blocked(garden) == {"notes.txt"}
-    stop(garden, "two", event="SubagentStop", **helper)
+    stop(garden, "two", event="SubagentStop", helpers=["a5b4"], **helper)  # which still lists itself
     garden.turn("echo one > plan.py", "one", "p2")
     assert blocked(garden) == set()
 
@@ -1008,10 +1022,10 @@ def test_two_subagents_and_a_new_prompt(garden):
     garden.hook("UserPromptSubmit", "two")
     for agent in ("a", "b"):
         garden.hook("SubagentStart", "two", agent_id=agent, agent_type="Explore")
-    stop(garden, "two")
-    stop(garden, "two", event="SubagentStop", agent_id="a", agent_type="Explore")
+    stop(garden, "two", helpers=["a", "b"])
+    stop(garden, "two", event="SubagentStop", helpers=["a", "b"], agent_id="a", agent_type="Explore")
     garden.hook("UserPromptSubmit", "two", "p2", tool=0)
-    stop(garden, "two")
+    stop(garden, "two", helpers=["b"])
     garden.turn("echo two > notes.txt", "one")
     assert blocked(garden) == {"notes.txt"}
 
@@ -1044,66 +1058,99 @@ def test_every_word_of_a_long_command_is_looked_at(yard):
     assert garden.read("plan.py") == "plan 1\n"
 
 
+def edit(folder, name, text, session="one", key="p1", tool="Write", late=lambda: None, **given) -> None:
+    """A call of a file tool: the event, then what the tool does."""
+    folder.hook("PreToolUse", session, key, tool_name=tool,
+                tool_input={"file_path": str(folder.top / name), **(given or {"content": text})})
+    late()
+    folder.write(name, text)
+
+
+@pytest.fixture
+def busy(garden):
+    """Another session's turn is open in the folder all the time."""
+    garden.hook("UserPromptSubmit", "two")
+    garden.hook("UserPromptSubmit", "one", tool=0)
+    return garden
+
+
+def test_own_edits_are_taken_back_whoever_else_is_there(busy):
+    before = busy.picture()["files"]
+    edit(busy, "plan.py", "plan 2\n", tool="Edit", old_string="1", new_string="2")
+    edit(busy, "plan.py", "plan 2\nmore\nmore\n", tool="MultiEdit",
+         edits=[{"old_string": "plan 2", "new_string": "plan 2\nx\nx"}, {"old_string": "x", "new_string": "more", "replace_all": True}])
+    edit(busy, "lib/new.py", "new\n")
+    edit(busy, "notes.txt", "", tool="Edit", old_string="notes 1", new_string="")
+    busy.hook("Stop", "one")
+    busy.undo("--session", "one")
+    assert busy.picture()["files"] == before
+
+
+def test_edit_that_was_not_carried_out(busy):
+    busy.hook("PreToolUse", "one", tool_name="Write", tool_input={"file_path": str(busy.top / "plan.py"), "content": "denied"})
+    edit(busy, "plan.py", "allowed\n")
+    busy.hook("Stop", "one")
+    assert blocked(busy) == set()
+
+
+@pytest.mark.parametrize("late, after", [
+    (lambda g: g.write("plan.py", "two\n"), False), (lambda g: g.write("plan.py", "two\n"), True),
+    (lambda g: (g.top / "plan.py").chmod(0o755), True), (lambda g: g.git("add", "plan.py"), True)])
+def test_a_gap_between_own_edits_holds_the_file_back(busy, late, after):
+    edit(busy, "plan.py", "one\n")
+    if not after:
+        late(busy)
+    edit(busy, "plan.py", "one again\n")
+    if after:
+        late(busy)
+    busy.hook("Stop", "one")
+    assert blocked(busy) == {"plan.py"}
+
+
+def test_edit_of_what_a_shell_command_wrote(busy):
+    edit(busy, "plan.py", "one\n")
+    busy.tool("make", "one")
+    busy.write("notes.txt", "by make\n")
+    edit(busy, "notes.txt", "one\n")
+    busy.hook("Stop", "one")
+    assert blocked(busy) == {"notes.txt"}
+
+
+def replay(folder, name: str, session: str) -> None:
+    """Events that Claude Code 2.1.358 sent, from a folder above the repository."""
+    for line in (Path(__file__).parent / f"fixtures/undo_events/{name}.jsonl").read_text().splitlines():
+        event = json.loads(line)
+        kind, key = event.pop("hook_event_name"), event.pop("prompt_id", "")
+        event.pop("session_id")
+        folder.hook(kind, session, key, folder.top.parent, **({"tool": 0} if kind == "UserPromptSubmit" else {}), **event)
+
+
+@pytest.mark.parametrize("name, ended", [
+    ("BGSH", True), ("BGAG", True), ("FGAGintnext", True), ("BGAGSLOWintnext", True), ("BGLONGterm", True), ("BGAGSLOWterm", True),
+    ("FGAGkill", False)])  # a killed session says nothing any more
+def test_recorded_sessions_are_closed_when_they_end(garden, name, ended):
+    replay(garden, name, "two")
+    garden.turn("echo one > plan.py", "one")
+    assert blocked(garden) == (set() if ended else {"plan.py"})
+
+
+@pytest.mark.parametrize("name, lines, busy", [("BGSH", 4, True), ("BGAG", 6, True), ("BGAG", 7, False), ("BGAG", 9, False),
+                                               ("BGAGSLOWintnext", 7, True), ("BGAGSLOWintnext", 8, False)])
+def test_recorded_sessions_while_they_run(garden, tmp_path, monkeypatch, name, lines, busy):
+    real = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: "\n".join(real(self, *a, **k).splitlines()[:lines]))
+    replay(garden, name, "two")
+    monkeypatch.undo()
+    garden.turn("echo one > plan.py", "one")
+    assert blocked(garden) == ({"plan.py"} if busy else set())
+
+
 @pytest.mark.parametrize("seed", range(int(os.environ.get("UNDO_HISTORIES", "8"))))
-def test_random_histories_of_three_sessions(garden, seed):
-    """Whatever an undo would change was changed by its own session alone, and by nobody else meanwhile."""
-    import random
-    dice, files = random.Random(seed), ["plan.py", "notes.txt", "lib/seed.py", "new.txt"]
-    names, clock, wrote, count = ("ann", "ben", "cat"), 0, [], 0  # wrote: (time, who, path)
-    state = {n: {"turn": 0, "open": False, "touched": False, "tasks": 0, "helpers": []} for n in names}
-    spans: dict[tuple, list] = {}
-    for clock in range(34):
-        who = dice.choice(names)
-        me = state[who]
-        key = f"p{me['turn']}"
-        tasks = [SLOW] * me["tasks"]
-        if not me["open"] and not me["tasks"] and not me["helpers"] or not me["open"] and dice.random() < 0.3:
-            me.update(turn=me["turn"] + 1, open=True, touched=False)
-            garden.hook("UserPromptSubmit", who, f"p{me['turn']}", tool=0)
-            continue
-        step = dice.choice(["write", "write", "write", "read", "task", "helper", "stop", "stop"] if me["open"] else ["write", "end", "end"])
-        if step == "read":
-            garden.tool("git status && cat plan.py", who, key)
-        elif step == "write":
-            if me["open"]:
-                garden.tool("make", who, key)
-                if not me["touched"]:
-                    me["touched"], spans[who, me["turn"]] = True, [clock, None]
-            count += 1
-            path = dice.choice(files)
-            garden.write(path, f"{who} {count}\n")
-            wrote.append((clock, who if me["open"] else f"{who} later", path))
-        elif step == "task":
-            garden.hook("PreToolUse", who, key, tool_name="Bash", tool_input={"command": SLOW, "run_in_background": True})
-            if not me["touched"]:
-                me["touched"], spans[who, me["turn"]] = True, [clock, None]
-            me["tasks"] += 1
-        elif step == "helper":
-            garden.tool("make", who, key)
-            if not me["touched"]:
-                me["touched"], spans[who, me["turn"]] = True, [clock, None]
-            count += 1
-            me["helpers"].append(f"h{count}")
-            garden.hook("SubagentStart", who, key, agent_id=f"h{count}", agent_type="Explore")
-        elif step == "stop":
-            stop(garden, who, *tasks, key=key)
-            me["open"] = False
-            if me["touched"]:
-                spans[who, me["turn"]][1] = clock
-        elif me["helpers"]:
-            stop(garden, who, *tasks, event="SubagentStop", key=key, agent_id=me["helpers"].pop(), agent_type="Explore")
-        elif me["tasks"]:
-            me["tasks"] -= 1
-            stop(garden, who, *tasks[1:], key=key)
-    saves = [s for s in undo.Store.at(undo_store(garden, garden)).saves() if s["kind"] == "turn"]
-    numbers = {(s["session"], s["key"]): s["id"] for s in saves}
-    assert len(numbers) == len(spans)
-    for (who, turn), (began, ended) in spans.items():
-        plan = garden.preview(str(numbers[who, f"p{turn}"]))
-        stops = {e["path"] for e in plan["stops"]}
-        for path in {e["path"] for k in ("change_back", "bring_back", "remove") for e in plan[k]} - stops:
-            others = [w for w in wrote if w[2] == path and began <= w[0] <= (99 if ended is None else ended) and w[1] != who]
-            assert not others, (seed, who, turn, path, others, plan)
+def test_random_histories(tmp_path, seed):
+    """No undo takes back what another session wrote. `python undo_histories.py` runs more and counts what is held back."""
+    from undo_histories import history
+    rows = history(seed, tmp_path.resolve(), seed % 4 == 3, edits=.6)
+    assert not [row for row in rows if row[1]]
 
 
 def test_other_session_that_went_on_after_its_first_stop(garden):
@@ -1119,8 +1166,12 @@ def test_other_session_that_went_on_after_its_first_stop(garden):
 
 @pytest.mark.parametrize("command, reads", [
     ("cat a b", True), ("ls -la | head -3", True), ("git -C lib log -3 && git status", True), ("git diff main..x@y -- a.py,b", True),
-    ("rg x 2>/dev/null", False), ("ls || rm a", False), ("ls |& rm a", False), ("ls &&", False), ("ls\n", False), ("cat a*", False),
-    ("git status # what's new\nrm notes.txt # it's old", False), ("ls {a,b}", False), ("cat 'a'", False), ("ls ~", False), ("ls\tx", False),
+    ("rg x 2>/dev/null; ls lib 2>/dev/null | wc -l", True),
+    ("sed -n '10,20p' a b", True), ("sed -n 5p a", True), ("sed -n '5,$p' a", True), ("rg -n 'a|b > $(rm x)' lib", True),
+    ("rg -'-pre' x y", False), ("rg '--pre=x' y", False), ("git log --format='%h # %s'", True), ("cat a'b'c; rm x", False),
+    ("sed -n '1w x' a", False), ("sed -n 1p a -i", False), ("sed '5d' a", False), ("sed -n '1p;w x' a", False), ("sed -n 5p '-i' a", False),
+    ("cat 'a\nrm b'", False), ("ls 2>/dev/nullx", False), ("ls 2>/dev/null x > y", False), ("ls ;; rm a", False), ("cat 'a''", False), ("ls || rm a", False), ("ls |& rm a", False), ("ls &&", False), ("ls\n", False), ("cat a*", False),
+    ("git status # what's new\nrm notes.txt # it's old", False), ("ls {a,b}", False), ("cat 'a'", True), ("ls ~", False), ("ls\tx", False),
     ("cat a > b", False), ("cat a | tee b", False), ("cat $(rm a)", False), ("cat `rm a`", False), ("ls; rm a", False),
     ("ls\nrm a", False), ("rg --pre ./x y", False), ("git diff --output=x", False), ("git diff $X", False), ("git checkout a", False),
     ("git -c alias.log=x log", False), ("cat <(rm a)", False), ("X=1 ls", False), ("ls & rm a", False), ("find . -delete", False),
@@ -1213,7 +1264,8 @@ def test_switch_needs_a_person_and_a_dry_run_changes_nothing(tmp_path):
     checkout = str(SCRIPTS.parent)
     done = switch(tmp_path, "on", "--dry-run", "--checkout", checkout)
     assert done.returncode == 0 and done.stdout.count("\n  + ") == 8 and "s3" not in done.stdout and "Codex: not set up here" in done.stdout
-    assert "terminal" in switch(tmp_path, "on", "--checkout", checkout).stderr
+    said = switch(tmp_path, "on", "--checkout", checkout).stderr
+    assert "terminal" in said or "the process" in said  # an agent may be running this test
     assert "marked as an agent's" in switch(tmp_path, "on", "--checkout", checkout, CLAUDECODE="1").stderr
     assert switch(tmp_path, "check", "--checkout", checkout).returncode == 10
     assert [p.name for p in tmp_path.rglob("*")] == [".claude", "settings.json"]

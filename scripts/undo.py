@@ -62,7 +62,8 @@ STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 SEALED = "goes through the Git filter"
 NOT_COVERED = ("Covered are repositories that the agent's own commands and edits named, from that moment on; "
                "what a script changes elsewhere is not seen.\nNever taken back: commits, branches, pushes, messages, databases, running programs, "
-               "files outside Git working folders and files Git ignores.")
+               "files outside Git working folders and files Git ignores.\n"
+               "Not seen: what programs detached with & or nohup do later. Your own edits made during the turn are taken back too.")
 
 SECRET_NAME = re.compile(
     r"""^\.env([-_.].+|rc)?$|\.env$|\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|age|tfvars|tfstate|keytab|ovpn|pkcs12)$|\.tfstate\.
@@ -869,7 +870,7 @@ class Plan:
         for path, others in self._shared().items():
             if (path in self.wt or path in self.idx) and path not in self.blocked and not within(path, named):
                 who = ", ".join(sorted(o if " " in o else short(o) for o in others))
-                self.blocked[path] = f"{who} also worked here when this changed; --only PATH takes it back anyway"
+                self.blocked[path] = f"{who} may also have worked here when this changed; --only PATH takes it back anyway"
         self._content()
         linked = [p for p, (_, present) in self.wt.items() if present and present[0] == "f"
                   and os.lstat(repo.abs(p)).st_nlink > 1]
@@ -877,12 +878,26 @@ class Plan:
             self.notes.append("Has a second name (hard link) that keeps the present content: "
                               + ", ".join(show(p) for p in linked[:5]))
 
+    def _proven(self, edits: list, path: str, a: View, b: View) -> bool:
+        """Whether the session's own edits lead from one content to the other without a gap."""
+        was, now = a.wt(path), b.wt(path)
+        if not edits or not now or now[0] != "f" or was and was[0] != "f" or a.idx(path) != b.idx(path):
+            return False
+        if not same([*now[:1], "", *now[2:]], [*was[:1], "", *was[2:]] if was else ["f", "", False, None]):
+            return False  # its permissions changed as well
+        reached = {was[1] if was else ""}
+        for before, after in edits:
+            if before in reached:
+                reached |= set(after)
+        return now[1] in reached
+
     def _shared(self) -> dict[str, set[str]]:
         """Paths that changed while another session's turn was open here, with those sessions."""
         found: dict[str, set[str]] = {}
         if not any(others for _, others in self.turn.steps):
             return found
         last, since = self.before, set()
+        mine = touch.edits(self.turn.first["session"], self.repo.top, self.turn.id)
         for save, others in self.turn.steps:
             since |= others
             try:
@@ -890,6 +905,8 @@ class Plan:
             except Refused:
                 continue  # without this save point the two stretches are one
             for path in differing(last, view) if since else []:
+                if self._proven(mine.get(path, []), path, last, view):
+                    continue
                 found.setdefault(path, set()).update(since)
             last, since = view, set()
         return found

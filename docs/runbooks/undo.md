@@ -20,6 +20,7 @@ Can't be taken back (1):
 
 Covered are repositories that the agent's own commands and edits named, from that moment on; what a script changes elsewhere is not seen.
 Never taken back: commits, branches, pushes, messages, databases, running programs, files outside Git working folders and files Git ignores.
+Not seen: what programs detached with & or nohup do later. Your own edits made during the turn are taken back too.
 
 Put the files back? This can be undone. [y/N] y
 ● took back turn 12: 4 file(s) put back, 1 could not be
@@ -109,22 +110,28 @@ To remove everything saved, delete `~/.local/state/agentops/undo`.
   left them.
 - A path that changed again stops the undo. Take back later turns first, or leave it out
   with `--except PATH`.
-- When another session's turn was open in the same folder, only the paths that changed
-  during that time stop the undo. Its save points divide the turn, so what changed before it
-  began or after it ended is not affected. `--only PATH` takes a path back anyway; `--except PATH`
-  leaves it. Worktrees are separate folders.
+- When another session's turn was open in the same folder, a file that changed meanwhile stops
+  the undo, unless the session's own edits explain the change: before each call of Edit, MultiEdit
+  or Write the hook notes the file's content and what the call will make of it. If these lead
+  without a gap from the content before to the content after, nobody else had a part in it.
+  Changes by shell commands, by formatters after an edit, by Codex's `apply_patch`, of
+  permissions and of the staged state are never explained this way.
+- Its save points divide the turn, so what changed before the other session began or after it
+  ended is not affected. `--only PATH` takes a file back anyway; `--except PATH` leaves it.
+  Worktrees are separate folders.
 - A turn whose end is missing, after a crash or a failed save, counts as open until that
-  session's next recorded end.
+  session's next recorded end or its `SessionEnd`.
 - A session counts as open after its stop too, while a background command or a subagent of it
-  still runs, until an event of that session shows that the last one has ended. If the session
-  ends before that, it stays open for as long as its turns are kept. Background commands that
-  only read don't count. A program detached inside a command (`... &`, `nohup`, `setsid`) is
-  not seen, and Codex reports no background commands.
-- A shell command counts as reading, and so not as work in a folder, only if it is one line of
-  letters, digits, spaces and `. _ / : = @ , + -` with nothing but `cat`, `ls`, `head`, `tail`,
-  `wc`, `grep`, `rg`, `stat`, `pwd`, `echo`, `cd`, `true` and `git status`, `log`, `diff`, `show`,
-  `rev-parse`, `ls-files` and `blame`, joined by `&&` or `|`. With a quote, a comment, a `*`, a
-  redirection, a second line or anything else it may have written.
+  still runs. Each `Stop` lists what runs, and `SessionEnd` closes the session. Background
+  commands that only read don't count.
+- A shell command counts as reading, and so not as work in a folder, only if it is one line made
+  of `cat`, `ls`, `head`, `tail`, `wc`, `grep`, `rg`, `stat`, `pwd`, `echo`, `cd`, `true`,
+  `sed -n 'N,Mp'` and `git status`, `log`, `diff`, `show`, `rev-parse`, `ls-files` and `blame`,
+  joined by `&&`, `;` or `|`. Its words are letters, digits and `. _ / : = @ , + -`, or anything in
+  single quotes; `2>/dev/null` is allowed. With a double quote, a comment, a `*` outside quotes,
+  another redirection, a second line or anything else it may have written.
+- Not seen: a program detached inside a command (`... &`, `nohup`, `setsid`), Codex's background
+  commands, and a background command that outlives its session, for example after `/clear`.
 - What an agent does after its turn has ended, for example in a background task, is a turn
   of its own from the next tool call on.
 - After an undo that was killed, the next one cleans up. If files are still half exchanged,

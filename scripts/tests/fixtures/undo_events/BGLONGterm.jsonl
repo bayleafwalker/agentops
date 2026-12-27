@@ -1,0 +1,5 @@
+{"session_id": "b780da4a-2956-4b58-8fc0-02ad64342969", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "b780da4a-2956-4b58-8fc0-02ad64342969", "prompt_id": "5410da47-9b24-4a7f-9308-a443c477e941", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "b780da4a-2956-4b58-8fc0-02ad64342969", "prompt_id": "5410da47-9b24-4a7f-9308-a443c477e941", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 25; echo two > garden/notes.txt", "description": "x", "run_in_background": true}}
+{"session_id": "b780da4a-2956-4b58-8fc0-02ad64342969", "prompt_id": "5410da47-9b24-4a7f-9308-a443c477e941", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": [{"id": "brbp1xp1o", "type": "shell", "status": "running", "description": "x", "command": "sleep 25; echo two > garden/notes.txt"}]}
+{"session_id": "b780da4a-2956-4b58-8fc0-02ad64342969", "prompt_id": "5410da47-9b24-4a7f-9308-a443c477e941", "hook_event_name": "SessionEnd", "reason": "other"}

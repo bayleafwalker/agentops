@@ -1,0 +1,7 @@
+{"session_id": "bb19ba3d-78a5-4228-9e38-9a38a1e7b3aa", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "bb19ba3d-78a5-4228-9e38-9a38a1e7b3aa", "prompt_id": "1fa7df9e-433c-4676-ad74-96ed74f0ff6d", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "bb19ba3d-78a5-4228-9e38-9a38a1e7b3aa", "prompt_id": "1fa7df9e-433c-4676-ad74-96ed74f0ff6d", "hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"description": "x", "prompt": "SUBTASK BGAGSLOW", "subagent_type": "general-purpose", "run_in_background": true}}
+{"session_id": "bb19ba3d-78a5-4228-9e38-9a38a1e7b3aa", "prompt_id": "1fa7df9e-433c-4676-ad74-96ed74f0ff6d", "agent_id": "ab7e02dba83587305", "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}
+{"session_id": "bb19ba3d-78a5-4228-9e38-9a38a1e7b3aa", "prompt_id": "1fa7df9e-433c-4676-ad74-96ed74f0ff6d", "agent_id": "ab7e02dba83587305", "agent_type": "general-purpose", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 30; echo two > garden/notes.txt", "description": "y"}}
+{"session_id": "bb19ba3d-78a5-4228-9e38-9a38a1e7b3aa", "prompt_id": "1fa7df9e-433c-4676-ad74-96ed74f0ff6d", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": [{"id": "ab7e02dba83587305", "type": "subagent", "status": "running", "description": "x", "agent_type": "general-purpose"}]}
+{"session_id": "bb19ba3d-78a5-4228-9e38-9a38a1e7b3aa", "prompt_id": "1fa7df9e-433c-4676-ad74-96ed74f0ff6d", "hook_event_name": "SessionEnd", "reason": "other"}

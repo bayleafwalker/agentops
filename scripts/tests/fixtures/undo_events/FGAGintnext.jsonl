@@ -1,0 +1,9 @@
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "872c20fd-83e9-4d31-9303-8a1fb7bdeac7", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "872c20fd-83e9-4d31-9303-8a1fb7bdeac7", "hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"description": "x", "prompt": "SUBTASK FGAG", "subagent_type": "general-purpose", "run_in_background": false}}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "872c20fd-83e9-4d31-9303-8a1fb7bdeac7", "agent_id": "a241ccdacbce9c233", "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "872c20fd-83e9-4d31-9303-8a1fb7bdeac7", "agent_id": "a241ccdacbce9c233", "agent_type": "general-purpose", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 30; echo two > garden/notes.txt", "description": "y"}}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "872c20fd-83e9-4d31-9303-8a1fb7bdeac7", "hook_event_name": "Interrupt", "reason": "stop", "source": "user"}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "c3d1d60a-d16b-48e4-a479-913225d6602d", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "c3d1d60a-d16b-48e4-a479-913225d6602d", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": []}
+{"session_id": "eab13373-605f-41d6-a36f-30e4294ed189", "prompt_id": "c3d1d60a-d16b-48e4-a479-913225d6602d", "hook_event_name": "SessionEnd", "reason": "other"}
