@@ -255,8 +255,13 @@ def step_problems(entry: Entry) -> list[str]:
     given: set[str] = set()
     problems = []
     for number, step in enumerate(entry.steps, 1):
-        for name in shell.missing(step.get("run", ""), env=_USUAL):
-            if name.startswith("$") and name[1:] not in given:
+        command, carried = step.get("run", ""), ["$" + name for name in sorted(given)]
+        for name in shell.missing(command, env=_USUAL, carried=carried):
+            if name in carried and not shell.fillable(command, name):
+                problems.append(f"step {number} uses {name} in a way that cannot be filled in: write it only as {name} or "
+                                f"${{{name[1:]}}}, without a backslash or another variable before it, and do not use that "
+                                "name for anything else in the command")
+            elif name.startswith("$") and name not in carried:
                 problems.append(f"step {number} uses {name}, but no earlier step `gives` it: name the step that prints it "
                                 "(`gives`: name and pattern), set it in the command, or write <what to fill in>")
         if step.get("gives"):

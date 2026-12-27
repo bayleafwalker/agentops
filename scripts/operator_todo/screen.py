@@ -335,7 +335,8 @@ class App:
         self.place = 0
         self.notice = ""  # why the last key did nothing, shown once
         self.on_screen = range(0)
-        self.skipped = ""  # which steps a finished walk left out
+        self.skipped = ""  # which steps a finished walk left out, for the record
+        self.passed_over = False  # whether one of them failed
 
     # The list
 
@@ -792,7 +793,7 @@ class App:
             say("Nothing was recorded.")
             term.pause()
             return False
-        self.store.done(entry, f"Decision: {answer}", by_user=True)
+        self.store.done(entry, f"Decision: {answer}" + (f"\n{self.skipped.strip()}" if self.skipped else ""), by_user=True)
         say("Recorded. Work that waited for it can go on.")
         term.pause()
         return True
@@ -828,6 +829,8 @@ class App:
                 term.pause()
                 return False
             proof = "Done by hand, on the user's word; " + (proof or "not checked.")
+        if self.passed_over:
+            proof = "Closed by the user although not every step worked. " + proof
         self.store.done(entry, proof + self.skipped, by_user=True)
         self.store.forget_walk(entry)
         say("Recorded as done.")
@@ -836,7 +839,8 @@ class App:
 
     def _own_check(self, entry: Entry) -> str:
         """Offer to run the check that the author wrote; its result is shown, and the user judges it."""
-        if not entry.check or text.odd_characters(entry.check) or shell.missing(entry.check):
+        given = ["$" + s["gives"]["name"] for s in entry.steps if s.get("gives")]
+        if not entry.check or text.odd_characters(entry.check) or shell.missing(entry.check, carried=given):
             return ""
         term = self.term
         folder, why = self.folder(entry)
