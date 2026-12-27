@@ -80,7 +80,8 @@ To switch it off, remove the entries. To remove everything saved, delete
   that crashed in the middle of a turn counts as still working until its next stop.
 - What an agent does after its turn has ended, for example in a background task, belongs
   to no turn.
-- After an undo that was killed halfway, the next one names the command that repairs it.
+- After an undo that was killed, the next one cleans up. If files are still half exchanged,
+  it names the command that repairs them.
 - Your own edits made while the turn ran can't be told apart either. Read the preview.
 - An interrupted turn without a recorded end counts everything until the next message, or
   until now. The preview says so.
@@ -94,6 +95,7 @@ To switch it off, remove the entries. To remove everything saved, delete
 - Files that look like secrets, by name (`.env`, `*.pem`, `id_ed25519`, ...) or content
   (private keys, common token forms). This is a filter for common forms, not a guarantee: an unusual
   secret in a file that Git does not ignore is copied into the store.
+- Files that go through a Git filter other than LFS, for example an encrypting one.
 - Files over 10 MB, folders with over 1,000 new files, nested repositories and submodules.
 - Folders outside the session's working folder. A session that starts above its
   repositories, in a folder that is not a Git working folder, gets no save points.
@@ -112,6 +114,9 @@ One save took 85 to 160 ms (median of 15) in repositories of 300 to 5,000 files 
 380 ms with 50,000, on a busy workstation; a turn has two. A save that adds 100 MB
 took 0.6 s.
 
-Turns are kept for 7 days (at most 200 per folder, 1 GB), undos for 30 days. A turn that
+Turns are kept for 7 days, at most 200 per folder; undos for 30 days, at most 100 per
+folder. When all folders together exceed 1 GB, the oldest turns go first. The limits are
+applied by the first hook or undo after six hours, for every folder, in the background;
+`agentops undo prune` applies them at once. A turn that
 cannot be saved continues; the reason is shown once per session. If a save takes over 5
 seconds, it stops and stays off for that folder until the next session.

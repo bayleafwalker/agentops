@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -364,9 +365,8 @@ def test_running_git_command_is_refused(garden):
     garden.write(".git/index.lock", "")
     done = garden.run("turn", "--confirm", garden.preview()["confirm"])
     assert done.returncode == 75 and garden.read("plan.py") == "agent\n"
-    gone = subprocess.Popen(["true"])
-    gone.wait()
-    garden.write(".git/index.lock", f"agentops undo {gone.pid}\n")
+    [store] = {p.parent for p in garden.store.glob("*/folder.json")}
+    garden.write(".git/index.lock", f"agentops undo {store}\n")
     garden.undo()
     assert garden.read("plan.py") == "plan 1\n" and not (garden.top / ".git/index.lock").exists()
 
@@ -382,15 +382,17 @@ def test_line_endings_are_exact(garden):
     assert (garden.top / "dos.txt").read_bytes() == b"one\r\ntwo\r\n" and garden.read("plan.py") == "plan 1\n"
 
 
-def test_filtered_file_is_exact(garden):
-    garden.git("config", "filter.swap.clean", "tr a-z b-za")
-    garden.git("config", "filter.swap.smudge", "tr b-za a-z")
-    garden.write(".gitattributes", "*.rot filter=swap\n")
+def test_lfs_file_is_exact(garden):
+    # The driver stands in for the real one, which not every machine has.
     garden.write("text.rot", "abc\n")
-    garden.git("add", "-A")
+    garden.write(".gitattributes", "*.rot filter=lfs\n")
+    oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], input="pointer\n", cwd=garden.top, env=garden.env,
+                         capture_output=True, text=True).stdout.strip()
+    garden.git("add", ".gitattributes")
+    garden.git("update-index", "--add", "--cacheinfo", f"100644,{oid},text.rot")
     garden.git("commit", "-qm", "rot")
-    assert garden.git("show", "HEAD:text.rot") == "bcd\n"
-    garden.turn("echo agent > text.rot")
+    garden.git("update-index", "--assume-unchanged", "text.rot")  # clean, as with the real driver
+    garden.turn("git update-index --no-assume-unchanged text.rot; echo agent > text.rot")
     garden.undo()
     assert garden.read("text.rot") == "abc\n"
 
@@ -598,21 +600,6 @@ def test_file_changed_in_the_last_moment_is_kept(inside, monkeypatch, capsys):
     assert inside.read("zz.txt") == "written by a running program\n" and inside.read("plan.py") == "agent\n"
 
 
-def test_killed_undo_can_be_undone(garden):
-    garden.turn("echo agent > plan.py; rm notes.txt; echo n > new.txt")
-    after, code = garden.picture(), garden.preview()["confirm"]
-    script = ("import os, sys, undo; undo.IndexLock.finish = lambda *a: os._exit(9); "
-              "undo.main(['turn', '--confirm', sys.argv[1]])")
-    subprocess.run([sys.executable, "-c", script, code], cwd=garden.top, env={**garden.env, "PYTHONPATH": str(SCRIPTS)})
-    assert garden.read("plan.py") == "plan 1\n" and (garden.top / ".git/index.lock").exists()
-    undone = json.loads(garden.run("list", "--json").stdout)["turns"][0]
-    assert undone["kind"] == "undo"
-    assert f"agentops undo turn {undone['id']}" in garden.run("turn").stderr
-    assert any("cut off" in n for n in garden.preview(str(undone["id"]))["notes"])
-    garden.undo(str(undone["id"]))
-    assert garden.picture()["files"] == after["files"]
-
-
 def test_damaged_content_is_refused(garden):
     garden.write("mine.txt", "mine\n")
     garden.turn("rm mine.txt")
@@ -688,6 +675,214 @@ def test_empty_folder_from_before_stays(garden):
     garden.undo()
     assert (garden.top / "out/inner").is_dir() and (garden.top / "lib/empty").is_dir()
     assert not (garden.top / "made").exists()
+
+
+# --- cut off at every step ---
+
+def stepped(garden, code, step, how) -> tuple[int, str, str]:
+    """Run the undo in a child that is killed, interrupted or out of space at its nth line of work."""
+    script = f"""
+import errno, os, signal, sys
+import undo
+step, how, seen = {step}, {how!r}, 0
+BUSY = ("apply", "prepare", "ready", "swap", "_check", "finish", "tidy", "close", "save", "clear", "clear_stages",
+        "write_atomic", "scan", "__enter__", "__exit__", "back", "put")
+def trace(frame, event, arg):
+    global seen
+    if not frame.f_code.co_filename.endswith("undo.py") or frame.f_code.co_name not in BUSY:
+        return None
+    if event == "line" and trace.on:
+        seen += 1
+        if seen == step:
+            if how == "kill":
+                os.kill(os.getpid(), signal.SIGKILL)
+            signal.raise_signal(signal.SIGINT)
+    return trace
+trace.on = False
+real = undo.apply
+def apply(*args):
+    trace.on = True
+    try:
+        return real(*args)
+    finally:
+        trace.on = False
+        sys.stderr.write(f"steps={{seen}}\\n")
+undo.apply = apply
+if how == "full":
+    for name in ("write_atomic",):
+        inner = getattr(undo, name)
+        def full(*args, inner=inner):
+            global seen
+            if trace.on:
+                seen += 1
+                if seen >= step:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+            return inner(*args)
+        setattr(undo, name, full)
+else:
+    sys.settrace(trace)
+sys.exit(undo.main(["turn", "--confirm", {code!r}]))
+"""
+    done = subprocess.run([sys.executable, "-c", script], cwd=garden.top, capture_output=True, text=True,
+                          env={**garden.env, "PYTHONPATH": str(SCRIPTS)}, timeout=60)
+    return done.returncode, done.stdout, done.stderr
+
+
+def core(garden) -> dict:
+    picture = garden.picture()
+    return {k: picture[k] for k in ("files", "index", "refs")}
+
+
+@pytest.mark.parametrize("how", ["kill", "interrupt", "full"])
+def test_cut_off_at_every_step(garden, tmp_path, how):
+    garden.write("notes.txt", "mine\n")
+    before = core(garden)
+    garden.turn("echo agent > plan.py; rm notes.txt; mkdir new; echo n > new/f; mv lib gone; ln -s gone lib; git add plan.py")
+    after, code = core(garden), garden.preview()["confirm"]
+    kept = tmp_path / "kept"
+    shutil.copytree(tmp_path, kept, symlinks=True, ignore=lambda *_: ["kept"])
+
+    def reset():
+        for name in ("garden", "store"):
+            shutil.rmtree(tmp_path / name)
+            shutil.copytree(kept / name, tmp_path / name, symlinks=True)
+
+    reset()
+    total = 0
+    step, stride = 1, 1 if how == "full" else int(os.environ.get("UNDO_STEPS", "23"))
+    outcomes = set()
+    while True:
+        code = garden.preview()["confirm"]
+        status, out, err = stepped(garden, code, step, how)
+        where = f"{how} at {step}: {status} {out} {err}"
+        if how == "kill" and status == -9:
+            listing = garden.run("turn", "1", "--dry-run")
+            if "cut off halfway" in listing.stderr:
+                number = listing.stderr.split("agentops undo turn ")[1].split()[0]
+                garden.undo(number)
+                assert core(garden) == after, where
+                outcomes.add("repaired")
+            else:
+                assert core(garden) in (before, after), where
+                outcomes.add("whole")
+            assert not (garden.top / ".git/index.lock").exists(), where
+            garden.git("add", "-N", ".")
+            garden.git("reset", "-q", "--mixed")
+        elif status == 0:
+            assert core(garden) == before and "took back turn 1" in out, where
+            outcomes.add("done")
+        else:
+            assert core(garden) == after and "Traceback" not in err, where
+            outcomes.add("untouched")
+        assert not list(garden.top.glob(".agentops-undo-*")), where
+        total = max(total, int(err.split("steps=")[1].split()[0]) if "steps=" in err else step)
+        if step > total or (status == 0 and "steps=" in err and int(err.split("steps=")[1].split()[0]) < step):
+            break
+        step += stride
+        reset()
+    assert outcomes >= {"kill": {"repaired", "whole", "done"}, "interrupt": {"untouched", "done"},
+                        "full": {"untouched", "done"}}[how], outcomes
+
+
+def test_restored_file_that_is_edited_before_a_failure_is_kept(inside, monkeypatch, capsys):
+    inside.turn("echo agent > plan.py; echo agent > notes.txt")
+    code = inside.preview()["confirm"]
+
+    def late(self, changes):
+        with open(inside.top / "plan.py", "a") as handle:
+            handle.write("typed just now\n")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(undo.IndexLock, "finish", late)
+    assert undo.main(["turn", "--confirm", code]) == 1
+    assert "edited meanwhile" in capsys.readouterr().err
+    [kept] = inside.top.glob(".agentops-undo-*/edited-*")
+    assert kept.read_text() == "plan 1\ntyped just now\n" and inside.read("plan.py") == "agent\n"
+    monkeypatch.undo()
+    inside.undo("--only", "notes.txt")
+    assert kept.exists()
+
+
+def test_folder_permissions_come_back(garden):
+    garden.write("private/deep/a.txt", "a\n")
+    os.chmod(garden.top / "private", 0o700)
+    os.chmod(garden.top / "lib", 0o750)
+    garden.turn("rm -r private lib")
+    garden.undo()
+    assert [stat.S_IMODE((garden.top / d).stat().st_mode) for d in ("private", "lib")] == [0o700, 0o750]
+
+
+# --- what the preview says about gaps ---
+
+@pytest.mark.parametrize("count, removed", [(1100, 200), (1300, 200)])
+def test_crowded_folder_is_named_as_a_whole(garden, count, removed):
+    garden.sh(f"mkdir many; for i in $(seq {count}); do echo $i > many/$i; done")
+    garden.turn(f"for i in $(seq {removed}); do rm many/$i; done; echo x > plan.py")
+    plan = garden.preview()
+    assert [e["path"] for e in plan["not_covered"]] == ["many/"] and not plan["cannot_take_back"]
+    assert "what changed inside is not known" in garden.run("turn", "--dry-run").stdout
+
+
+def test_known_files_stay_covered_when_the_folder_fills_up(garden):
+    garden.write("many/mine.txt", "mine\n")
+    garden.turn("rm many/mine.txt; for i in $(seq 1100); do echo $i > many/$i; done")
+    garden.undo()
+    assert garden.read("many/mine.txt") == "mine\n"
+
+
+def test_submodule_moves_are_named(garden, tmp_path):
+    other = Folder(tmp_path, "tool").start()
+    garden.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other.top), "sub")
+    garden.git("commit", "-qm", "sub")
+    move = "cd sub; git -c user.name=a -c user.email=a@example.org commit -q --allow-empty -m x; cd ..; echo x > plan.py"
+    for script in (move, move + "; git add sub"):
+        garden.turn(script)
+        assert ["a submodule; undo does not change which commit it is at"] == [
+            e["reason"] for e in garden.preview()["cannot_take_back"]]
+        garden.undo()
+        assert garden.read("plan.py") == "plan 1\n"
+
+
+def test_filtered_files_are_never_stored_in_clear(garden):
+    garden.git("config", "filter.crypt.clean", "tr a-zA-Z b-zaB-ZA")
+    garden.git("config", "filter.crypt.smudge", "tr b-zaB-ZA a-zA-Z")
+    garden.write(".gitattributes", "*.enc filter=crypt\n")
+    garden.write("a.enc", "MARKER\n")
+    garden.git("add", "-A")
+    garden.git("commit", "-qm", "enc")
+    garden.write("b.enc", "MARKER two\n")
+    garden.turn("echo MARKER more >> a.enc; echo MARKER > c.enc; echo x > plan.py; rm .gitattributes")
+    plan = garden.preview()
+    assert {e["path"] for e in plan["cannot_take_back"]} == {"a.enc", "c.enc"}
+    garden.undo()
+    assert b"MARKER" not in stored(garden)
+    assert garden.read("a.enc") == "MARKER\nMARKER more\n" and garden.read("plan.py") == "plan 1\n"
+
+
+@pytest.mark.parametrize("name", [".env-prod", ".env_local", "password.txt", "passwords", "api_key.txt", "a/.docker/config.json"])
+def test_obvious_secret_names(name):
+    assert undo.is_secret(name)
+
+
+@pytest.mark.parametrize("name", [".env.example", "password.py", "tokens.json", "id_rsa.pub", "environment.md"])
+def test_names_that_are_no_secrets(name):
+    assert not undo.is_secret(name)
+
+
+def test_limits_hold_for_every_folder(garden, tmp_path, monkeypatch):
+    other = Folder(tmp_path, "shed").start()
+    for folder in (garden, other):
+        folder.write("mine.txt", "x" * 5000)
+        folder.turn("echo agent > plan.py")
+    monkeypatch.setenv("AGENTOPS_UNDO_HOME", str(garden.store))
+    kinds = lambda f: [s["kind"] for s in undo.Store(str(f.top)).saves()]  # noqa: E731
+    monkeypatch.setattr(undo, "STORE_MAX", 8000)
+    undo.prune_all()
+    assert kinds(garden) == [] and kinds(other) == ["turn", "end"]  # the oldest go first
+    undo.prune_all(time.time() + 8 * 86400)
+    assert kinds(other) == []
+    undo.prune_all(time.time() + 31 * 86400)
+    assert not list(garden.store.glob("*/folder.json"))
 
 
 def test_store_is_private(garden):
