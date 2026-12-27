@@ -74,9 +74,9 @@ never recorded as done.
 
 When the list opens, and with `r`, it fetches the reviewed actions again and runs
 the checks that say `auto_check = true`. An entry whose check already passes leaves
-the list. What the action does and the evidence are shown and recorded. After a
-failed or unfinished attempt a passing check is not enough; you confirm it with `d`
-or `h`. An attempt without a result is shown as started, and `d` asks before it runs
+the list, unless it is one that no program may take off ([the rule](#what-it-notices-by-itself)).
+What the action does and the evidence are shown and recorded. After a failed or
+unfinished attempt a passing check is not enough; you confirm it with `d` or `h`. An attempt without a result is shown as started, and `d` asks before it runs
 a second time.
 
 An entry or action that cannot be read is named as such. The others still work.
@@ -129,8 +129,13 @@ something else. `--dry-run` only tells.
 - Settled, by `done_when`: the entry leaves the list with the evidence. `u` on the list, or
   `agentops todo --settled`, shows what left without you in the last 7 days. There you can
   bring it back, and then no program takes it off again.
-- Only marked, never taken off: decisions and things to look at, an entry you have started,
-  tried or asked about, and one you brought back.
+- Never taken off by a program: things to decide, sign or look at; an entry you have
+  started, tried, asked about or begun the steps of; one you brought back; one whose author
+  left a field blank; and one that says `cannot_check`, even if the check of its reviewed
+  action passes. If its conditions hold, it is marked. With `cannot_check` there is nothing
+  to look at, so only its age or closed work items mark it.
+- The same rule holds when you open the list or press `r`. Then only the checks of reviewed
+  actions run; the other conditions are left to the sweep and to opening an entry.
 - Marked "probably not needed" or "may be out of date": its pull request was closed without
   a merge, its work items are closed, or its author has not confirmed it for `fresh_days`
   (14 if not given). Adding the entry again confirms it.
@@ -265,13 +270,17 @@ forms, or a list of up to four that must all hold. It is never a command.
 
 | Form | Settled when |
 | --- | --- |
-| `{"item_closed": 12}` | the work item is done |
-| `{"pull_request": "github:garden/tools#5"}` | it is merged; with `"is": "closed"`, closed is enough. Also `forgejo:owner/name#5`. |
+| `{"item_closed": 12}` | the work item is done (see below) |
+| `{"pull_request": "github:garden/tools#5"}` | it is merged (see below); with `"is": "closed"`, closed is enough. Also `forgejo:owner/name#5`. |
 | `{"release": "github:garden/tools", "at_least": "1.2.0"}` | that release or a later one is published; `"tag_prefix"` if its tags have one other than `v` |
 | `{"installed": "gardenctl", "at_least": "1.2.0", "host": "workstation"}` | the uv tool has that version |
 | `{"file": "~/status.json", "host": "workstation"}` | the file exists; with `"json": "/disks/0/ok"` and `"equals": true`, it holds that value |
 | `{"action_check": true}` | the check of its own reviewed action passes; the action needs `auto_check = true` |
 | `{"cannot_check": "Only the user can see the colour."}` | never by itself |
+
+A merged pull request or a closed work item is about other work, so alone it only marks the
+entry. Add `"proves": "The merge starts the job that opens the valve."` to say why it shows
+that this step was done; then the entry can leave the list.
 
 `no_routine` says where you looked for a timer, backup or other routine that already does
 this. A decision does not need it. Entries from before these two fields keep working; add

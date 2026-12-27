@@ -80,7 +80,8 @@ def view_entry(store: Store, entry: Entry, width: int) -> None:
 WHAT = {"decided": "decided", "done": "done", "settled": "settled by a program, not by the user", "dropped": "dropped",
         "delegated": "left to you, its author",
         "withdrawn": "withdrawn", "question": "the user asks, no answer yet", "failed": "a try failed",
-        "later": "put off", "doubt": "may no longer be needed"}
+        "later": "put off", "doubt": "may no longer be needed",
+        "incomplete": "left incomplete, only you can fill it in"}
 
 
 def since(answer: str) -> datetime | None:
@@ -126,6 +127,8 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
             row(entry, sessions, "later", "", "", None, until=entry.later)
         if entry.doubt:
             row(entry, sessions, "doubt", entry.doubt["at"], entry.doubt["reason"], None)
+        if entry.blanks:
+            row(entry, sessions, "incomplete", "", "Holds only <...>: " + ", ".join(entry.blanks), None)
     for snapshot in store.closed(start, "reported-performed", "verifying", "resolved", "declined", "withdrawn", "superseded"):
         closed = from_snapshot(snapshot)
         if closed is None:

@@ -339,3 +339,13 @@ def test_a_secret_in_a_remark_is_masked(world):  # noqa: F811
     play.until("add a remark").press("r").until("Your remark").press("password=hunter2hunter2\r").until("password [masked]")
     play.until("change the remark").press("y").until("Recorded").press(" ").until("q quit")
     assert play.press("q").end() == 0 and "hunter2" not in json.dumps([world.owner.requests, world.owner.history])
+
+
+def test_results_name_what_an_author_left_blank(world, capsys):  # noqa: F811
+    world.add()
+    next(iter(world.owner.requests.values()))["packet"]["reason"] = "<why>"
+    capsys.readouterr()
+    assert world.main("results", "--json") == 0
+    (row,) = json.loads(capsys.readouterr().out)["results"]
+    assert row["what"] == "incomplete" and row["note"].endswith("why")
+    assert world.main("results") == 0 and "only you can fill it in" in capsys.readouterr().out
