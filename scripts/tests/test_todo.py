@@ -104,8 +104,9 @@ def test_incomplete_or_hostile_entries_are_refused(world, capsys, over, says):
 
 
 def test_add_is_stable_by_key_and_updates(world, capsys):
-    assert world.add() == 0 and world.add() == 0
-    assert world.add(title="Water the herbs") == 0
+    once = support.entry()["precondition"]  # a newer check time would rightly be an update
+    assert world.add(precondition=once) == 0 and world.add(precondition=once) == 0
+    assert world.add(precondition=once, title="Water the herbs") == 0
     assert [line.split(":")[0] for line in capsys.readouterr().out.splitlines()] == ["added", "unchanged", "updated"]
     (only,) = world.load()
     assert only.title == "Water the herbs" and len(world.owner.requests) == 1
