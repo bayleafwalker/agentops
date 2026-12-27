@@ -12,7 +12,7 @@ from typing import Any
 
 from . import origin, screen, settled, text
 from .entry import Entry, from_snapshot
-from .store import Store
+from .store import Store, follow
 
 MARK = "VIEW FOR AGENTS: what the user sees at the terminal. No key works here, and nothing is run or recorded."
 _STATUS = re.compile(r"exit status (\d{1,3})|\(code (\d{1,3})\)")
@@ -55,7 +55,7 @@ def view_list(store: Store, width: int) -> None:
 
 def view_entry(store: Store, entry: Entry, width: int) -> None:
     app = _app(store, width)
-    entry.at_step = store.walk(entry)["at"]
+    follow(entry, store.walk(entry))
     app.warnings = settled.dry_check(entry)  # looks for files only
     keys = screen.entry_keys(entry, False)
     say = app.term.say

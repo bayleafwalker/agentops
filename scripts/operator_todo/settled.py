@@ -307,7 +307,7 @@ class Verdict:
 
 def busy(entry: Entry) -> bool:
     """The user is in the middle of it, or said that it stays."""
-    return bool(entry.started or entry.failed or entry.open_question or entry.kept or entry.at_step)
+    return bool(entry.started or entry.failed or entry.open_question or entry.kept or entry.begun)
 
 
 def may_leave(entry: Entry) -> bool:

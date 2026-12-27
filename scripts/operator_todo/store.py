@@ -110,6 +110,15 @@ class Loaded(NamedTuple):
     unreadable: list[dict[str, Any]]  # entries of this list that cannot be read
 
 
+def begun(walk: dict[str, Any]) -> bool:
+    """The one rule for whether the user has begun with the steps, wherever in them the user is now."""
+    return bool(walk["at"] or walk["done"] or walk["failed"] or walk["running"])
+
+
+def follow(entry: Entry, walk: dict[str, Any]) -> None:
+    entry.at_step, entry.begun = walk["at"], begun(walk)
+
+
 class Store:
     def __init__(self, invoke: Invoke, repo: str = "agentops", session: str = "terminal",
                  state_dir: Path | None = None) -> None:
@@ -144,7 +153,7 @@ class Store:
             except Exception:
                 unreadable.append(snapshot)
         for entry in found:
-            entry.at_step = self.walk(entry)["at"]
+            follow(entry, self.walk(entry))
         at = text.now()
         found.sort(key=lambda e: (-e.score(at), e.created or at, e.key))
         return Loaded(found, others, unreadable)
@@ -414,8 +423,7 @@ class Store:
     # What a program found out by itself
 
     def settle(self, entry: Entry, evidence: str) -> None:
-        walk = self.walk(entry)
-        if walk["at"] or walk["running"]:  # the user has begun with its steps since the list was read
+        if begun(self.walk(entry)):  # perhaps only since the list was read
             raise StoreError("changed", "the user is in the middle of its steps")
         self.done(entry, settled.MARK + evidence, by_user=False)
         self.forget_walk(entry)

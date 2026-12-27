@@ -119,6 +119,7 @@ class Entry:
     later: str = ""
     failed: dict[str, str] | None = None
     at_step: int = 0  # how many steps are behind the user, kept on this machine
+    begun: bool = False  # whether the user has begun with its steps; also true when back at the first one
     number: int = 0  # its place in the list on the screen, kept while that list is open
     started: str = ""  # when an attempt began that has no result yet
 
