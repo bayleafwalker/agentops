@@ -776,6 +776,9 @@ class Turn:
             elif s["kind"] == "undo":
                 since.add("an undo")
                 who = "" if "complete" in s else "an undo"
+            elif s["kind"] == "idle":  # and that has ended
+                active.discard(who)
+                who = ""
             elif s["kind"] == "undone":
                 active.discard("an undo")
                 who = ""
@@ -783,7 +786,7 @@ class Turn:
                 active.discard(who)  # but it counts up to the next save point
                 who = ""
             elif s["kind"] == "end":
-                if s["id"] == final[s["of"]]:
+                if s["id"] == final[s["of"]] and not s.get("busy"):  # busy: background work went on
                     active.discard(who)
                 who = ""
             elif mine:
@@ -1403,8 +1406,9 @@ def save_points(work: list[tuple], session: str, key: str, paused: list[str], st
 def save_point(kind: str, top: str, number: int | None, more: dict, session: str, key: str, paused: list[str], stop: float) -> dict:
     """One save point: before a turn touches this folder, or at the turn's end."""
     begins, result, store, queued = kind == "turn", {}, Store(top), False
-    if not begins and not number:
-        touch.mark(top, session, kind="blind-end")
+    if kind == "end" and not number or kind == "idle" and top in paused:
+        if not more.get("busy"):
+            touch.mark(top, session, kind="blind-end")
         return {}
     try:
         if top not in paused:
@@ -1418,7 +1422,7 @@ def save_point(kind: str, top: str, number: int | None, more: dict, session: str
                         raise Refused("the disk is almost full")
                     if more.get("instead"):
                         store.drop(more.pop("instead"))
-                    fields = {"key": key} if begins else {"of": number}
+                    fields = {"key": key} if begins else {"of": number} if number else {}
                     state = Scanner(repo, store, write=True).scan()
                     return {"id": store.save(state, kind=kind, session=session, **fields, **more)["id"]}
     except Refused as exc:

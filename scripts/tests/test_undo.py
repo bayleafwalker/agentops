@@ -915,9 +915,9 @@ def test_end_that_was_not_saved_is_saved_with_the_next_prompt(garden, tmp_path):
 
 def test_a_session_that_only_reads_does_not_count(garden):
     garden.hook("UserPromptSubmit", "two", tool=0)
-    garden.tool("git status && cat plan.py | grep plan 2>/dev/null; rg -n 'a|b > c' lib", "two")
+    garden.tool("git status && cat plan.py | grep plan && rg -n seed lib", "two")
     garden.turn("echo one > plan.py")
-    garden.tool("git log --oneline -5; ls -la\ngit diff HEAD~1", "two")
+    garden.tool("git log --oneline -5 | head -3", "two")
     garden.undo()
     assert garden.read("plan.py") == "plan 1\n"
 
@@ -953,6 +953,159 @@ def test_a_missing_end_counts_as_still_open(garden, tmp_path):
     assert garden.run("turn").returncode == 5
 
 
+def stop(folder, session, *tasks, event="Stop", **more) -> str:
+    """Claude Code's Stop or SubagentStop with the work that is still in flight."""
+    return folder.hook(event, session, stop_hook_active=False, last_assistant_message="Started.", permission_mode="default",
+                       session_crons=[], background_tasks=[
+                           {"id": f"b{n}", "type": "shell", "status": "running", "description": "Wait, then write", "command": c}
+                           for n, c in enumerate(tasks)], **more)
+
+
+SLOW = "sleep 25; echo two > notes.txt"
+
+
+def blocked(folder, session="one") -> set:
+    return {e["path"] for e in folder.preview("--session", session)["stops"]}
+
+
+def test_background_command_that_outlives_its_turn_counts_as_open(garden):
+    garden.hook("UserPromptSubmit", "two", tool=0)
+    garden.hook("PreToolUse", "two", tool_name="Bash", tool_input={"command": SLOW, "run_in_background": True})
+    stop(garden, "two", SLOW)
+    garden.hook("UserPromptSubmit", "one")
+    garden.write("plan.py", "one\n")
+    garden.write("notes.txt", "two\n")
+    garden.hook("Stop", "one")
+    assert blocked(garden) == {"plan.py", "notes.txt"}
+    assert garden.run("turn", "--session", "one").returncode == 5 and garden.read("notes.txt") == "two\n"
+    stop(garden, "two")  # the agent was told that it ended
+    garden.turn("echo again > plan.py", "one", "p2")
+    garden.undo("--session", "one")
+    assert garden.read("plan.py") == "one\n" and garden.read("notes.txt") == "two\n"
+
+
+def test_background_command_without_a_list(garden):
+    garden.hook("UserPromptSubmit", "two", tool=0)
+    garden.hook("PreToolUse", "two", tool_name="Bash", tool_input={"command": SLOW, "run_in_background": True})
+    garden.hook("StopFailure", "two")
+    garden.turn("echo two > notes.txt", "one")
+    assert blocked(garden) == {"notes.txt"}
+
+
+def test_subagent_that_outlives_the_turn_counts_as_open(garden):
+    helper = {"agent_id": "a5b4", "agent_type": "general-purpose"}
+    garden.hook("UserPromptSubmit", "two")
+    garden.hook("SubagentStart", "two", **helper)
+    stop(garden, "two")  # Claude Code lists nothing here while the subagent still runs
+    garden.turn("echo two > notes.txt", "one")
+    assert blocked(garden) == {"notes.txt"}
+    stop(garden, "two", event="SubagentStop", **helper)
+    garden.turn("echo one > plan.py", "one", "p2")
+    assert blocked(garden) == set()
+
+
+def test_two_subagents_and_a_new_prompt(garden):
+    garden.hook("UserPromptSubmit", "two")
+    for agent in ("a", "b"):
+        garden.hook("SubagentStart", "two", agent_id=agent, agent_type="Explore")
+    stop(garden, "two")
+    stop(garden, "two", event="SubagentStop", agent_id="a", agent_type="Explore")
+    garden.hook("UserPromptSubmit", "two", "p2", tool=0)
+    stop(garden, "two")
+    garden.turn("echo two > notes.txt", "one")
+    assert blocked(garden) == {"notes.txt"}
+
+
+def test_background_command_that_only_reads_does_not_count(garden):
+    garden.hook("UserPromptSubmit", "two")
+    stop(garden, "two", "tail -f /var/log/syslog")
+    garden.turn("echo one > plan.py", "one")
+    assert blocked(garden) == set()
+
+
+def test_words_hidden_by_comments_are_not_reading(garden):
+    garden.hook("UserPromptSubmit", "one")
+    garden.write("plan.py", "one\n")
+    garden.hook("UserPromptSubmit", "two", tool=0)
+    garden.tool("git status # what's new\nrm notes.txt # it's old", "two")
+    (garden.top / "notes.txt").unlink()
+    garden.hook("Stop", "two")
+    garden.hook("Stop", "one")
+    assert blocked(garden) == {"notes.txt"}
+
+
+def test_every_word_of_a_long_command_is_looked_at(yard):
+    top, garden, *_ = yard
+    garden.hook("UserPromptSubmit", cwd=top, tool=0)
+    garden.tool("rm " + " ".join(f"x{n}" for n in range(3500)) + " garden/plan.py", cwd=top)
+    (garden.top / "plan.py").unlink()
+    garden.hook("Stop", cwd=top)
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n"
+
+
+@pytest.mark.parametrize("seed", range(int(os.environ.get("UNDO_HISTORIES", "8"))))
+def test_random_histories_of_three_sessions(garden, seed):
+    """Whatever an undo would change was changed by its own session alone, and by nobody else meanwhile."""
+    import random
+    dice, files = random.Random(seed), ["plan.py", "notes.txt", "lib/seed.py", "new.txt"]
+    names, clock, wrote, count = ("ann", "ben", "cat"), 0, [], 0  # wrote: (time, who, path)
+    state = {n: {"turn": 0, "open": False, "touched": False, "tasks": 0, "helpers": []} for n in names}
+    spans: dict[tuple, list] = {}
+    for clock in range(34):
+        who = dice.choice(names)
+        me = state[who]
+        key = f"p{me['turn']}"
+        tasks = [SLOW] * me["tasks"]
+        if not me["open"] and not me["tasks"] and not me["helpers"] or not me["open"] and dice.random() < 0.3:
+            me.update(turn=me["turn"] + 1, open=True, touched=False)
+            garden.hook("UserPromptSubmit", who, f"p{me['turn']}", tool=0)
+            continue
+        step = dice.choice(["write", "write", "write", "read", "task", "helper", "stop", "stop"] if me["open"] else ["write", "end", "end"])
+        if step == "read":
+            garden.tool("git status && cat plan.py", who, key)
+        elif step == "write":
+            if me["open"]:
+                garden.tool("make", who, key)
+                if not me["touched"]:
+                    me["touched"], spans[who, me["turn"]] = True, [clock, None]
+            count += 1
+            path = dice.choice(files)
+            garden.write(path, f"{who} {count}\n")
+            wrote.append((clock, who if me["open"] else f"{who} later", path))
+        elif step == "task":
+            garden.hook("PreToolUse", who, key, tool_name="Bash", tool_input={"command": SLOW, "run_in_background": True})
+            if not me["touched"]:
+                me["touched"], spans[who, me["turn"]] = True, [clock, None]
+            me["tasks"] += 1
+        elif step == "helper":
+            garden.tool("make", who, key)
+            if not me["touched"]:
+                me["touched"], spans[who, me["turn"]] = True, [clock, None]
+            count += 1
+            me["helpers"].append(f"h{count}")
+            garden.hook("SubagentStart", who, key, agent_id=f"h{count}", agent_type="Explore")
+        elif step == "stop":
+            stop(garden, who, *tasks, key=key)
+            me["open"] = False
+            if me["touched"]:
+                spans[who, me["turn"]][1] = clock
+        elif me["helpers"]:
+            stop(garden, who, *tasks, event="SubagentStop", key=key, agent_id=me["helpers"].pop(), agent_type="Explore")
+        elif me["tasks"]:
+            me["tasks"] -= 1
+            stop(garden, who, *tasks[1:], key=key)
+    saves = [s for s in undo.Store.at(undo_store(garden, garden)).saves() if s["kind"] == "turn"]
+    numbers = {(s["session"], s["key"]): s["id"] for s in saves}
+    assert len(numbers) == len(spans)
+    for (who, turn), (began, ended) in spans.items():
+        plan = garden.preview(str(numbers[who, f"p{turn}"]))
+        stops = {e["path"] for e in plan["stops"]}
+        for path in {e["path"] for k in ("change_back", "bring_back", "remove") for e in plan[k]} - stops:
+            others = [w for w in wrote if w[2] == path and began <= w[0] <= (99 if ended is None else ended) and w[1] != who]
+            assert not others, (seed, who, turn, path, others, plan)
+
+
 def test_other_session_that_went_on_after_its_first_stop(garden):
     garden.hook("UserPromptSubmit", "one")
     garden.turn("echo two > notes.txt", "two")
@@ -965,7 +1118,9 @@ def test_other_session_that_went_on_after_its_first_stop(garden):
 
 
 @pytest.mark.parametrize("command, reads", [
-    ("cat a b", True), ("ls -la | head -3", True), ("git -C lib log -3 && git status", True), ("rg x 2>/dev/null || true", True),
+    ("cat a b", True), ("ls -la | head -3", True), ("git -C lib log -3 && git status", True), ("git diff main..x@y -- a.py,b", True),
+    ("rg x 2>/dev/null", False), ("ls || rm a", False), ("ls |& rm a", False), ("ls &&", False), ("ls\n", False), ("cat a*", False),
+    ("git status # what's new\nrm notes.txt # it's old", False), ("ls {a,b}", False), ("cat 'a'", False), ("ls ~", False), ("ls\tx", False),
     ("cat a > b", False), ("cat a | tee b", False), ("cat $(rm a)", False), ("cat `rm a`", False), ("ls; rm a", False),
     ("ls\nrm a", False), ("rg --pre ./x y", False), ("git diff --output=x", False), ("git diff $X", False), ("git checkout a", False),
     ("git -c alias.log=x log", False), ("cat <(rm a)", False), ("X=1 ls", False), ("ls & rm a", False), ("find . -delete", False),
@@ -1007,7 +1162,7 @@ def person(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("text", [
     json.dumps({"model": "é", "hooks": {"Stop": [ENTRY], "PreToolUse": [ENTRY, ENTRY]}, "z": [1]}, indent=2, ensure_ascii=False),
-    json.dumps({"a": 1, "hooks": {"Stop": [ENTRY, ENTRY]}}), "{}", "{ }\n", '{"hooks": {}}', '{"hooks":\n{ "Stop" : [ ] } , "b":2.50}',
+    json.dumps({"a": 1, "hooks": {"Stop": [ENTRY, ENTRY]}}), "{}", "{ }\n", '{"hooks": {\n}}', '{\n  "hooks": {\n    "Stop": [\n    ],\n    "SubagentStop": [\n\n]\n  }\n}', '{"hooks": {}}', '{"hooks":\n{ "Stop" : [ ] } , "b":2.50}',
     json.dumps({"hooks": {"Stop": [ENTRY], "Other": []}}, indent="\t").replace("\n", "\r\n"), '\n {"x": "\\u00e9 \\" hooks"}\n\n'])
 def test_switch_there_and_back_is_byte_exact(person, tmp_path, text):
     files = [tmp_path / ".claude/settings.json", tmp_path / ".codex/hooks.json"]
@@ -1015,7 +1170,7 @@ def test_switch_there_and_back_is_byte_exact(person, tmp_path, text):
         file.write_bytes(text.encode())
         file.chmod(0o640)
     assert undo.main(["switch", "on", "--checkout", person.lasting]) == 0
-    for file, count in zip(files, (6, 4)):
+    for file, count in zip(files, (8, 6)):
         after, before = json.loads(file.read_bytes()), json.loads(text)
         ours = {e: g[-1] for e, g in after["hooks"].items() if g and person.own(g[-1])}
         assert len(ours) == count and stat.S_IMODE(file.stat().st_mode) == 0o640
@@ -1057,12 +1212,28 @@ def test_switch_needs_a_person_and_a_dry_run_changes_nothing(tmp_path):
     (tmp_path / ".claude/settings.json").write_text('{"secret": "s3"}')
     checkout = str(SCRIPTS.parent)
     done = switch(tmp_path, "on", "--dry-run", "--checkout", checkout)
-    assert done.returncode == 0 and done.stdout.count("\n  + ") == 6 and "s3" not in done.stdout and "Codex: not set up here" in done.stdout
+    assert done.returncode == 0 and done.stdout.count("\n  + ") == 8 and "s3" not in done.stdout and "Codex: not set up here" in done.stdout
     assert "terminal" in switch(tmp_path, "on", "--checkout", checkout).stderr
     assert "marked as an agent's" in switch(tmp_path, "on", "--checkout", checkout, CLAUDECODE="1").stderr
     assert switch(tmp_path, "check", "--checkout", checkout).returncode == 10
     assert [p.name for p in tmp_path.rglob("*")] == [".claude", "settings.json"]
     assert "lasting" in switch(tmp_path, "on", "--checkout", str(tmp_path)).stderr
+
+
+def test_switch_that_was_killed_leaves_nothing_for_long(person, tmp_path, monkeypatch):
+    file = tmp_path / ".claude/settings.json"
+    file.write_text('{"a": 1}')
+    file.chmod(0o640)
+    args = ["switch", "on", "--tool", "claude", "--checkout", person.lasting]
+    child = os.fork()
+    if not child:
+        monkeypatch.setattr(person.os, "replace", lambda *_: os.kill(os.getpid(), signal.SIGKILL))
+        undo.main(args)
+        os._exit(0)
+    assert os.WIFSIGNALED(os.waitpid(child, 0)[1])
+    [left] = [p for p in file.parent.iterdir() if p != file]
+    assert stat.S_IMODE(left.stat().st_mode) == 0o640 and file.read_text() == '{"a": 1}'
+    assert undo.main(args) == 0 and list(file.parent.iterdir()) == [file]
 
 
 def test_switch_keeps_a_link_and_notices_another_writer(person, tmp_path, monkeypatch):

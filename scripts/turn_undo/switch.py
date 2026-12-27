@@ -22,9 +22,11 @@ OURS = re.compile(r"python3 -SE (?:'[^']*|[^\s';|&]*)/scripts/turn_undo/(?:hook|
 TOOLS = {
     "claude": ("Claude Code", "CLAUDE_CONFIG_DIR", ".claude", "settings.json",
                {"UserPromptSubmit": "", "PreToolUse": "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|mcp__.*",
-                "Stop": "", "StopFailure": "", "Interrupt": "", "SessionEnd": ""}),
+                "Stop": "", "StopFailure": "", "Interrupt": "", "SubagentStart": "", "SubagentStop": "",
+                "SessionEnd": ""}),
     "codex": ("Codex", "CODEX_HOME", ".codex", "hooks.json",
-              {"UserPromptSubmit": "", "PreToolUse": "Bash|apply_patch|mcp__.*", "Stop": "", "SessionEnd": ""})}
+              {"UserPromptSubmit": "", "PreToolUse": "Bash|apply_patch|mcp__.*", "Stop": "", "SubagentStart": "", "SubagentStop": "",
+               "SessionEnd": ""})}
 
 
 class Stop(Exception):
@@ -110,17 +112,21 @@ def drop(text: str, start: int, number: int) -> str:
     return text[:begin] + text[members[1][1] if len(members) > 1 else end:]
 
 
+def begun(text: str, start: int) -> bool:
+    """Whether a list or object that holds only our entries began with them: one that was there has them right behind its bracket."""
+    return text[start + 1].isspace()
+
+
 def switched_off(text: str) -> str:
     data = parse(text)
+    whole = "hooks" in data and begun(text, find(text, "hooks"))
     for event, groups in data.get("hooks", {}).items():
+        if groups and all(own(g) for g in groups) and begun(text, find(text, "hooks", event)):
+            text = drop(text, find(text, "hooks"), [n for n, *_ in parts(text, find(text, "hooks"))[0]].index(event))
+            continue
         for number in reversed([n for n, group in enumerate(groups) if own(group)]):
             text = drop(text, find(text, "hooks", event), number)
-        at = find(text, "hooks", event)
-        # A list that we began holds a line break; one that was there keeps its own text.
-        if groups and not parts(text, at)[0] and "\n" in text[at:parts(text, at)[1]] and all(own(g) for g in groups):
-            text = drop(text, find(text, "hooks"), [n for n, *_ in parts(text, find(text, "hooks"))[0]].index(event))
-    at = find(text, "hooks")
-    if data.get("hooks") and not parts(text, at)[0] and "\n" in text[at:parts(text, at)[1]]:
+    if whole and data["hooks"] and not parts(text, find(text, "hooks"))[0]:
         root = find(text)
         text = drop(text, root, [n for n, *_ in parts(text, root)[0]].index("hooks"))
     return text
@@ -133,9 +139,9 @@ def switched_on(text: str, wanted: dict) -> str:
         if event in data.get("hooks", {}):
             text = add(text, find(text, "hooks", event), item)
         elif "hooks" in data:
-            text = add(text, find(text, "hooks"), f"{json.dumps(event)}: [{item}\n]")
+            text = add(text, find(text, "hooks"), f"{json.dumps(event)}: [\n{item}]")
         else:
-            text = add(text, find(text), f'"hooks": {{{json.dumps(event)}: [{item}\n]\n}}')
+            text = add(text, find(text), f'"hooks": {{\n{json.dumps(event)}: [\n{item}]}}')
     return text
 
 
@@ -154,7 +160,7 @@ def entries(folder: Path, events: dict) -> dict:
     command = f"python3 -SE {shlex.quote(str(folder / HOOK))} 2>/dev/null || true"
     if not OURS.fullmatch(command):
         raise Stop(f"the folder name {folder} can't be used in a hook")
-    hook = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
+    hook = {"hooks": [{"type": "command", "command": command, "timeout": 3}]}
     return {event: {"matcher": matcher, **hook} if matcher else hook for event, matcher in events.items()}
 
 
@@ -183,6 +189,16 @@ class Settings:
         else:
             self.data = {}
 
+    @property
+    def scrap(self) -> str:
+        return f".{self.path.name}.agentops-undo-"
+
+    def tidy(self) -> None:
+        """Remove what a killed run left behind."""
+        for name in os.listdir(self.path.parent):
+            if name.startswith(self.scrap):
+                (self.path.parent / name).unlink(missing_ok=True)
+
     def present(self) -> dict:
         found = {event: [g for g in groups if own(g)] for event, groups in self.data.get("hooks", {}).items()}
         return {event: groups for event, groups in found.items() if groups}
@@ -208,13 +224,13 @@ class Settings:
         """Keep a copy, then replace the file in one step, if it is still what was read."""
         copy = None
         mode = stat.S_IMODE(self.path.stat().st_mode) if self.raw is not None else 0o600
-        fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.")
+        fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=self.scrap)
         try:
             with os.fdopen(fd, "wb") as handle:
+                os.fchmod(fd, mode)
                 handle.write(new.encode())
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.chmod(temporary, mode)
             if self.raw is not None:
                 state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "agentops/settings-copies"
                 state.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -270,6 +286,9 @@ def go(args) -> int:
         on = all(s.on and not s.data.get("disableAllHooks") for s in there)
         print("agentops undo is switched " + ("on" if on else "off, or not on everywhere"))
         return 0 if on or args.action == "status" else 10
+    if not args.dry_run:
+        for s in there:
+            s.tidy()
     plans = [(s, s.changed(args.action)) for s in there]
     changes = [(s, new) for s, new in plans if new != s.text]
     for s, new in plans:
@@ -295,7 +314,7 @@ def go(args) -> int:
         print(f"● {s.title}: switched {args.action}" + (f"; the file before is in {copy}" if copy else ""))
     if args.action == "on":
         if any(s.tool == "codex" for s, _ in changes):
-            print("next, once in Codex: /hooks, and trust the 4 entries with turn_undo. Until then Codex ignores them.")
+            print("next, once in Codex: /hooks, and trust the 6 entries with turn_undo. Until then Codex ignores them.")
         print("Sessions that are open now may need a restart. Back: agentops undo switch off")
     else:
         if any(s.tool == "codex" and any(own(a) and not own(b) for groups in s.data["hooks"].values()

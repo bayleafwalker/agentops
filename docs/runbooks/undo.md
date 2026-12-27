@@ -83,19 +83,19 @@ known form, or changes meanwhile, it says so; an unreadable file leaves both unc
 needs a person at a terminal, except for `--dry-run`, `status` and `check`.
 
 The hooks start from the folder that the `agentops` command leads to, so they follow what is
-checked out there. In Codex, trust the 4 new entries once with `/hooks`; `status` can't see that.
+checked out there. In Codex, trust the 6 new entries once with `/hooks`; `status` can't see that.
 
 An entry looks like this. `|| true` matters: a hook that exits with 2 blocks the prompt or
 the tool call, and Python does that when the file is missing.
 
 ```json
-{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/hook.py 2>/dev/null || true", "timeout": 5}]}
+{"hooks": [{"type": "command", "command": "python3 -SE /path/to/agentops/scripts/turn_undo/hook.py 2>/dev/null || true", "timeout": 3}]}
 ```
 
 | | Events | `PreToolUse` matcher |
 | --- | --- | --- |
-| Claude Code | `UserPromptSubmit`, `PreToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd` | `Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|Monitor\|mcp__.*` |
-| Codex | `UserPromptSubmit`, `PreToolUse`, `Stop`, `SessionEnd` | `Bash\|apply_patch\|mcp__.*` |
+| Claude Code | `UserPromptSubmit`, `PreToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SubagentStart`, `SubagentStop`, `SessionEnd` | `Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|Monitor\|mcp__.*` |
+| Codex | `UserPromptSubmit`, `PreToolUse`, `Stop`, `SubagentStart`, `SubagentStop`, `SessionEnd` | `Bash\|apply_patch\|mcp__.*` |
 
 To remove everything saved, delete `~/.local/state/agentops/undo`.
 
@@ -115,9 +115,16 @@ To remove everything saved, delete `~/.local/state/agentops/undo`.
   leaves it. Worktrees are separate folders.
 - A turn whose end is missing, after a crash or a failed save, counts as open until that
   session's next recorded end.
-- Shell commands made only of `cat`, `ls`, `head`, `tail`, `wc`, `grep`, `rg`, `stat`, `pwd`, `echo`,
-  `cd`, `true` and `git status`, `log`, `diff`, `show`, `rev-parse`, `ls-files` and `blame` don't count
-  as work in a folder. With a redirection, a substitution or another program in the line they do.
+- A session counts as open after its stop too, while a background command or a subagent of it
+  still runs, until an event of that session shows that the last one has ended. If the session
+  ends before that, it stays open for as long as its turns are kept. Background commands that
+  only read don't count. A program detached inside a command (`... &`, `nohup`, `setsid`) is
+  not seen, and Codex reports no background commands.
+- A shell command counts as reading, and so not as work in a folder, only if it is one line of
+  letters, digits, spaces and `. _ / : = @ , + -` with nothing but `cat`, `ls`, `head`, `tail`,
+  `wc`, `grep`, `rg`, `stat`, `pwd`, `echo`, `cd`, `true` and `git status`, `log`, `diff`, `show`,
+  `rev-parse`, `ls-files` and `blame`, joined by `&&` or `|`. With a quote, a comment, a `*`, a
+  redirection, a second line or anything else it may have written.
 - What an agent does after its turn has ended, for example in a background task, is a turn
   of its own from the next tool call on.
 - After an undo that was killed, the next one cleans up. If files are still half exchanged,

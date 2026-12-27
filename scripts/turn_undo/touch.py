@@ -30,7 +30,8 @@ KEEP_TURNS = 50
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_ONLY = {"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch", "AskUserQuestion", "Agent", "Task"}
 ENDS = {"Stop", "StopFailure", "Interrupt", "SessionEnd"}
-MAX_TEXT, MAX_WORDS, MAX_MATCHES = 200_000, 3000, 200
+HELPERS = {"SubagentStart", "SubagentStop"}
+MAX_TEXT, MAX_MATCHES = 200_000, 2000
 QUOTED = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
 WORD = re.compile(r"(?:\\.|[^\s\"'`;|&()<>{}=,\[\]\\])+")
 ASSIGNED = re.compile(r"\b([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
@@ -42,7 +43,8 @@ TAKES_ALL = {"rm", "mv", "cp", "chmod", "chown", "sed", "in", "touch"}
 READERS = {"cat": (), "ls": (), "head": (), "tail": (), "wc": (), "grep": (), "stat": (), "pwd": (), "echo": (), "cd": (),
            "true": (), "rg": ("--pre", "--hostname-bin"), "git": ("--ou", "--ex", "--te")}
 GIT_READERS = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame"}
-SILENCED = re.compile(r"(?:(?<=\s)|(?<=^))(?:[012&]?>\s?/dev/null|2>&1)(?=[\s;|)]|$)")
+PLAIN = re.compile(r"[A-Za-z0-9 ._/:=@,+&|-]+")
+FINISHED = {"completed", "failed", "killed", "stopped"}
 
 
 class TooSlow(BaseException):
@@ -64,35 +66,19 @@ def until(moment: float):
 
 
 def only_reads(command: str) -> bool:
-    """Whether a shell command is made of known readers only. In doubt it is not."""
-    if len(command) > 5000 or any(sign in command for sign in ("`", "$(", "${", "$'", '$"', "\0")):
+    """Whether a shell command is one plain line of known readers, joined by && or |. Everything else may write."""
+    if not PLAIN.fullmatch(command):
         return False
-    import shlex
-    lexer = shlex.shlex(SILENCED.sub(" ", command), posix=True, punctuation_chars=";|&<>()\n")
-    lexer.whitespace, lexer.commenters, lexer.whitespace_split = " \t", "", True
-    parts: list = [[]]
-    try:
-        for word in lexer:
-            if word and not word.strip(";|&\n"):
-                parts.append([])
-            elif set(word) & set("<>()"):
-                if not word.strip(";|&<>()\n"):
-                    return False
-                parts[-1].append(word)
-            else:
-                parts[-1].append(word)
-    except ValueError:
-        return False
-    parts = [part for part in parts if part]
-    for program, *given in parts:
-        if program not in READERS or READERS[program] and any("$" in word or word.startswith(READERS[program]) for word in given):
+    for part in re.split(r"&&|\|", command):
+        program, *given = part.split() or [""]
+        if "&" in part or program not in READERS or READERS[program] and any(w.startswith(READERS[program]) for w in given):
             return False
         if program == "git":
             while given[:1] == ["-C"] or given[:1] == ["--no-pager"]:
                 given = given[2 if given[0] == "-C" else 1:]
             if not given or given[0] not in GIT_READERS:
                 return False
-    return bool(parts)
+    return True
 
 
 def root() -> str:
@@ -116,18 +102,19 @@ def repository(path: str) -> str:
         path = above
 
 
-def named(text: str, cwd: str, found: set) -> None:
+def named(text: str, cwd: str, found: set) -> bool:
     """Repositories around the paths that a command names.
 
     Folders named earlier count as starting points for later relative paths, because of
     `cd` and `git -C`. Variables are replaced when the command or the environment sets them.
-    Adds to `found` as it goes, so that a search that is cut off is not lost.
+    Adds to `found` as it goes, so that a search that is cut off is not lost. False: not all was looked at.
     """
-    text = text[:MAX_TEXT]
+    complete, text = len(text) <= MAX_TEXT, text[:MAX_TEXT]
     values = dict(os.environ)
     values.update((name, value.strip("\"'")) for name, value in ASSIGNED.findall(text))
     for _ in range(3):
-        text = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0])[:512], text)[:MAX_TEXT]
+        text = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0])[:512], text)
+        complete, text = complete and len(text) <= MAX_TEXT, text[:MAX_TEXT]
     words = [a or b for a, b in QUOTED.findall(text)] + [re.sub(r"\\(.)", r"\1", w) for w in WORD.findall(text)]
     words += [part for w in words if ":" in w for part in w.split(":")]
     bases, seen = [cwd], {"*", "**", "***"}
@@ -135,7 +122,7 @@ def named(text: str, cwd: str, found: set) -> None:
         before, star, _ = part.partition(" *")
         if star and TAKES_ALL & set(before.split()) and "*" in part.split():
             seen.discard("*")
-    for word in words[:MAX_WORDS]:
+    for word in words:
         word = os.path.expanduser(word) if word.startswith("~") else word
         if not word or word in seen or len(word) > 4096 or "\0" in word:
             continue
@@ -143,12 +130,17 @@ def named(text: str, cwd: str, found: set) -> None:
         for base in ([""] if word.startswith("/") else bases[-10:]):
             path = os.path.join(base, word)
             if any(c in word for c in "*?") and not os.path.lexists(path):
-                matches = []
+                matches, folders = [], set()
                 with contextlib.suppress(re.error, OSError):
                     for match in glob.iglob(path):
-                        matches.append(match)
+                        folder = os.path.dirname(match)
+                        if folder in folders and not os.path.isdir(match) and not os.path.islink(match):
+                            continue  # in the same repository as the one before
+                        folders.add(folder)
                         if len(matches) >= MAX_MATCHES:
+                            complete = False
                             break
+                        matches.append(match)
             elif os.path.lexists(path) or "/" in word:
                 matches = [path]
             else:
@@ -157,6 +149,7 @@ def named(text: str, cwd: str, found: set) -> None:
                 found |= around(match)
                 if len(matches) == 1 and os.path.isdir(match) and os.path.normpath(match) not in bases:
                     bases.append(os.path.normpath(match))
+    return complete
 
 
 def around(path: str) -> set:
@@ -191,10 +184,9 @@ def touched(event: dict) -> tuple:
                 temporary = tuple({"/tmp/", os.path.realpath(os.environ.get("TMPDIR") or "/tmp") + "/"})
                 return found, "" if found or path.startswith(temporary) else path, True
             found |= around(cwd)
-            named("\n".join(strings(given)), cwd, found)
+            return found, "", named("\n".join(strings(given)), cwd, found)
     except TooSlow:
         return found, "", False
-    return found, "", True
 
 
 # --- The session file ---------------------------------------------------------------
@@ -209,7 +201,7 @@ def load(path: str) -> dict:
             data = json.load(handle)
     except (OSError, ValueError):
         data = {}
-    data = {"turns": [], "current": None, "told": [], "paused": [], "slow": {}, **data}
+    data = {"turns": [], "current": None, "told": [], "paused": [], "slow": {}, "tasks": False, "helpers": [], "busy": [], **data}
     data["taken"] = []
     for name in sorted(glob.glob(glob.escape(path) + ".missed.*")):
         if name.endswith(".new"):
@@ -217,6 +209,10 @@ def load(path: str) -> dict:
         with contextlib.suppress(OSError, ValueError):
             with open(name) as handle:
                 missed = json.load(handle)
+            if "helper" in missed:
+                helper(data, *missed["helper"])
+                data["taken"].append(name)
+                continue
             turn = next((t for t in data["turns"] if t["n"] == missed["n"]), None) or next(iter(data["turns"][-1:]), None)
             if turn is None:
                 continue  # nothing to attach it to yet
@@ -228,6 +224,24 @@ def load(path: str) -> dict:
             turn.setdefault("late_ends", []).extend(missed.get("ends", []))
             turn["unchecked"] = turn.get("unchecked", 0) + missed.get("unchecked", 0)
     return data
+
+
+def helper(data: dict, name: str, agent: str) -> None:
+    """A subagent began or ended."""
+    data["helpers"] = [a for a in data["helpers"] if a != agent] + ([agent] if name != "SubagentStop" else [])
+
+
+def watch(data: dict, event: dict) -> bool:
+    """Take in what an event says about work beside the turn, and tell whether any may still be running."""
+    name, given, tasks = event.get("hook_event_name"), event.get("tool_input"), event.get("background_tasks")
+    if isinstance(tasks, list):
+        data["tasks"] = any(not isinstance(t, dict) or t.get("status") not in FINISHED and not only_reads(str(t.get("command", "")))
+                            for t in tasks if not (isinstance(t, dict) and name == "SubagentStop" and t.get("id") == event.get("agent_id")))
+    elif name == "PreToolUse" and (event.get("tool_name") == "Monitor" or isinstance(given, dict) and given.get("run_in_background")):
+        data["tasks"] = True  # until a list says otherwise
+    if event.get("agent_id") and (name in HELPERS or name == "PreToolUse"):
+        helper(data, name, str(event["agent_id"]))
+    return bool(data["tasks"] or data["helpers"])
 
 
 def put(name: str, data: dict) -> None:
@@ -287,25 +301,29 @@ def add_turn(data: dict, **more) -> dict:
 def handle(event: dict, tell) -> str:
     """Do what an event asks for. `tell` passes on what is known about the call, in case it is cut off."""
     name, session = str(event.get("hook_event_name", "")), str(event["session_id"])
-    if name != "PreToolUse" and (event.get("agent_id") or (name not in ENDS and name != "UserPromptSubmit")):
+    if name not in HELPERS and name != "PreToolUse" and (event.get("agent_id") or name not in {"UserPromptSubmit", *ENDS}):
         return ""
     path, key = session_path(session), str(event.get("prompt_id") or event.get("turn_id") or "")
     tops, outside, complete = touched(event) if name == "PreToolUse" else (set(), "", True)
     data = load(path)
     turn = current(data)
     if name == "PreToolUse":
+        was = data["tasks"], list(data["helpers"])
+        watch(data, event)
+        news = bool(tops) and was[0] != data["tasks"] or set(was[1]) != set(data["helpers"])
         if not complete:
             miss(session, turn and turn["n"], unchecked=1)
-        if turn and not tops - set(turn["folders"]) and (not outside or "outside" in data["told"]) or not (tops or outside):
+        if not news and (turn and not tops - set(turn["folders"]) and (not outside or "outside" in data["told"])
+                         or not (tops or outside)):
             return ""
         tell({"number": turn and turn["n"], "folders": sorted(tops - set(turn["folders"] if turn else ()))})
-    elif turn:
+    elif turn and name not in HELPERS:
         tell({"number": turn["n"], "ends": [top for top, number in turn["folders"].items() if number]})
     with until(START + SOFT), locked(path):
         data = load(path)
         data["session"] = session
         turn = current(data)
-        work, unsaved = [], ""
+        work, unsaved, running = [], "", watch(data, event)
         if name == "UserPromptSubmit":
             if turn:  # its end was never reported
                 work = [("end", top, number, {"late": True}) for top, number in turn["folders"].items()]
@@ -321,7 +339,7 @@ def handle(event: dict, tell) -> str:
                 turn = add_turn(data, key=key, late=True)
                 data["current"] = turn["n"]
             work = [("turn", top, None, {"n": turn["n"]}) for top in sorted(tops - set(turn["folders"]))] if tops else []
-        elif turn:
+        elif turn and name in ENDS:
             before = data["turns"][-2] if len(data["turns"]) > 1 else None
             if name == "Stop" and event.get("stop_hook_active") and turn.get("late") and before and before.get("key") == key:
                 # A hook had sent the agent straight back to work: that is still the same turn.
@@ -336,6 +354,14 @@ def handle(event: dict, tell) -> str:
             else:
                 work = [("end", top, number, {}) for top, number in turn["folders"].items()]
             data["current"] = None
+        if name != "PreToolUse":
+            ended, now = {top for _, top, *_ in work}, current(data)
+            work = [(kind, top, number, {**more, "busy": True} if running else more) for kind, top, number, more in work]
+            if running:  # what runs on may still change files
+                data["busy"] = sorted({*data["busy"], *ended})
+            else:
+                work += [("idle", top, None, {}) for top in data["busy"] if top not in ended and not (now and top in now["folders"])]
+                data["busy"] = [top for top in data["busy"] if top not in ended]
         problems = []
         signal.setitimer(signal.ITIMER_REAL, 0)  # from here on the jobs watch the time, so that this is written down
         if work:
@@ -343,7 +369,10 @@ def handle(event: dict, tell) -> str:
             for (kind, top, number, more), result in zip(work, undo.save_points(work, session, key, data["paused"], START + SOFT)):
                 if kind == "turn":
                     turn["folders"][top] = result.get("id")
-                if result.get("late"):
+                if kind == "idle":
+                    if not result or "id" in result:
+                        data["busy"].remove(top)
+                elif result.get("late"):
                     whose = turn if kind == "turn" else next(t for t in data["turns"] if t["folders"].get(top) == number)
                     whose.setdefault("late_folders" if kind == "turn" else "late_ends", []).append(top)
                     if kind == "end" and not more.get("late"):
@@ -432,6 +461,8 @@ def main() -> int:
     facts = [json.loads(line) for line in raw.split(b"\n")[:-1]]
     name, session = event.get("hook_event_name"), str(event["session_id"])
     message = facts[-1].get("message") if facts else None
+    if message is None and name in HELPERS:
+        miss(session, None, helper=[name, str(event.get("agent_id"))])
     if message is None and name in {"PreToolUse", "UserPromptSubmit", *ENDS} and not (event.get("agent_id") and name != "PreToolUse"):
         known = facts[0] if facts else {"number": None, "unchecked": 1} if name == "PreToolUse" else {}
         if known:
