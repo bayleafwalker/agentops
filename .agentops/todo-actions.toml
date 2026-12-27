@@ -1,0 +1,9 @@
+schema = "agentops-todo-actions/v1"
+
+[actions.update-tools]
+effect = "Installs the latest published release of each handled uv tool that is behind (actionq, auditctl, kctl, sprintctl), after asking once."
+way_back = "The script prints one command per tool that restores what was installed before."
+run = ["python3", "@/scripts/tool_updates.py", "go"]
+check = ["python3", "@/scripts/tool_updates.py", "check"]
+check_seconds = 180
+needs_terminal = true
