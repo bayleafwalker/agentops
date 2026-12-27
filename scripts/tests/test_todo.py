@@ -31,7 +31,7 @@ def world(tmp_path, monkeypatch):
     checkout = support.garden(tmp_path)
     (tmp_path / "bed").mkdir()
     for name in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "CODEX_SANDBOX", "AI_AGENT", "OPENCODE",
-                 "CLAUDE_CODE_SESSION_ID"):
+                 "CLAUDE_CODE_SESSION_ID", "WAYLAND_DISPLAY", "DISPLAY", "TMUX", "SSH_CONNECTION", "SSH_TTY"):
         monkeypatch.delenv(name, raising=False)
     owner = support.FakeOwner()
     config = Config(remotes=[str(tmp_path / "server") + "/"], workspace=tmp_path / "workspace", default_item=7)
@@ -422,7 +422,7 @@ def test_by_hand_asks_the_check_first(world):
 
 def test_by_hand_without_a_check_is_on_the_users_word(world):
     world.add(action=None, steps=[{"say": "Open the tap.", "run": "tap --open"}])
-    play = Screenplay(world).until("q quit").press("\r").until("NOT REVIEWED").until("|   tap --open").until("[h]")
+    play = Screenplay(world).until("q quit").press("\r").until("NOT REVIEWED").until("tap --open").until("[h]")
     assert "[d]" not in play.seen
     play.press("dh").until("on your word?").press("n").until("[h]").press("h")
     play.until("on your word?").press("y").until("Recorded as done.").press(" ").until("q quit").press("q").end()
@@ -816,3 +816,139 @@ def test_the_last_day_of_the_calendar_can_be_drawn_and_typed(world, zone):
     play = Screenplay(world, env={"TZ": zone}).until("q quit").press("\r").until("[q] back").press("s")
     play.until("> ").press("9999-12-31\r").until("Press a key").press(" ").until("[q] back").press("q").until("q quit")
     assert play.press("q").end() == 0
+
+
+LONG = ("gardenctl plan add --scope user spring-planting -e GARDEN_PROFILE=/srv/garden/plans/environment-record/profiles/"
+        "greenhouse-inbox-native-shared-by-everyone.json -- /srv/garden/plans/tools/bin/gardenctl operator-requests serve"
+        " --quiet")
+LINK = "https://garden.example.invalid/beds/" + "herbs-and-roses-" * 14 + "end"
+WIDTHS = [60, 80, 100, 200]
+
+
+def with_commands(world, *commands, **over):
+    steps = [{"say": f"Step {n}.", "run": command} for n, command in enumerate(commands, 1)]
+    assert world.add(**{"action": None, "steps": steps, "where": {"host": "-", "directory": str(world.bed)}, **over}) == 0
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_long_command_is_one_unbroken_line(world, width):
+    assert len(LONG) > 200
+    with_commands(world, LONG, check=LONG + " --check", way_back="Run " + LONG + " --undo", expected=f"See {LINK}.")
+    play = Screenplay(world, size=(70, width)).until("read again").press("\r").until("[q] back").press("qq")
+    assert play.end() == 0
+    page = play.seen.split("\x1b[H\x1b[2J")[2]
+    for exact in (LONG, LONG + " --check", "Run " + LONG + " --undo", LINK):
+        # On a line of its own, with the terminal's own wrapping on: only that can be selected whole.
+        assert f"\x1b[?7h\x1b[36m{exact}\x1b[0m\n" in page, exact
+
+
+def test_the_same_holds_when_it_is_printed(world, capsys):
+    with_commands(world, LONG, "tap --open")
+    capsys.readouterr()
+    for argv in (["show", "water-the-herbs"], ["--plain", "show", "water-the-herbs"]):
+        assert world.main(*argv) == 0
+        assert LONG in capsys.readouterr().out.splitlines()
+    assert world.main("show", "water-the-herbs", "--commands") == 0
+    out = capsys.readouterr()
+    assert out.out == f"{LONG}\ntap --open\n" and "NOT REVIEWED" in out.err
+
+
+def test_only_the_commands_that_can_be_trusted_to_look_right_are_printed(world, capsys):
+    with_commands(world, "tap --open", "tap\nReviewed: yes", "tap --\u043epen")
+    capsys.readouterr()
+    assert world.main("show", "water-the-herbs", "--commands") == 2
+    out = capsys.readouterr()
+    assert out.out == "tap --open\n" and "more than one line" in out.err and "U+043E" in out.err
+    page = screen.entry_lines(world.load()[0], 80)
+    assert "|   Reviewed: yes" in page and "|   tap --\\u043epen" in page
+
+
+@pytest.mark.parametrize("height", [18, 24])
+def test_pages_count_the_rows_of_a_wrapped_command(world, height):
+    with_commands(world, *(f"{LONG} --number={n}" for n in range(1, 7)))
+    play = Screenplay(world, size=(height, 60)).until("read again").press("\r").until("[q] back")
+    for key in " " * 30 + "b" * 30:
+        play.press(key).until("[q] back")
+    play.press("qq").end()
+    pages = play.seen.split("\x1b[H\x1b[2J")[2:-1]
+    for n in range(1, 7):
+        assert any(f"{LONG} --number={n}\x1b[0m" in page for page in pages[:31])
+    assert "Why" in pages[-1]
+    for page in pages:
+        rows = [re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", row) for row in page.split("\n")]
+        assert "NOT REVIEWED: an agent" in page and sum(max(-(-len(row) // 60), 1) for row in rows) <= height
+
+
+def stub(folder, name, body="cat"):
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text(f'#!/bin/sh\nprintf "%s " {name} "$@" >> {folder}/log\n{body} >> {folder}/log\n')
+    (folder / name).chmod(0o755)
+
+
+@pytest.mark.parametrize("env,log,says", [
+    ({"WAYLAND_DISPLAY": "w"}, "wl-copy ", "Copied to the clipboard."),
+    ({"DISPLAY": ":0"}, "xclip -selection clipboard ", "Copied to the clipboard."),
+    ({"TMUX": "t"}, "tmux load-buffer -w - ", "Copied to the tmux buffer"),
+    ({"WAYLAND_DISPLAY": "w", "SSH_CONNECTION": "s"}, "", "Copied, if your terminal allows it"),
+    ({"DISPLAY": ":0", "broken": "1"}, None, "Copied, if your terminal allows it"),
+])
+def test_copy_takes_the_way_that_works(world, tmp_path, env, log, says):
+    tools = tmp_path / "tools"
+    for name in ("wl-copy", "xclip", "tmux"):
+        stub(tools, name, "false" if env.get("broken") else "cat")
+    with_commands(world, LONG)
+    env = {**env, "PATH": f"{tools}:{os.environ['PATH']}"}
+    play = Screenplay(world, env=env).until("q quit").press("\r").until("[c] copy").press("c").until(says)
+    play.until(LONG).until("Press a key").press(" ").until("[q] back").press("qq").end()
+    if log is not None:
+        assert ((tools / "log").read_text() if log else "") == (log + LONG if log else "")
+    assert ("\x1b]52;c;" in play.seen) == ("if your terminal allows it;" in play.seen)
+
+
+def test_a_command_runs_in_the_terminal_after_one_question(world):
+    ask = "pwd; read -p 'Which bed? ' bed; echo \"wet: $bed\" | tee result; exit 3"
+    with_commands(world, "true", ask)
+    before = world.owner.calls.count("record-step-progress")
+    play = Screenplay(world).until("q quit").press("\r").until("[r] run a command").press("r").until("Which one?")
+    play.press("2\r").until("NOT REVIEWED").until(ask).until("[Enter] run it").press("\r")
+    play.until(str(world.bed)).until("Which bed?").press("roses\r").until("wet: roses").until("exit status 3")
+    play.until("Nothing is recorded").press(" ").until("The last command ended: exit status 3.").until("[q] back")
+    play.press("qq").end()
+    assert (world.bed / "result").read_text() == "wet: roses\n"
+    assert world.owner.calls.count("record-step-progress") == before and len(world.load()) == 1
+
+
+def test_ctrl_c_stops_the_command_and_not_the_list(world):
+    with_commands(world, "echo waiting; sleep 30")
+    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("[Enter] run it").press("\r")
+    play.until("waiting\n").press("\x03").until("The last command ended").press(" ").until("[q] back").press("qq")
+    assert play.end() == 0
+
+
+def test_no_command_runs_without_the_key_or_in_the_wrong_place(world):
+    mark = world.bed / "ran"
+    with_commands(world, f"touch {mark}")
+    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("[Enter] run it").press("x")
+    play.until("Nothing was run.").press(" ").until("[q] back").press("qq").end()
+    for where, says in (({"host": "garden-pi", "directory": "-"}, "belong on another machine"),
+                        ({"host": "-", "directory": str(world.bed / "gone")}, "does not exist here")):
+        with_commands(world, f"touch {mark}", where=where)
+        play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until(says)
+        play.press(" ").until("[q] back").press("qq").end()
+    with_commands(world, f"touch\n{mark}")
+    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("Not run: it has more than")
+    play.press(" ").until("[q] back").press("qq").end()
+    assert not mark.exists()
+
+
+def test_a_command_that_changed_while_it_was_read_does_not_run(world, monkeypatch):
+    mark = world.bed / "ran"
+    with_commands(world, f"touch {mark}")
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    entry = app.entries[0]
+    with_commands(world, f"touch {mark} --new")
+    monkeypatch.setattr(app.term, "key", lambda **_: "enter")
+    with pytest.raises(StoreError, match="changed"):
+        app.run_step(entry)
+    assert not mark.exists()
