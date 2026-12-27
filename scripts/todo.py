@@ -43,6 +43,7 @@ def _parser() -> argparse.ArgumentParser:
     show = commands.add_parser("show", help="one entry and how it ended")
     show.add_argument("key")
     show.add_argument("--command", type=int, dest="number", metavar="N", help="print only the Nth command, unreviewed")
+    show.add_argument("--commands", action="store_true", help="print only the commands, one per line, unreviewed")
     add = commands.add_parser("add", help="add or update an entry by its key")
     add.add_argument("file", help="JSON file with one entry, or - for stdin")
     add.add_argument("--again", default="", metavar="REASON", help="why a closed entry is needed again")
@@ -132,7 +133,8 @@ def interactive(store: Store, library: Library) -> int:
         return 130
 
 
-def show_one(store: Store, key: str, as_json: bool, number: int | None = None) -> int:
+def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
+             all_commands: bool = False) -> int:
     history = store.generations(key)
     if not history:
         raise StoreError("not-found", f"there is no entry with the key {key}")
@@ -150,6 +152,17 @@ def show_one(store: Store, key: str, as_json: bool, number: int | None = None) -
         print("todo: NOT REVIEWED, an agent wrote this command", file=sys.stderr)
         print(commands[number - 1])
         return 0
+    if all_commands:
+        print("todo: NOT REVIEWED, an agent wrote these commands", file=sys.stderr)
+        code = 0
+        for count, step in enumerate((s for s in entry.steps if s.get("run")), 1):
+            odd = text.odd_characters(step["run"])
+            if odd:
+                print(f"todo: command {count} is left out, it has {', '.join(odd)}", file=sys.stderr)
+                code = 2
+            else:
+                print(step["run"])
+        return code
     if as_json:
         _print_json({**entries.as_json(entry), "ending": end})
         return 0
@@ -227,7 +240,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "add":
             return add(store, library, args)
         if args.command == "show":
-            return show_one(store, args.key, args.json, args.number)
+            return show_one(store, args.key, args.json, args.number, args.commands)
         if args.command == "questions":
             return questions(store, args.json)
         if args.command == "answer":

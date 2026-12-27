@@ -102,6 +102,25 @@ def quote(value: object, width: int) -> list[str]:
     return ["| " + row for row in wrap(clean(value, multiline=True), width - 2)]
 
 
+_COPYABLE = re.compile(r"`([^`\n]+)`|(\S*/\S*)")
+
+
+def whole(value: object, rows: list[str]) -> list[str]:
+    """The commands, paths and links in a text that `rows` cut in two; each safe to show as it is."""
+    found: list[str] = []
+    for line in map(str.strip, str(value).split("\n")):
+        if re.search(r"^~?/|(?:^|\s)--?[A-Za-z]", line):  # a path, or it has options and so is a command itself
+            found.append(line)
+        else:
+            found += [m[1] or m[2].strip("`").rstrip(".,;:") for m in _COPYABLE.finditer(line)]
+    return [part for part in dict.fromkeys(found) if not odd_characters(part) and not any(part in r for r in rows)]
+
+
+def visible(command: str) -> str:
+    """Every character that is not plain ASCII written as its number."""
+    return "".join(c if c == "\n" or " " <= c <= "~" else f"\\u{ord(c):04x}" for c in command)
+
+
 def odd_characters(command: str) -> list[str]:
     """What a reader cannot see or could mistake in a command."""
     found = [f"U+{ord(c):04X}" for c in dict.fromkeys(command) if c != "\n" and not " " <= c <= "~"]

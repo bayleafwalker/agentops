@@ -25,16 +25,31 @@ Open an entry with its number or Enter, then:
 | Key | What happens |
 | --- | --- |
 | `d` | Checks that it is still needed, shows exactly what will run and where, runs it when you press Enter, checks the result and records it. For a decision: choose an option or type your own answer. |
+| `1` to `6` | On a decision: choose that option. It asks before it records. |
 | `h` | You did it by hand. The check runs. Without a check it asks for your word, and records that it was not checked. |
-| `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason. |
-| `a` | Ask a question. The answer appears at the same entry. |
-| `c` | Copy one command without marks. A command with unusual characters, several lines or a long gap is not copied. `agentops todo show KEY --command 1` prints one instead. |
+| `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason; it asks before it drops the entry. |
+| `a` | Ask a question; a paste may have several lines. The answer appears at the same entry. |
+| `c` | Copy one command, chosen by number if there are several. It uses `wl-copy`, `xclip`, tmux or the terminal itself (OSC 52) and says which of these it cannot be sure of. |
+| `r` | Run one command here: it shows the exact command, asks once, and runs it with `bash` in the entry's directory, in your terminal. Then it shows the exit status. It records nothing; use `h` when the entry is done. |
 
 Rows that start with `|` hold text from agents, repositories or programs. The
 other rows are the tool's own. A long entry turns pages with space and `b`.
 
-`d` is there only for a reviewed action. Other commands are text to copy, marked
-NOT REVIEWED. A failed attempt stays on the list with what went wrong. It is
+A command is one unbroken line without a mark, in its own colour, so that you can
+select it with the mouse. Your terminal may wrap it. The row above names it, and if it
+is long the row below says that it ends there. A path, link or command inside another
+text is repeated in this way if the rows cut it. A command with characters other than
+plain ASCII, several lines or a long gap can mislead the eye: it is framed with those
+characters written as numbers, and is neither copied nor run.
+
+`agentops todo show KEY --commands` prints only the commands, one per line;
+`--command 1` prints one.
+
+`d` is there only for a reviewed action. Other commands are marked NOT REVIEWED.
+`r` runs them with all your rights, just as if you had pasted them, so read them
+first. It refuses if the entry names another machine or changed in the meantime.
+
+A failed attempt with `d` stays on the list with what went wrong. It is
 never recorded as done.
 
 When the list opens, and with `r`, it fetches the reviewed actions again and runs
@@ -174,7 +189,8 @@ max = 10
   for getting there. Interpreters, and programs that a script calls, come from your
   `PATH`.
 - Text from requests is shown without escape sequences, control characters or
-  invisible characters, and every row of it starts with `|`. It can still say
+  invisible characters, and every row of it starts with `|`, except the unbroken lines
+  to copy. It can still say
   something untrue, or use letters that look like others in a title or a reason.
 - Acting needs a real terminal, and a session that is marked as an agent's is
   refused. This stops accidents and non-interactive callers. It does not stop a
