@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Take back the file changes of one agent turn, shell commands included: `agentops undo`.
 
-  agentops undo list               turns in this folder that can be taken back
+  agentops undo list               turns that can be taken back
   agentops undo turn [ID]          show what would change, ask, then put the files back
-  agentops undo hook               save point from a Claude Code or Codex hook (JSON on stdin)
+  agentops undo prune              remove old save points now (happens by itself)
 
-Two hooks record the folder before a turn and after it. Taking a turn back changes only
-the files that differ between the two, and only while they are still as the turn left
-them; a file that somebody changed later stops the whole undo with the reason. An undo is
+In a repository this is about that folder. Elsewhere it is about sessions and all the
+repositories a turn worked in; SESSION:N means that everywhere.
+
+Hooks record a repository before a turn first touches it and at the end of the turn.
+Taking a turn back changes only the files that differ between the two, and only while they
+are still as the turn left them; a file that somebody changed later stops the whole undo with the reason. An undo is
 recorded the same way, so it can be taken back too.
 
 Git's history, branches, stash and remotes are never changed. Ignored files, files that
@@ -15,8 +18,8 @@ look like secrets, files over 10 MB and nested repositories are never copied, so
 not covered. Save points are plain files under ~/.local/state/agentops/undo (or
 $XDG_STATE_HOME; $AGENTOPS_UNDO_HOME overrides both), readable by this login only.
 
-Exit status: 0 done or nothing to do, 1 failed (nothing changed), 2 usage, 3 no such
-turn, 5 refused or changed since the preview, 75 another save or undo is running.
+Exit status: 0 done or nothing to do, 1 failed (the message says what changed, if anything),
+2 usage, 3 no such turn, 5 refused or changed since the preview, 75 another save or undo is running.
 
 Details: docs/runbooks/undo.md
 """
@@ -40,6 +43,8 @@ import time
 import zlib
 from pathlib import Path
 
+from turn_undo import touch
+
 MAX_FILE = 10 * 1024 * 1024  # a larger file is left out
 MAX_NEW = 100 * 1024 * 1024  # bytes one save point may add
 MAX_FOLDER_FILES = 1000  # new files in one folder before the folder is left out
@@ -54,8 +59,9 @@ STAGE = ".agentops-undo-"
 KEPT = "edited-"
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 SEALED = "goes through the Git filter"
-NOT_COVERED = ("Never taken back: commits, branches, pushes, messages, databases, running programs, "
-               "files outside this folder and files Git ignores.")
+NOT_COVERED = ("Covered are repositories that the agent's own commands and edits named, from that moment on; "
+               "what a script changes elsewhere is not seen.\nNever taken back: commits, branches, pushes, messages, databases, running programs, "
+               "files outside Git working folders and files Git ignores.")
 
 SECRET_NAME = re.compile(
     r"""^\.env([-_.].+|rc)?$|\.env$|\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|age|tfvars|tfstate|keytab|ovpn|pkcs12)$|\.tfstate\.
@@ -173,10 +179,7 @@ class Repo:
 # --- The store ----------------------------------------------------------------------
 
 def store_root() -> Path:
-    base = os.environ.get("AGENTOPS_UNDO_HOME")
-    if base:
-        return Path(base)
-    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "agentops/undo"
+    return Path(touch.root())
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -368,10 +371,10 @@ def prune_all(now: float | None = None) -> None:
             smaller = store.sweep(store.groups())
             held[number] = (store, smaller, groups)
             total += smaller - size
-    for notice in store_root().glob("notices/*"):
+    for old in store_root().glob("sessions/*"):
         with contextlib.suppress(OSError):
-            if notice.stat().st_mtime < now - UNDO_DAYS * 86400:
-                notice.unlink()
+            if old.stat().st_mtime < now - UNDO_DAYS * 86400:
+                old.unlink()
 
 
 def prune_soon() -> None:
@@ -733,7 +736,10 @@ class Turn:
         ends = [s for s in saves if s.get("of") == self.id]
         self.notes: list[str] = []
         self.last = ends[-1] if ends else None
-        if self.kind == "turn" and len(ends) > 1:
+        if self.last and self.last.get("late"):
+            self.notes.append("The end was only recorded with the next message, so changes up to then are included, "
+                              "also by you or a program.")
+        elif self.kind == "turn" and len(ends) > 1:
             self.notes.append("The agent went on after its first stop; changes made in between are included.")
         self.repair = self.kind == "undo" and "complete" not in first
         if self.repair:
@@ -764,19 +770,11 @@ class Turn:
                                and s.get("complete")), None)
 
 
-def find_turn(saves: list[dict], wanted: int | None, session: str | None) -> Turn:
-    starts = [s for s in saves if s["kind"] in ("turn", "undo") and (not session or s["session"].startswith(session))]
-    if wanted is None:
-        for s in reversed(starts):
-            turn = Turn(saves, s)
-            if s["kind"] == "turn" and not still_undone(saves, turn):
-                return turn
-        raise Refused("no turn is recorded in this folder", "save points come from the hooks, and only from now on",
-                      "see docs/runbooks/undo.md for the setting", code=3)
-    for s in starts:
-        if s["id"] == wanted:
+def find_turn(saves: list[dict], wanted: int) -> Turn:
+    for s in saves:
+        if s["id"] == wanted and s["kind"] in ("turn", "undo"):
             return Turn(saves, s)
-    raise Refused(f"no turn {wanted} in this folder", fix="agentops undo list", code=3)
+    raise Refused(f"no turn {wanted} in this folder", "it never was, or it was removed by age", "agentops undo list", code=3)
 
 
 def cut_off(saves: list[dict]) -> int | None:
@@ -965,10 +963,14 @@ class Plan:
         return [("Change back", put), ("Bring back", back), ("Remove", gone), ("Staged state only", staged),
                 ("Can't be taken back", self.stays), ("Not covered", self.uncovered), ("Stops the undo", self.blocked)]
 
-    def render(self, everything: bool = False) -> str:
+    @property
+    def silent(self) -> bool:
+        return self.empty and not (self.blocked or self.stays or self.uncovered)
+
+    def render(self, everything: bool = False, alone: bool = True) -> str:
         first = self.turn.first
         what = f"Turn {self.turn.id}" if self.turn.kind == "turn" else f"Undo {self.turn.id} (of {first.get('target')})"
-        lines = [f"{what}, session {short(first['session'])}, {ago(first['time'])}, in {show(self.repo.top)}", ""]
+        lines = [show(self.repo.top)] if not alone else [f"{what}, session {short(first['session'])}, {ago(first['time'])}, in {show(self.repo.top)}", ""]
         for title, paths in self.groups():
             if not paths:
                 continue
@@ -983,7 +985,8 @@ class Plan:
                                                  else ": the files are already as they were before."))
         if self.already:
             lines.append(f"Already as before: {self.already}")
-        return "\n".join(lines + [""] + self.notes + [NOT_COVERED])
+        notes = self.notes + ([NOT_COVERED] if alone else [])
+        return "\n".join(lines + [""] * bool(notes) + notes)
 
     def data(self) -> dict:
         names = ("change_back", "bring_back", "remove", "staged_only", "cannot_take_back", "not_covered", "stops")
@@ -1329,146 +1332,330 @@ def iso(when: float) -> str:
 
 # --- Commands -----------------------------------------------------------------------
 
-def cmd_hook(_args) -> int:
-    """Never stops a turn: any failure is one message per session, and exit 0."""
-    try:
-        event = json.load(sys.stdin)
-        name, session = str(event.get("hook_event_name", "")), str(event["session_id"])
-    except (ValueError, KeyError, AttributeError):
-        return 0
-    begins = name == "UserPromptSubmit"
-    if event.get("agent_id") or not (begins or name in ("Stop", "StopFailure", "Interrupt", "SessionEnd")):
-        return 0
-    key = str(event.get("prompt_id") or event.get("turn_id") or "")
-    notice = store_root() / "notices" / hashlib.sha256(session.encode()).hexdigest()[:16]
-    try:
-        told = json.loads(notice.read_bytes())
-    except (OSError, ValueError):
-        told = {"told": [], "paused": []}
-    problem = ""
+def save_points(work: list[tuple], session: str, key: str, paused: list[str]) -> list[dict]:
+    """Do the hook's jobs, several folders at the same time."""
+    results: list[dict] = []
+    if len(work) == 1:
+        return [save_point(*work[0], session, key, paused)]
+    for start in range(0, len(work), 16):
+        children = []
+        for job in work[start:start + 16]:
+            readable, writable = os.pipe()
+            child = os.fork()
+            if not child:
+                try:
+                    os.write(writable, json.dumps(save_point(*job, session, key, paused)).encode())
+                finally:
+                    os._exit(0)
+            os.close(writable)
+            children.append((child, readable))
+        for child, readable in children:
+            with os.fdopen(readable, "rb") as handle:
+                raw = handle.read()
+            os.waitpid(child, 0)
+            results.append(json.loads(raw) if raw else {"problem": "saving failed"})
+    return results
+
+
+def save_point(kind: str, top: str, number: int | None, more: dict, session: str, key: str, paused: list[str]) -> dict:
+    """One save point: before a turn touches this folder, or at the turn's end."""
+    begins, result, store = kind == "turn", {}, Store(top)
 
     def too_slow(*_):
         raise TooSlow
 
     signal.signal(signal.SIGALRM, too_slow)
-    folder = ""
-    store = None
     try:
         signal.setitimer(signal.ITIMER_REAL, HOOK_SECONDS)
-        # A turn may end in another folder than it began; its end belongs to the first.
-        repo = Repo(str((not begins and told.get("folder")) or event.get("cwd") or os.getcwd()))
-        folder = repo.top
-        store = Store(folder)
-        if folder in told["paused"]:
-            raise Refused(f"saving took over {HOOK_SECONDS} seconds, so it is off for this folder in this session")
-        with store.locked():
-            IndexLock(repo, store).clear()
-            if shutil.disk_usage(store.dir).free < MIN_FREE:
-                raise Refused("the disk is almost full")
-            if begins:
-                store.save(Scanner(repo, store, write=True).scan(), kind="turn", session=session, key=key)
-                if told.get("folder") != folder:
-                    told["folder"] = folder
-                    write_atomic(notice, json.dumps(told).encode())
-            else:
-                saves = store.saves()
-                mine = [s for s in saves if s["kind"] in ("turn", "blind") and s["session"] == session]
-                ended = bool(mine) and any(s.get("of") == mine[-1]["id"] for s in saves)
-                if mine and mine[-1]["kind"] == "blind":
-                    store.mark("blind-end", session)
-                # A second stop counts when a hook had sent the agent back to work. A late one
-                # would add what the person did since the first.
-                elif mine and mine[-1]["key"] == key and (not ended or event.get("stop_hook_active")):
-                    store.save(Scanner(repo, store, write=True).scan(), kind="end", of=mine[-1]["id"], session=session)
+        if top not in paused and (begins or number):
+            repo = Repo(top)
+            with store.locked():
+                IndexLock(repo, store).clear()
+                if shutil.disk_usage(store.dir).free < MIN_FREE:
+                    raise Refused("the disk is almost full")
+                if more.get("instead"):
+                    store.drop(more.pop("instead"))
+                fields = {"key": key} if begins else {"of": number}
+                state = Scanner(repo, store, write=True).scan()
+                return {"id": store.save(state, kind=kind, session=session, **fields, **more)["id"]}
     except Refused as exc:
-        problem = str(exc)
+        result = {"problem": str(exc)}
     except TooSlow:
-        problem = f"saving took over {HOOK_SECONDS} seconds, so it is off for this folder in this session"
-        told["paused"].append(folder)
+        result = {"problem": f"saving took over {HOOK_SECONDS} seconds, so it is off for this folder in this session",
+                  "pause": True}
     except Exception as exc:  # the turn matters more than its save point
-        problem = getattr(exc, "strerror", None) or type(exc).__name__
+        result = {"problem": getattr(exc, "strerror", None) or type(exc).__name__}
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-    prune_soon()
-    if problem and store:
-        with contextlib.suppress(Refused, OSError), store.locked():
-            store.mark("blind" if begins else "blind-end", session)
-    if problem and problem not in told["told"]:
-        told["told"].append(problem)
-        with contextlib.suppress(OSError):
-            write_atomic(notice, json.dumps(told).encode())
-        print(json.dumps({"systemMessage": f"agentops undo: this turn can't be taken back: {problem}."}))
-    return 0
+    with contextlib.suppress(Refused, OSError), store.locked():
+        store.mark("blind" if begins else "blind-end", session)
+    return result
+
+
+def here() -> Repo | None:
+    try:
+        return Repo(os.getcwd())
+    except Refused as exc:
+        if "not a Git" in str(exc):
+            return None
+        raise
+
+
+def sessions(wanted: str | None) -> list[dict]:
+    found = [touch.load(str(p)) for p in store_root().glob("sessions/*.json")]
+    return [d for d in found if d.get("session") and d["session"].startswith(wanted or "")]
+
+
+def reference(data: dict, turn: dict) -> str:
+    return f"{data['session'][:8]}:{turn['n']}"
+
+
+def taken_back(turn: dict) -> bool:
+    """Whether every folder of a session's turn is back as it was."""
+    numbers = [(top, n) for top, n in turn["folders"].items() if n]
+    for top, number in numbers:
+        saves = Store(top).saves()
+        first = next((s for s in saves if s["id"] == number), None)
+        if first is None or not still_undone(saves, Turn(saves, first)):
+            return False
+    return bool(numbers)
+
+
+class Look:
+    """Counts what a turn changed; reads each folder's present state at most once."""
+
+    def __init__(self):
+        self.now: dict[str, View] = {}
+
+    def files(self, top: str, number: int | None) -> int | None:
+        try:
+            repo, store = Repo(top), Store(top)
+            turn = find_turn(store.saves(), number or 0)
+            if turn.last is None and top not in self.now:
+                self.now[top] = View(repo, Scanner(repo, store, write=False).scan())
+            last = View(repo, store.state(turn.last)) if turn.last else self.now[top]
+            return len(differing(View(repo, store.state(turn.first)), last))
+        except (Refused, OSError):
+            return None
 
 
 def cmd_list(args) -> int:
-    repo = Repo(os.getcwd())
-    store = Store(repo.top)
-    saves = store.saves()
-    starts = [s for s in saves if s["kind"] in ("turn", "undo") and (not args.session or s["session"].startswith(args.session))]
-    shown = starts[::-1] if args.all else starts[::-1][:args.limit]
-    now = None
-    rows = []
-    for first in shown:
-        turn = Turn(saves, first)
-        try:
-            if turn.last is None and now is None:
-                now = View(repo, Scanner(repo, store, write=False).scan())
-            last = View(repo, store.state(turn.last)) if turn.last else now
-            files: int | None = len(differing(View(repo, store.state(first)), last))
-        except Refused:
-            files = None
-        rows.append({"id": turn.id, "kind": turn.kind, "target": first.get("target"), "time": iso(first["time"]),
-                     "session": first["session"], "files": files, "end_recorded": bool(turn.last),
-                     "taken_back_by": turn.undone_by if still_undone(saves, turn) else None,
-                     "_ago": ago(first["time"])})
+    repo, look = None if args.everywhere else here(), Look()
+    if repo:
+        saves = Store(repo.top).saves()
+        starts = [s for s in saves if s["kind"] in ("turn", "undo") and s["session"].startswith(args.session or "")][::-1]
+        shown = starts if args.all else starts[:args.limit]
+        rows = []
+        for first in shown:
+            turn = Turn(saves, first)
+            rows.append({"id": turn.id, "kind": turn.kind, "target": first.get("target"), "time": first["time"],
+                         "session": first["session"], "files": look.files(repo.top, turn.id), "end_recorded": bool(turn.last),
+                         "taken_back_by": turn.undone_by if still_undone(saves, turn) else None})
+    else:
+        starts = sorted(((t["time"], d, t) for d in sessions(args.session) for t in d["turns"] if t["folders"]),
+                        key=lambda row: -row[0])
+        shown = starts if args.all else starts[:args.limit]
+        rows = []
+        for when, data, turn in shown:
+            counts = {top: look.files(top, number) for top, number in turn["folders"].items()}
+            rows.append({"id": reference(data, turn), "kind": "undo" if turn.get("undo_of") else "turn",
+                         "target": turn.get("undo_of"), "time": when, "session": data["session"],
+                         "files": None if None in counts.values() else sum(counts.values()), "folders": counts,
+                         "taken_back": taken_back(turn)})
+    hidden = len(starts) - len(shown)
     if args.json:
-        rows = [{k: v for k, v in r.items() if k[0] != "_"} for r in rows]
-        print(json.dumps({"schema": "agentops.undo-list/v1", "folder": repo.top, "turns": rows,
-                          "hidden": len(starts) - len(shown)}))
+        print(json.dumps({"schema": "agentops.undo-list/v1", "folder": repo.top if repo else None,
+                          "turns": [{**r, "time": iso(r["time"])} for r in rows], "hidden": hidden}))
         return 0
     if not rows:
-        print("No turn is recorded in this folder. Save points come from the hooks: docs/runbooks/undo.md")
+        print(f"No turn is recorded {'in this folder' if repo else 'here'}. Save points come from the hooks: docs/runbooks/undo.md")
         return 0
-    print(f"{'ID':>5}  {'WHEN':<12} {'SESSION':<9} {'FILES':>5}  WHAT")
+    wide = 5 if repo else 12
+    print(f"{'ID':>{wide}}  {'WHEN':<12} {'SESSION':<9} {'FILES':>5}  WHAT")
     for r in rows:
         what = "turn" if r["kind"] == "turn" else f"undo of {r['target']}"
-        what += f", taken back by {r['taken_back_by']}" if r["taken_back_by"] else ""
+        if r.get("taken_back_by") or r.get("taken_back"):
+            what += ", taken back" + (f" by {r['taken_back_by']}" if repo else "")
+        if not repo:
+            named = [show(os.path.basename(top)) + ("" if count else " (?)" if count is None else " (unchanged)")
+                     for top, count in r["folders"].items()]
+            what += " in " + ", ".join(named[:4]) + (f" and {len(named) - 4} more" if len(named) > 4 else "")
         files = "?" if r["files"] is None else r["files"]
-        print(f"{r['id']:>5}  {r['_ago']:<12} {short(r['session']):<9} {files:>5}  {what}")
-    if len(starts) > len(shown):
-        print(f"… {len(starts) - len(shown)} older ones hidden (--all)")
+        print(f"{r['id']:>{wide}}  {ago(r['time']):<12} {short(r['session']):<9} {files:>5}  {what}")
+    if hidden:
+        print(f"… {hidden} older ones hidden (--all)")
     print("next: agentops undo turn ID")
     return 0
 
 
+class Job:
+    """One turn to take back: in one folder, or a session's turn in all its folders."""
+
+    def __init__(self, folders: dict[str, int | None], data: dict | None = None, turn: dict | None = None):
+        self.folders, self.data, self.turn = folders, data, turn
+        self.name = reference(data, turn) if data else str(next(iter(folders.values())))
+        self.plans: list[Plan] = []
+        self.chosen: dict[str, tuple[list[str], list[str]]] = {}
+
+    def prepare(self, only: list[str], leave: list[str]) -> None:
+        self.unsaved = [top for top, number in self.folders.items() if not number]
+        for top, number in self.folders.items():
+            mine, not_mine = self._inside(top, only), self._inside(top, leave)
+            if not number or (self.data and (only and not mine or "." in not_mine)):
+                continue
+            self.chosen[top] = mine, not_mine
+            try:
+                self.plans.append(self._plan(top, number, mine, not_mine))
+            except Refused as exc:
+                if self.data:
+                    raise Refused(f"{show(top)}: {exc}", exc.why, exc.fix or f"leave it out with --except {shlex.quote(top)}",
+                                  exc.code) from None
+                raise
+
+    def _inside(self, top: str, paths: list[str]) -> list[str]:
+        """Chosen paths relative to this folder; those of other folders only count when it is alone."""
+        found = []
+        for path in paths:
+            full = os.path.normpath(os.path.join(os.path.realpath(os.getcwd()), path))
+            inner = os.path.relpath(full, os.path.realpath(top))
+            if not inner.startswith("../") and inner != ".." or not self.data:
+                found.append(inner)
+            elif (os.path.realpath(top) + "/").startswith(full + "/"):
+                found.append(".")
+        return found
+
+    def _plan(self, top: str, number: int, only: list[str], leave: list[str]) -> Plan:
+        repo, store = Repo(top), Store(top)
+        if not store.dir.exists():
+            find_turn([], number)
+        with store.locked():
+            broken = settle(repo, store)
+            if broken and (self.data or number != broken):
+                raise Refused("an earlier undo was cut off halfway", "some files may be missing until it is taken back",
+                              ("" if here() and here().top == repo.top else f"cd {shlex.quote(top)} && ")
+                              + f"agentops undo turn {broken}")
+            turn = find_turn(store.saves(), number)
+            plan = Plan(repo, store, turn, Scanner(repo, store, write=False).scan(), only, leave)
+        if not self.data:
+            for data in sessions(turn.first["session"]):
+                for t in data["turns"]:
+                    if t["folders"].get(top) == number and len(t["folders"]) > 1:
+                        plan.notes.append(f"This turn also worked in {len(t['folders']) - 1} other folder(s): "
+                                          f"`agentops undo turn {reference(data, t)}` takes back all.")
+        return plan
+
+    @property
+    def blocked(self) -> int:
+        return sum(len(p.blocked) for p in self.plans)
+
+    @property
+    def empty(self) -> bool:
+        return all(p.empty for p in self.plans)
+
+    def code(self) -> str:
+        if not self.data:
+            return self.plans[0].code()
+        return hashlib.sha256("".join(p.repo.top + p.code() for p in self.plans).encode(errors="surrogateescape")).hexdigest()[:8]
+
+    def show(self, args) -> None:
+        if not self.data:
+            print(json.dumps(self.plans[0].data()) if args.json else self.plans[0].render(args.all))
+        elif args.json:
+            print(json.dumps({"schema": "agentops.undo-group/v1", "turn": self.name, "confirm": self.code(),
+                              "folders": [p.data() for p in self.plans], "not_saved": self.unsaved}))
+        else:
+            what = f"Undo {self.name} (of {self.turn['undo_of']})" if self.turn.get("undo_of") else f"Turn {self.name}"
+            print(f"{what}, {ago(self.turn['time'])}, {len(self.folders)} folder(s)\n")
+            for plan in self.plans:
+                if not plan.silent:
+                    print(plan.render(args.all, alone=False) + "\n")
+            for title, tops in (("Nothing changed in", [p.repo.top for p in self.plans if p.silent]),
+                                ("Could not be saved, so not covered", self.unsaved)):
+                if tops:
+                    print(f"{title}: {', '.join(show(t) for t in tops)}")
+            print(NOT_COVERED)
+
+    def apply(self) -> tuple[list[tuple[Plan, dict, str]], tuple[Plan, Refused | None] | None]:
+        """Folder by folder. Stops at the first that fails; what is done before stays done."""
+        done: list[tuple[Plan, dict, str]] = []
+        for old in self.plans:
+            if old.empty:
+                continue
+            try:
+                with old.store.locked():
+                    plan, record, trouble = apply(old.repo, old.store, old.turn, *self.chosen[old.repo.top], old.code())
+                    if record:
+                        done.append((plan, record, trouble))
+                        with contextlib.suppress(OSError, Refused):
+                            clear_stages(old.repo, old.store)
+            except Refused as exc:
+                return done, (old, exc)
+            except OSError as exc:
+                return done, (old, Refused(exc.strerror or str(exc), code=1))
+            if not record:
+                return done, (plan, None)
+        return done, None
+
+    def note(self, done: list[tuple]) -> str:
+        """Enter a session-wide undo in the session's list, so that it can be taken back as one."""
+        path = touch.session_path(self.data["session"])
+        with touch.locked(path):
+            data = touch.load(path)
+            turn = touch.add_turn(data, undo_of=self.turn["n"])
+            turn["folders"] = {plan.repo.top: record["id"] for plan, record, _ in done}
+            touch.write(path, data)
+        return reference(data, turn)
+
+
+def jobs(args):
+    """The turn that was asked for, or the candidates for "the latest", newest first."""
+    wanted = args.id or ""
+    if wanted.isdigit():
+        yield Job({Repo(os.getcwd()).top: int(wanted)})
+        return
+    if wanted:
+        session, _, number = wanted.rpartition(":")
+        if not session or not number.isdigit():
+            raise Refused(f"{show(wanted)} is not a turn", fix="agentops undo list", code=2)
+        found = [(d, t) for d in sessions(session) for t in d["turns"] if t["n"] == int(number) and t["folders"]]
+        if len(found) != 1:
+            raise Refused(f"no turn {show(wanted)}" if not found else f"{show(wanted)} fits several sessions",
+                          fix="agentops undo list --everywhere", code=3)
+        yield Job(dict(found[0][1]["folders"]), *found[0])
+        return
+    repo = here()
+    if repo:
+        saves = Store(repo.top).saves()
+        for first in reversed(saves):
+            if first["kind"] == "turn" and first["session"].startswith(args.session or "") \
+                    and not still_undone(saves, Turn(saves, first)):
+                yield Job({repo.top: first["id"]})
+        return
+    for _, _, data, turn in sorted(((-t["time"], n, d, t) for n, d in enumerate(sessions(args.session)) for t in d["turns"]
+                                    if t["folders"] and not t.get("undo_of")), key=lambda row: row[:2]):
+        if not taken_back(turn):
+            yield Job(dict(turn["folders"]), data, turn)
+
+
 def cmd_turn(args) -> int:
-    repo = Repo(os.getcwd())
-    store = Store(repo.top)
-    if not store.dir.exists():
-        find_turn([], args.id, None)
-
-    def inside(path: str) -> str:
-        full = os.path.normpath(os.path.join(os.path.realpath(os.getcwd()), path))
-        return os.path.relpath(full, os.path.realpath(repo.top))
-
-    only, leave = [inside(p) for p in args.only], [inside(p) for p in args.leave]
-    with store.locked():
-        broken = settle(repo, store)
-        saves = store.saves()
-        if broken and args.id != broken:
-            raise Refused("an earlier undo was cut off halfway", "some files may be missing until it is taken back",
-                          f"agentops undo turn {broken}")
-        turn = find_turn(saves, args.id, args.session)
-        plan = Plan(repo, store, turn, Scanner(repo, store, write=False).scan(), only, leave)
-    if not args.confirm or plan.blocked or plan.empty:
-        print(json.dumps(plan.data()) if args.json else plan.render(args.all))
-    if plan.blocked:
+    job = None
+    for job in jobs(args):
+        job.prepare(args.only, args.leave)
+        if args.id or job.blocked or not job.empty:
+            break  # "the latest" means the latest that changed something
+    if job is None:
+        raise Refused("no turn is recorded " + ("in this folder" if here() else "here"),
+                      "save points come from the hooks, and only from now on", "see docs/runbooks/undo.md for the setting", code=3)
+    if not job.plans:
+        raise Refused(f"no folder of turn {job.name} is left to take back", code=3)
+    if not args.confirm or job.blocked or job.empty:
+        job.show(args)
+    if job.blocked:
         args.json = False  # the plan already says it
-        raise Refused("nothing was changed: " + ("something stops this undo" if len(plan.blocked) == 1
-                                                 else f"{len(plan.blocked)} things stop this undo"),
+        raise Refused("nothing was changed: " + ("something stops this undo" if job.blocked == 1
+                                                 else f"{job.blocked} things stop this undo"),
                       fix="take back later turns first, or leave files out with --except PATH")
-    if plan.empty or args.dry_run:
+    if job.empty or args.dry_run:
         return 0
     code = args.confirm
     if not code:
@@ -1476,38 +1663,65 @@ def cmd_turn(args) -> int:
             if not args.json:
                 chosen = "".join(f" {flag} {shlex.quote(p)}" for flag, given in (("--only", args.only), ("--except", args.leave))
                                  for p in given)
-                print(f"\nnext: agentops undo turn {turn.id}{chosen} --confirm {plan.code()}")
+                print(f"\nnext: agentops undo turn {job.name}{chosen} --confirm {job.code()}")
             return 0
         if input("\nPut the files back? This can be undone. [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing was changed.")
             return 0
-        code = plan.code()
+        code = job.code()
+    if code != job.code():
+        job.show(args)
+        args.json = False
+        raise Refused("nothing was changed: the folder is not as it was at the preview",
+                      fix=f"read the new preview above, then use --confirm {job.code()}")
 
     def stop(*_):
         raise KeyboardInterrupt
 
-    with signals(stop), store.locked():
-        plan, record, trouble = apply(repo, store, turn, only, leave, code)
-        if record:
-            args.done = True
-            with contextlib.suppress(OSError, Refused):
-                clear_stages(repo, store)
+    with signals(stop):
+        done, failed = job.apply()
+        args.done = bool(done)
+        number = str(done[0][1]["id"]) if done else ""
+        if done and job.data:
+            try:
+                number = job.note(done)
+            except OSError:
+                number = ""
+        if done:
+            report(args, job, done, number)
     prune_soon()
-    if record is None:
-        print(json.dumps(plan.data()) if args.json else plan.render(args.all))
+    if failed:
+        plan, exc = failed
+        exc = exc or Refused("the folder is not as it was at the preview", code=5)
+        if not done:
+            if not exc.args[0].startswith(("the undo", "nothing")):
+                exc = Refused(f"nothing was changed: {exc}", exc.why, exc.fix or f"agentops undo turn {job.name}", exc.code)
+            raise exc
         args.json = False
-        raise Refused("nothing was changed: the folder is not as it was at the preview",
-                      fix=f"read the new preview above, then use --confirm {plan.code()}")
-    if args.json:
-        print(json.dumps({"schema": "agentops.undo-receipt/v1", "turn": turn.id, "undo": record["id"],
-                          "files": len(plan.wt), "staged": len(plan.idx), "cannot_take_back": sorted(plan.stays), "trouble": trouble}))
-    else:
-        print(f"● took back {'turn' if turn.kind == 'turn' else 'undo'} {turn.id}: {len(plan.wt)} file(s) put back"
-              + (f", {len(plan.stays)} could not be" if plan.stays else ""))
-        if trouble:
-            print(f"The files are back, but recording the end failed: {trouble}")
-        print(f"next: agentops undo turn {record['id']}   # brings the changes back")
+        raise Refused(f"not taken back in {show(plan.repo.top)}: {exc}", exc.why,
+                      exc.fix or f"agentops undo turn {job.name}   # again, for the rest", 1)
     return 0
+
+
+def report(args, job: Job, done: list[tuple], number: str) -> None:
+    files, stays = sum(len(p.wt) for p, _, _ in done), [s for p in job.plans for s in p.stays]
+    if args.json:
+        print(json.dumps({"schema": "agentops.undo-receipt/v1", "files": files,
+                          "turn": job.name if job.data else int(job.name), "undo": number if job.data else int(number),
+                          "staged": sum(len(p.idx) for p, _, _ in done), "cannot_take_back": sorted(stays),
+                          "folders": {p.repo.top: r["id"] for p, r, _ in done}, "trouble": [t for _, _, t in done if t]}))
+        return
+    kind = "undo" if done[0][0].turn.kind == "undo" else "turn"
+    where = f" in {len(done)} folder(s)" if job.data else ""
+    print(f"● took back {kind} {job.name}{where}: {files} file(s) put back" + (f", {len(stays)} could not be" if stays else ""))
+    for plan, _, trouble in done:
+        if trouble:
+            print(f"The files in {show(plan.repo.top)} are back, but recording the end failed: {trouble}")
+    if number:
+        print(f"next: agentops undo turn {number}   # brings the changes back")
+    else:
+        for plan, record, _ in done:
+            print(f"next: cd {shlex.quote(plan.repo.top)} && agentops undo turn {record['id']}   # brings the changes back")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1516,12 +1730,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", metavar="{list,turn,prune,hook}")
     p = sub.add_parser("list", aliases=["ls"], help="turns in this folder that can be taken back")
     p.add_argument("--session", help="only this session (the first characters are enough)")
+    p.add_argument("--everywhere", action="store_true", help="turns of sessions with all their folders, also inside a repository")
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--all", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(run=cmd_list)
     p = sub.add_parser("turn", help="put files back as they were before a turn (changes files, after a preview)")
-    p.add_argument("id", nargs="?", type=int, help="number from `agentops undo list`; default: the latest turn")
+    p.add_argument("id", nargs="?", help="number or SESSION:N from the list; default: the latest turn that changed something")
     p.add_argument("--session", help="the latest turn of this session (the first characters are enough)")
     p.add_argument("--only", action="append", default=[], metavar="PATH", help="only this file or folder (repeatable)")
     p.add_argument("--except", dest="leave", action="append", default=[], metavar="PATH", help="leave this one as it is (repeatable)")
@@ -1532,8 +1747,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(run=cmd_turn)
     p = sub.add_parser("prune", help="remove old save points of all folders now (happens by itself)")
     p.set_defaults(run=lambda _args: prune_all() or 0)
-    p = sub.add_parser("hook", help="save point from a hook event on stdin (writes to the store, never to the folder)")
-    p.set_defaults(run=cmd_hook)
+    p = sub.add_parser("hook", help="one hook event on stdin; scripts/turn_undo/touch.py does the same and starts faster")
+    p.set_defaults(run=lambda _args: touch.main())
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):

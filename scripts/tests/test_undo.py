@@ -58,10 +58,17 @@ class Folder:
                               input=stdin or "", capture_output=True, text=True, timeout=60)
 
     def hook(self, event: str, session: str = "ana-session", key: str = "p1", cwd: Path | None = None, **more) -> str:
-        done = self.run("hook", stdin=json.dumps({"hook_event_name": event, "session_id": session, "prompt_id": key,
-                                                 "cwd": str(cwd or self.top), **more}))
+        done = subprocess.run([sys.executable, "-SE", str(SCRIPTS / "turn_undo/touch.py")], env=self.env, text=True,
+                              capture_output=True, timeout=60, input=json.dumps(
+            {"hook_event_name": event, "session_id": session, "prompt_id": key, "cwd": str(cwd or self.top), **more}))
         assert done.returncode == 0 and not done.stderr, done.stderr
+        if event == "UserPromptSubmit" and "tool" not in more:
+            return done.stdout + self.tool("true", session, key, cwd)
         return done.stdout
+
+    def tool(self, command: str, session: str = "ana-session", key: str = "p1", cwd: Path | None = None, **more) -> str:
+        """The event before a shell command."""
+        return self.hook("PreToolUse", session, key, cwd, tool_name="Bash", tool_input={"command": command}, **more)
 
     def turn(self, script: str, session: str = "ana-session", key: str = "p1") -> None:
         assert self.hook("UserPromptSubmit", session, key) == ""
@@ -75,7 +82,7 @@ class Folder:
 
     def undo(self, *args: str) -> dict:
         plan = self.preview(*args)
-        done = self.run("turn", str(plan["turn"]), *[a for a in args if not a.isdigit()], "--confirm", plan["confirm"], "--json")
+        done = self.run("turn", str(plan["turn"]), *[a for a in args if a != str(plan["turn"])], "--confirm", plan["confirm"], "--json")
         assert done.returncode == 0, done.stdout + done.stderr
         return json.loads(done.stdout)
 
@@ -350,7 +357,6 @@ def test_other_branch_is_refused(garden):
     ("git checkout -qb side; echo s > plan.py; git commit -qam s; git checkout -q main; echo m > plan.py; "
      "git commit -qam m; git merge side || true", "unfinished"),
     ("git checkout -q --orphan fresh", "no commit"),
-    ("rm -rf .git", "not a Git"),
 ])
 def test_no_save_point_with_the_reason_once(garden, prepare, reason):
     garden.sh(prepare)
@@ -436,7 +442,7 @@ def test_interrupted_turn_without_end(garden):
 def test_subagent_and_foreign_stops_are_not_ends(garden):
     garden.hook("UserPromptSubmit")
     garden.hook("Stop", agent_id="helper")
-    garden.hook("Stop", key="another prompt")
+    garden.hook("Stop", session="another")
     assert not json.loads(garden.run("list", "--json").stdout)["turns"][0]["end_recorded"]
     garden.hook("Interrupt")
     assert json.loads(garden.run("list", "--json").stdout)["turns"][0]["end_recorded"]
@@ -476,12 +482,17 @@ def test_late_stop_does_not_claim_later_work(garden):
     assert garden.read("mine.txt") == "mine\n" and garden.read("plan.py") == "plan 1\n"
 
 
-def test_stop_after_a_hook_sent_the_agent_back(garden):
+def test_stop_after_a_hook_sent_the_agent_back(garden, tmp_path):
+    other = Folder(tmp_path, "shed").start()
     garden.turn("echo agent > plan.py")
+    garden.tool(f"cd {other.top} && echo >> plan.py")
     garden.write("more.txt", "agent\n")
+    other.write("plan.py", "agent\n")
     garden.hook("Stop", stop_hook_active=True)
-    garden.undo()
-    assert not (garden.top / "more.txt").exists()
+    [turn] = json.loads(garden.run("list", "--everywhere", "--json").stdout)["turns"]
+    assert len(turn["folders"]) == 2
+    garden.undo(turn["id"])
+    assert not (garden.top / "more.txt").exists() and garden.read("plan.py") == "plan 1\n" == other.read("plan.py")
 
 
 # --- found in review ---
@@ -557,6 +568,184 @@ def test_printed_command_is_safe_to_paste(garden):
     assert not (garden.top / "PWNED").exists() and not (garden.top / names[0]).exists()
 
 
+# --- sessions that start above their repositories ---
+
+@pytest.fixture
+def yard(tmp_path):
+    """A folder that is no repository, with three of them inside."""
+    folders = [Folder(tmp_path, name).start() for name in ("garden", "shed", "my barn")]
+    return tmp_path, *folders
+
+
+def everywhere(folder, top, *args):
+    return folder.run(*args, cwd=top)
+
+
+def test_turn_over_several_repositories(yard):
+    top, garden, shed, barn = yard
+    before = [f.picture() for f in (garden, shed, barn)]
+    assert garden.hook("UserPromptSubmit", cwd=top) == ""
+    garden.tool("cd garden && rm plan.py; cd ../shed; echo x > new.txt", cwd=top)
+    garden.sh("rm plan.py; echo x > ../shed/new.txt")
+    garden.hook("PreToolUse", cwd=top, agent_id="helper", tool_name="Edit",
+                tool_input={"file_path": str(barn.top / "plan.py"), "old_string": "a", "new_string": str(shed.top)})
+    barn.write("plan.py", "helper\n")
+    garden.hook("Stop", cwd=top)
+    after = [f.picture() for f in (garden, shed, barn)]
+    listing = everywhere(garden, top, "list").stdout
+    assert "ana-sess:1" in listing and "garden, shed, my barn" in listing
+    preview = everywhere(garden, top, "turn")
+    assert all(str(f.top) in preview.stdout for f in (garden, shed, barn))
+    assert "Covered are repositories that the agent's own commands and edits named" in preview.stdout
+    command = preview.stdout.split("next: agentops undo ")[1].split()
+    done = everywhere(garden, top, *command)
+    assert done.returncode == 0, done.stderr
+    assert [f.picture() for f in (garden, shed, barn)] == before
+    again = done.stdout.split("next: agentops undo turn ")[1].split()[0]
+    code = json.loads(everywhere(garden, top, "turn", again, "--json").stdout)["confirm"]
+    assert everywhere(garden, top, "turn", again, "--confirm", code).returncode == 0
+    assert [f.picture() for f in (garden, shed, barn)] == after
+
+
+def test_one_folder_that_stops_stops_all(yard):
+    top, garden, shed, _ = yard
+    garden.hook("UserPromptSubmit", cwd=top)
+    garden.tool("sed -i s/1/2/ garden/plan.py shed/plan.py", cwd=top)
+    garden.write("plan.py", "agent\n")
+    shed.write("plan.py", "agent\n")
+    garden.hook("Stop", cwd=top)
+    shed.write("plan.py", "mine\n")
+    assert everywhere(garden, top, "turn").returncode == 5 and garden.read("plan.py") == "agent\n"
+    code = json.loads(everywhere(garden, top, "turn", "--except", "shed", "--json").stdout)["confirm"]
+    assert everywhere(garden, top, "turn", "--except", "shed", "--confirm", code).returncode == 0
+    assert garden.read("plan.py") == "plan 1\n" and shed.read("plan.py") == "mine\n"
+
+
+def test_failure_in_the_second_folder_says_what_is_done(yard, monkeypatch, capsys):
+    top, garden, shed, _ = yard
+    garden.hook("UserPromptSubmit", cwd=top)
+    garden.tool("touch garden/x shed/x", cwd=top)
+    garden.write("x", "")
+    shed.write("x", "")
+    garden.hook("Stop", cwd=top)
+    for name, value in garden.env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(top)
+    assert undo.main(["turn", "--json"]) == 0
+    code, real = json.loads(capsys.readouterr().out)["confirm"], undo.Exchange.ready
+    monkeypatch.setattr(undo.Exchange, "ready", lambda self: real(self) if self.repo.top.endswith("garden") else boom())
+    assert undo.main(["turn", "--confirm", code]) == 1
+    said = capsys.readouterr()
+    assert "in 1 folder(s)" in said.out and f"not taken back in {shed.top}" in said.err
+    assert not (garden.top / "x").exists() and (shed.top / "x").exists()
+    monkeypatch.setattr(undo.Exchange, "ready", real)
+    assert undo.main(["turn", "ana-sess:1", "--json"]) == 0
+    assert undo.main(["turn", "ana-sess:1", "--confirm", json.loads(capsys.readouterr().out)["confirm"]]) == 0
+    assert not (shed.top / "x").exists()
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("rm garden/plan.py", {"garden"}),
+    ("cd shed\nrm -r lib", {"shed"}),
+    ("git -C garden add x && git -C './my barn' status", {"garden", "my barn"}),
+    ("echo x > my\\ barn/new/deep/file", {"my barn"}),
+    ("D=$PWD/shed; rm \"$D/plan.py\"", {"shed"}),
+    ("for d in */; do rm $d/plan.py; done", {"garden", "shed", "my barn"}),
+    ("python3 - <<'E'\nopen('garden/a.txt','w')\nE", {"garden"}),
+    ("cp --target-directory=shed x; tar -Cgarden", {"shed"}),
+    ("*** Begin Patch\n*** Update File: shed/plan.py\n", {"shed"}),
+    ("rm -rf *", {"garden", "shed", "my barn"}),
+    ("echo $((3 * 4)) '* a bullet'", set()),
+    ("echo hello / . .. '' $UNSET/x", set()),
+    ("rm way/in/plan.py", {"garden"}),
+])
+def test_repositories_a_command_names(yard, monkeypatch, command, expected):
+    top = yard[0]
+    os.symlink("garden", top / "way")
+    os.makedirs(top / "garden/in", exist_ok=True)
+    monkeypatch.setenv("PWD", str(top))
+    found = undo.touch.touched({"tool_name": "Bash", "cwd": str(top), "tool_input": {"command": command}})[0]
+    assert {os.path.basename(f) for f in found} == expected
+
+
+def test_only_the_first_touch_saves(yard):
+    top, garden, shed, _ = yard
+    garden.hook("UserPromptSubmit", cwd=top)
+    garden.tool("cat garden/plan.py", cwd=top)
+    garden.write("plan.py", "agent\n")
+    garden.tool("cat garden/plan.py", cwd=top)
+    garden.hook("Stop", cwd=top)
+    assert [s["kind"] for f in garden.store.glob("*/saves/*") for s in [json.loads(f.read_bytes())]].count("turn") == 1
+    assert not undo_store(garden, shed).exists()
+
+
+def undo_store(garden, folder) -> Path:
+    import hashlib
+    return garden.store / hashlib.sha256(os.fsencode(os.path.realpath(folder.top))).hexdigest()[:16]
+
+
+def test_calls_at_the_same_time_wait_for_the_save(yard):
+    top, garden, *_ = yard
+    garden.hook("UserPromptSubmit", cwd=top)
+    event = json.dumps({"hook_event_name": "PreToolUse", "session_id": "ana-session", "prompt_id": "p1", "cwd": str(top),
+                        "tool_name": "Bash", "tool_input": {"command": "echo >> garden/plan.py"}})
+    # Each call edits as soon as its own hook lets it.
+    script = f"{sys.executable} -SE {SCRIPTS / 'turn_undo/touch.py'} <<<'{event}'; echo agent >> garden/plan.py"
+    calls = [subprocess.Popen(["bash", "-c", script], cwd=top, env=garden.env) for _ in range(6)]
+    assert [c.wait(60) for c in calls] == [0] * 6
+    garden.hook("Stop", cwd=top)
+    garden.undo()
+    assert garden.read("plan.py") == "plan 1\n"
+
+
+def test_work_after_the_end_is_a_turn_of_its_own(yard):
+    top, garden, *_ = yard
+    garden.hook("UserPromptSubmit", cwd=top)
+    garden.tool("rm garden/plan.py", cwd=top)
+    garden.write("plan.py", "one\n")
+    garden.hook("Stop", cwd=top)
+    garden.write("mine.txt", "mine\n")
+    garden.tool("echo late > garden/late.txt", cwd=top, agent_id="helper")
+    garden.write("late.txt", "late\n")
+    garden.write("notes.txt", "mine too\n")
+    garden.hook("UserPromptSubmit", key="p2", cwd=top)
+    plan = json.loads(everywhere(garden, top, "turn", "--json").stdout)
+    [folder] = plan["folders"]
+    assert [e["path"] for e in folder["remove"]] == ["late.txt"] and any("next message" in n for n in folder["notes"])
+    garden.undo("1")
+    assert garden.read("plan.py") == "plan 1\n" and garden.read("mine.txt") == "mine\n"
+
+
+def test_file_in_no_repository_is_said_once(yard, tmp_path):
+    top, garden, *_ = yard
+    garden.env["TMPDIR"] = "/nowhere"
+    write = dict(cwd=top, tool_name="Write", tool_input={"file_path": "/srv/loose/a.txt"})
+    assert "/srv/loose can't be taken back: it is in no Git working folder" in garden.hook("PreToolUse", **write)
+    assert garden.hook("PreToolUse", **write) == ""
+
+
+def test_folder_that_is_gone(yard):
+    top, garden, shed, _ = yard
+    garden.hook("UserPromptSubmit", cwd=top)
+    garden.tool("rm -rf shed; rm garden/plan.py", cwd=top)
+    shutil.rmtree(shed.top)
+    (garden.top / "plan.py").unlink()
+    assert "does not exist" in garden.hook("Stop", cwd=top)
+    done = everywhere(garden, top, "turn")
+    assert done.returncode == 5 and f"--except {shed.top}" in done.stderr
+    code = json.loads(everywhere(garden, top, "turn", "--except", "shed", "--json").stdout)["confirm"]
+    assert everywhere(garden, top, "turn", "--except", "shed", "--confirm", code).returncode == 0
+    assert garden.read("plan.py") == "plan 1\n"
+
+
+@pytest.mark.parametrize("text", ["", "[1]", "{}", '{"session_id": "s"}', "nonsense",
+                                  '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":null}'])
+def test_odd_events_are_ignored(garden, text):
+    done = subprocess.run([sys.executable, "-SE", str(SCRIPTS / "turn_undo/touch.py")], input=text, env=garden.env,
+                          cwd=garden.top.parent, capture_output=True, text=True)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
 # --- failures ---
 
 @pytest.fixture
@@ -624,7 +813,8 @@ def test_git_told_not_to_watch_a_file(garden):
 
 def test_too_slow_pauses_the_session(inside, monkeypatch, capsys):
     import io
-    event = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt_id": "p", "cwd": str(inside.top)})
+    event = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s", "prompt_id": "p", "cwd": str(inside.top),
+                        "tool_name": "Bash", "tool_input": {"command": "true"}})
     monkeypatch.setattr(undo, "HOOK_SECONDS", 0.05)
     monkeypatch.setattr(undo.Scanner, "scan", lambda self: time.sleep(5))
     for expected in ("off for this folder", ""):  # said once, although later turns have none either
@@ -686,7 +876,7 @@ import errno, os, signal, sys
 import undo
 step, how, seen = {step}, {how!r}, 0
 BUSY = ("apply", "prepare", "ready", "swap", "_check", "finish", "tidy", "close", "save", "clear", "clear_stages",
-        "write_atomic", "scan", "__enter__", "__exit__", "back", "put")
+        "write_atomic", "scan", "locked", "cut_off", "__enter__", "__exit__", "back", "put")
 def trace(frame, event, arg):
     global seen
     if not frame.f_code.co_filename.endswith("undo.py") or frame.f_code.co_name not in BUSY:
@@ -699,7 +889,7 @@ def trace(frame, event, arg):
             signal.raise_signal(signal.SIGINT)
     return trace
 trace.on = False
-real = undo.apply
+real = undo.Job.apply
 def apply(*args):
     trace.on = True
     try:
@@ -707,7 +897,7 @@ def apply(*args):
     finally:
         trace.on = False
         sys.stderr.write(f"steps={{seen}}\\n")
-undo.apply = apply
+undo.Job.apply = apply
 if how == "full":
     for name in ("write_atomic",):
         inner = getattr(undo, name)
