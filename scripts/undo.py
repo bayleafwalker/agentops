@@ -1067,6 +1067,17 @@ class Exchange:
         shutil.rmtree(self.stage, ignore_errors=True)
 
 
+@contextlib.contextmanager
+def signals(handler):
+    """Handle the usual stop signals this way for a while."""
+    before = {n: signal.signal(n, handler) for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, old in before.items():
+            signal.signal(number, old)
+
+
 def apply(repo: Repo, store: Store, turn: Turn, only: list[str], leave: list[str], code: str) -> tuple[Plan, dict | None]:
     """Make a save point of the present, check the plan again, exchange the files."""
     with IndexLock(repo) as index:
@@ -1084,13 +1095,13 @@ def apply(repo: Repo, store: Store, turn: Turn, only: list[str], leave: list[str
             exchange.swap()
             index.finish(plan.idx)
         except BaseException as exc:
-            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                signal.signal(number, signal.SIG_IGN)
-            if exchange and not exchange.back():
-                raise Refused("the undo stopped halfway and could not put everything back",
-                              f"{exc}. The files that were moved aside are in {exchange.stage}",
-                              f"agentops undo turn {record['id']}   # returns to the state before this undo", code=1) from exc
-            store.drop(record)
+            with signals(signal.SIG_IGN):
+                if exchange and not exchange.back():
+                    raise Refused("the undo stopped halfway and could not put everything back",
+                                  f"{exc}. The files that were moved aside are in {exchange.stage}",
+                                  f"agentops undo turn {record['id']}   # returns to the state before this undo",
+                                  code=1) from exc
+                store.drop(record)
             if isinstance(exc, Refused):
                 raise
             raise Refused("the undo failed; every file is back where it was", str(exc) or type(exc).__name__, code=1) from exc
@@ -1304,9 +1315,7 @@ def cmd_turn(args) -> int:
     def stop(*_):
         raise KeyboardInterrupt
 
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, stop)
-    with store.locked():
+    with signals(stop), store.locked():
         plan, record = apply(repo, store, turn, only, leave, code)
         if record and broken:
             clear_stages(repo, store)

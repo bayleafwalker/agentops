@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -575,9 +576,11 @@ def test_failure_puts_everything_back(inside, monkeypatch, capsys, owner, name):
     inside.write("notes.txt", "mine\n")
     inside.turn("rm plan.py; rm lib/seed.py; echo x > lib2; echo more >> notes.txt; git add -A")
     before, code = inside.picture(), inside.preview()["confirm"]
+    handlers = [signal.getsignal(n) for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
     monkeypatch.setattr(owner, name, boom)
     assert undo.main(["turn", "--confirm", code]) == 1
     assert "No space left" in capsys.readouterr().err
+    assert handlers == [signal.getsignal(n) for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
     assert inside.picture() == before and not list((inside.top / ".git").glob("index*lock"))
 
 
