@@ -113,9 +113,10 @@ def _show_copy(store: Store, why: Exception, as_json: bool, width: int) -> int:
         return 3
     print(f"This is the copy from {text.ago(text.parse_time(copy['at']))}. It may be wrong by now, "
           "and you can only read it.\n")
-    for number, row in enumerate(copy["entries"], 1):
-        print(f"| {number:>2}  {text.clip(text.clean(row.get('title')), width - 6)}")
-        print(f"|     Waiting: {text.clip(text.clean(row.get('waiting')), width - 15)}")
+    for row in copy["entries"]:
+        print(f"| {text.clip(text.clean(row.get('title')), width - 2)}")
+        print(f"|   Waiting: {text.clip(text.clean(row.get('waiting')), width - 13)}")
+        print(f"|   Name: {text.clip(text.clean(row.get('key')), width - 10)}")
     if not copy["entries"]:
         print("Nothing waited for you then.")
     return 3

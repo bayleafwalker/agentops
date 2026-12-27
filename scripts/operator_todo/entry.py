@@ -181,7 +181,8 @@ def from_input(doc: Any, *, at: datetime | None = None) -> Entry:
 
     where = doc.get("where")
     if not isinstance(where, dict) or set(where) != {"host", "directory"}:
-        problems.append("`where` must be like {\"host\": \"garden-pi\", \"directory\": \"-\"} (use - if it does not matter)")
+        problems.append('`where` must be {"host": "-", "directory": "-"} if the step is on a website or on no particular '
+                        'machine; if it is on one, name it: {"host": "garden-pi", "directory": "~/beds"}')
         where = {}
     else:
         where = {name: words(where, name, 300) for name in ("host", "directory")}

@@ -155,6 +155,9 @@ Add only what needs the person. An entry looks like this:
 }
 ```
 
+`where` names the machine and the directory. Write `-` for both if the step is on a
+website or on no particular machine; never guess a host.
+
 `kind` is `hands`, `sign`, `decide`, `sign-in` or `look`. Instead of `action`, give
 `steps`, where only `say` is required:
 

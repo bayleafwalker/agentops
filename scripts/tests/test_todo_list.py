@@ -7,6 +7,7 @@ import pytest
 import todo_support as support
 from operator_todo import entry as entries, screen, text
 from operator_todo.entry import EntryError
+from operator_todo.store import Unreachable
 from test_todo import Screenplay, ending, world  # noqa: F401 - world is the fixture
 
 BY_HAND = {"action": None, "steps": [{"say": "Do it."}]}
@@ -37,7 +38,7 @@ def test_the_example_is_refused_until_every_blank_is_filled(world, capsys, form)
     ({"kind": "decide", "action": None, "options": [{"label": "A", "outcome": "x"},
                                                     {"label": "B", "outcome": "y", "recommend": True}]},
      "unknown recommend (did you mean recommended?)", "2 to 6"),
-    ({"where": "garden-pi"}, '{"host": "garden-pi", "directory": "-"}', "options"),
+    ({"where": "garden-pi"}, '{"host": "-", "directory": "-"} if the step is on a website', "options"),
     ({"action": {"repo": "garden", "id": "water-plant", "params": {}}}, "It has: hang-sign, water-plants", "options"),
     ({"action": {"repo": "garden", "id": "water-plants", "params": {"bed": "tulips", "minutes": 3}}}, "one of herbs, roses", "x"),
     ({"action": {"repo": "garden", "id": "water-plants", "params": {"bed": "herbs", "minutes": 99}}}, "from 1 to 10", "options"),
@@ -161,3 +162,21 @@ def test_a_mark_does_not_cut_the_title_of_the_chosen_entry(world):  # noqa: F811
         rows = screen.list_lines(world.load(), 80, place=place, room=20)
         assert title in rows[2] and "you asked, no answer yet *  by hand, 5 min" in rows[3]
         assert all(text.cells(row) <= 80 for row in rows)
+
+
+def test_reading_again_without_the_server_keeps_the_list(world, tmp_path):  # noqa: F811
+    three(world)
+    away, real = tmp_path / "away", world.store.invoke
+
+    def invoke(operation, arguments):
+        if away.exists():
+            raise Unreachable("owner-transport-failed", "no route")
+        return real(operation, arguments)
+
+    world.store.invoke = invoke
+    play = Screenplay(world).until("q quit")
+    away.touch()
+    play.press("r").until("server cannot be reached").until("q quit")
+    away.unlink()
+    play.press("r").until("3 things wait").until("q quit").press("q")
+    assert play.end() == 0

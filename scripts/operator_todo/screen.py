@@ -362,7 +362,10 @@ class App:
                 self.find()
             elif key == "r":
                 self.term.say("Reading the list...")
-                self.refresh()
+                try:
+                    self.refresh()
+                except Unreachable:
+                    self.notice = "The server cannot be reached. This is the list as it was read before; try r again later."
             elif shown and key == "enter":
                 self.open(shown[self.place])
             elif key.isascii() and key.isdigit():
