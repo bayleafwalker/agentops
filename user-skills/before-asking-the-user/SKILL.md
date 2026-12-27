@@ -72,7 +72,7 @@ No secrets in an entry. Refer to it by its title, never by its number: numbers s
 Go on with other work. Look for what came back with `agentops todo results --mine`
 (done, decided, put off, failed, questions) and
 `agentops todo show KEY`, act on it, and `agentops todo withdraw KEY --reason "..."`
-what is settled. "You decide" covers that one entry, nothing else.
+what is settled. "You decide" hands over that one choice; it approves nothing.
 
 An answer (`agentops todo answer KEY "..."`, or in the conversation) starts with the
 action: "Do this: ..." with one command or step, or "Nothing for you to do." Then what

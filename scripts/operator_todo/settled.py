@@ -385,7 +385,7 @@ def sweep(store: Any, sources: Sources, *, record: bool = True) -> list[tuple[st
         if verdict.unknown:
             rows.append(("unknown", entry, verdict.unknown))
     if record:
-        store.save_copy(store.load().entries)
+        store.save_copy(store.load().waiting)
     return rows
 
 

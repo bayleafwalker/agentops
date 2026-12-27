@@ -43,15 +43,18 @@ Open an entry with its number or Enter, then:
 
 `m` has two answers. Both take the entry off the list and take a remark if you want.
 
-- `1`, you decide: its author chooses or does it. For a decision the page first shows the
-  option that the author recommends.
+- `1`, you decide: its author makes this choice. The page shows what the author recommends
+  and the way back, or that there is none.
 - `2`, you could already decide this: the same, and `results` tells the author, with a count,
-  that you should not have been asked.
+  that it did not have to ask.
 
-It covers only that entry and the options it showed. It is no general permission and lifts
-no guard, permission rule or protected path. A step that needs your key, password or account
-(`sign`, `sign-in`, or an action with `needs_key`) cannot be left to an agent: there `2` says
-"find a way without me, or explain why not".
+This hands over the choice. It isn't approval to delete, publish, sign, spend or change access;
+whatever needed your approval before still does. If only you can do the step, `1` is missing and `2`
+says "find a way without me, or explain why it needs me". That holds for `sign` and `sign-in`,
+for an action that needs a key or cannot be read, and for steps that name a key, a password or a
+signature. It approves nothing.
+
+Until its author takes it, `u` on the list shows it and takes it back.
 
 Rows that start with `|` hold text from agents, repositories or programs. The
 other rows are the tool's own. A long entry turns pages with space and `b`.
@@ -180,6 +183,7 @@ agentops todo add --example > entry.json   # to fill in; also: --example decide,
 agentops todo add entry.json            # add, or update by key; - reads stdin
 agentops todo add entry.json --dry-run  # check it, record nothing
 agentops todo withdraw KEY --reason "It rained"
+agentops todo take KEY "I use mint"      # take what the user left to you
 agentops todo questions                 # open questions from the user, any session
 agentops todo answer KEY "The left tap"
 agentops todo show KEY --json           # how it ended: the note, the decision, the reason
@@ -202,9 +206,13 @@ agentops todo practice entry.json       # press the keys yourself on a throwaway
   action it reads the definition from `main`, as the real page does.
 - `results` says who recorded each thing: the user at the terminal, a program, or an agent.
   A question, a wait and a doubt are told for as long as they stand, whatever `--since` says.
-- `left to you` (`"kind": "delegated"`) means: decide or do this one thing yourself, within the
-  rights you already have. If only the user can do it, add it again with `--again` and why.
-  `could_have_decided` means that you should not have asked; do not ask for the next one like it.
+- `left to you` (`"kind": "delegated"`) hands you the choice, not the permission: whatever
+  needed the user's approval before still does. It stays open until you end it with
+  `agentops todo take KEY "what you do"`; until then the user can take it back. If it needs the
+  user, add it again with `--again` and why.
+- `could_have_decided` means that the choice was yours without asking. It never means that an
+  approval, a signature or a sign-in can be left out next time. `find_another_way` means: look for
+  a way without the user, or explain why it needs the user.
 - Each entry shows which session added it and last changed it. That is what the session says
   about itself.
 
@@ -378,5 +386,7 @@ An entry is an `operator-request/v1` packet with procedure version
 `agentops-todo/1`. Its request ID is derived from the key. Attempts, questions and
 "not doing it" are progress events on the steps `do`, `ask` and `skip`. Done is
 `report-performed`, followed by an attestation if the profile has that right.
+An entry that you left to its author stays open there, as progress on `skip`, until the author
+takes it: a resolved request would tell waiting sessions that a person had approved it.
 "Never" is `decline`, or without that right the reason on `skip` and withdrawn links.
 A later entry with the same key is a new request.

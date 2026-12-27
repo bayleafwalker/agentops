@@ -14,7 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import todo_support as support  # noqa: E402
-from operator_todo import actions, lane, origin, practice, screen, shell, text  # noqa: E402
+from operator_todo import actions, entry as entries, lane, origin, practice, screen, shell, text  # noqa: E402
 from test_todo import Screenplay, decision, ending, with_commands, world  # noqa: E402, F401
 
 READING = {"get", "list", "events", "attention"}
@@ -278,67 +278,132 @@ def test_practice_without_a_terminal_shows_the_pages(world, monkeypatch, capsys)
 
 # Not mine to decide
 
-def test_you_decide_shows_what_follows_and_ends_only_this_entry(world, capsys):  # noqa: F811
+LIMIT = ("This hands over the choice. It isn't approval to delete, publish, sign, spend or change access; "
+         "whatever needed the user's approval before still does.")
+
+
+def leave(world, key, page, *, then="y"):  # noqa: F811
+    """Press `m` and `key` at the only entry; returns the page that the user agreed to, on one line."""
+    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[any other key] back").press(key)
+    play.until(page).until("[n] back").press(then).until("Recorded." if then == "y" else "Nothing was recorded")
+    play.until("Press a key").press(" ").until("q quit" if then == "y" else "[q] back").press("q" if then == "y" else "qq")
+    assert play.end() == 0
+    return " ".join(next(p for p in pages(play) if "take it off the list" in p).split())
+
+
+def told(world, capsys, *argv):  # noqa: F811
+    """What the author reads, as text on one line and for programs."""
+    capsys.readouterr()
+    assert world.main("results", *argv) == 0
+    words = " ".join(capsys.readouterr().out.replace("\n| ", " ").split())
+    assert world.main("results", "--json", *argv) == 0
+    return words, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("title, labels, way_back, gone", [
+    ("Delete the old backups?", ("Delete them", "Keep them"), "It cannot be undone.", True),
+    ("Publish release 2.0?", ("Publish it", "Wait"), "Withdraw the release.", False),
+    ("Buy the licence for 200 EUR?", ("Buy it", "Do without"), "None.", True)])
+def test_you_decide_hands_over_the_choice_and_never_the_permission(world, capsys, title, labels, way_back, gone):  # noqa: F811
+    world.owner.may_approve = True  # with this right a user's own decision becomes final at the server
+    options = [{"label": labels[0], "outcome": "It is quick.", "recommended": True}, {"label": labels[1], "outcome": "It waits."}]
+    entry = {"key": "a-choice", "title": title, "kind": "decide", "action": None, "options": options, "way_back": way_back}
+    assert world.add(**entry) == 0
+    leave(world, "1", "You decide.", then="n")
+    assert world.load()[0].delegated is None
+    page = leave(world, "1", "You decide.")
+    assert LIMIT in page and labels[0] in page and way_back in page and ("gone for good" in page) == gone
+    words, doc = told(world, capsys)
+    (row,) = doc["results"]
+    assert LIMIT in words and LIMIT in row["note"] and labels[0] not in words + row["note"]
+    assert row["what"] == "delegated" and row["waits_for_you"] and not row["could_have_decided"] and row["by"]["who"] == "user"
+    assert "without asking" not in words and "open until you take it" in words
+    # The server does not hold it as something that a person decided, so nobody who waits for that goes on.
+    (request,) = world.owner.requests.values()
+    assert request["state"] == "open"
+    assert not {"performed-reported", "resolved-human-attestation"} & {e["action"] for e in next(iter(world.owner.history.values()))}
+    # It comes back only with a reason, and what the user said stays.
+    assert world.add(**entry) == 2 and "left this to you" in capsys.readouterr().err
+    assert world.add("--again", "It needs your approval", **entry) == 0
+    (back,) = world.store.load().waiting
+    assert back.again == "It needs your approval"
+
+
+def test_what_was_left_can_be_taken_back_until_its_author_takes_it(world, capsys):  # noqa: F811
     decision(world, key="which-herb")
-    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m\r").until("[1] You decide")
-    play.press("1").until("most likely do what it recommends: Basil").until("allows nothing else").press("n")
-    play.until("Nothing was recorded").press(" ").until("[m] not mine").press("m").until("[1] or [2]").press("1")
-    play.until("add a remark").press("r").until("Your remark").press("Either is fine\r").until("| Either is fine")
-    play.until("take it off").press("\r").until("take it off").press("y").until("Recorded.").press(" ")
-    assert play.until("Nothing waits").press("q").end() == 0
-    end = ending(world, "which-herb")
-    assert (end["state"], end["kind"], end["could_have_decided"]) == ("delegated", "delegated", False)
-    assert end["remark"] == "Either is fine" and end["by"]["who"] == "user"
-    assert "Basil / Mint. It recommended: Basil." in end["note"] and "lifts no guard" in end["note"]
+    leave(world, "1", "You decide.")
     capsys.readouterr()
-    assert world.main("show", "which-herb", "--json") == 0
-    assert json.loads(capsys.readouterr().out)["ending"]["kind"] == "delegated"
-    # It comes back only with a reason.
-    options = [{"label": "Basil", "outcome": "a", "recommended": True}, {"label": "Mint", "outcome": "b"}]
-    assert world.add(key="which-herb", kind="decide", action=None, options=options) == 2
-    assert world.add("--again", "Only you know the taste", key="which-herb", kind="decide", action=None, options=options) == 0
+    assert world.main("--plain") == 0 and "Nothing waits for you." in capsys.readouterr().out
+    play = Screenplay(world).until("Nothing waits").until("1 left to its author").until("q quit").press("u")
+    play.until("Left to their authors").until("Name: which-herb").until("bring it back").press("1").until("Take it back?")
+    play.until("[n] no").press("y").until("back on the list").until("q quit").press("q")
+    assert play.end() == 0 and len(world.store.load().waiting) == 1 and told(world, capsys)[1]["results"] == []
+    assert world.main("take", "which-herb", "I use mint") == 2 and "not left this entry to you" in capsys.readouterr().err
+    leave(world, "1", "You decide.")
+    capsys.readouterr()
+    assert world.main("take", "which-herb", "I use mint") == 0
+    words, doc = told(world, capsys)
+    (row,) = doc["results"]
+    assert not row["waits_for_you"] and "I use mint" in row["taken"] and LIMIT in row["note"] and "taken" in words
+    assert ending(world, "which-herb")["kind"] == "delegated"
+    play = Screenplay(world).until("q quit").press("u").until("Nothing left the list").until("Press a key").press(" ")
+    assert play.until("q quit").press("q").end() == 0
 
 
-@pytest.mark.parametrize("may_approve", [False, True])
-def test_you_could_decide_is_counted_for_its_author(world, monkeypatch, capsys, may_approve):  # noqa: F811
-    world.owner.may_approve = may_approve
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "asks-a-lot")
-    for key in ("one-thing", "another-thing"):
+def test_an_entry_that_was_taken_back_can_still_be_dropped_or_done(world):  # noqa: F811
+    for key in ("dropped-one", "done-one"):
         with_commands(world, "true", key=key)
+        (entry,) = world.store.load().waiting
+        world.store.delegate(entry, person=False)
+        world.store.take_back(world.load()[0])
+        if key == "dropped-one":
+            world.store.close_for_good(world.load()[0], "Too wet")
+        else:
+            world.store.done(world.load()[0], "Done by hand.", by_user=True)
+    assert ending(world, "dropped-one")["kind"] == "dropped" and ending(world, "done-one")["kind"] == "done"
+
+
+def test_you_could_decide_is_counted_for_its_author(world, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "asks-a-lot")
+    decision(world, key="which-herb")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
-    for _ in range(2):
-        play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] or [2]").press("2")
-        play.until("You could already decide this.").until("its own rights").until("add a remark").press("y")
-        play.until("Recorded.").press(" ").until("q quit").press("q")
-        assert play.end() == 0
-    # Nobody performed anything, so the server must not say so.
-    assert not any(row["state"] == "reported-performed" for row in world.owner.requests.values())
-    capsys.readouterr()
-    assert world.main("results", "--json") == 0
-    doc = json.loads(capsys.readouterr().out)
-    assert doc["could_have_decided"] == {"claude, session asks-a-lot": 2}
-    assert {r["what"] for r in doc["results"]} == {"delegated"} and all(r["could_have_decided"] for r in doc["results"])
-    assert world.main("results") == 0
-    assert "2 by claude, session asks-a-lot" in capsys.readouterr().out
+    leave(world, "2", "You could already decide this.")
+    words, doc = told(world, capsys)
+    assert doc["could_have_decided"] == {"claude, session asks-a-lot": 1} and LIMIT in words
+    assert "you could have made this choice without asking" in words and "1 by claude, session asks-a-lot" in words
 
 
-@pytest.mark.parametrize("kind", ["sign", "sign-in"])
-def test_what_needs_the_person_cannot_be_left_to_an_agent(world, kind):  # noqa: F811
-    with_commands(world, "true", kind=kind)
+@pytest.mark.parametrize("over", [
+    {"kind": "sign"}, {"kind": "sign-in"}, {"steps": [{"say": "Touch the YubiKey when it blinks."}]},
+    {"steps": [{"say": "Restart it.", "run": "sudo systemctl restart pump"}]}, {"why": "It asks for your password."},
+    {"steps": None, "action": {"repo": "garden", "id": "gone", "params": {}}}])
+def test_what_only_the_user_can_do_never_teaches_not_to_ask(world, capsys, over):  # noqa: F811
+    entry = support.entry(**{"action": None, "steps": [{"say": "Go."}], **over})
+    world.store.put(entries.from_input(entry))  # an action that cannot be read any more is refused by `add`
     play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] is not offered")
-    play.until("[2]   [any other key] back").press("1").until("[m] not mine").press("m").until("any other key").press("2")
-    play.until("find a way that does not need you").until("[y]").press("y").until("Recorded").press(" ").until("q quit")
-    assert play.press("q").end() == 0
-    end = ending(world)
-    assert end["could_have_decided"] and "Find a way that does not need the user" in end["note"]
+    play.until("back").press("1").until("[m] not mine").press("qq")
+    assert play.end() == 0 and world.load()[0].delegated is None
+    assert "This approves nothing" in leave(world, "2", "Find a way without me, or explain why it needs me.")
+    words, doc = told(world, capsys)
+    (row,) = doc["results"]
+    assert row["find_another_way"] and not row["could_have_decided"] and doc["could_have_decided"] == {}
+    assert "Find a way without the user, or explain why it needs the user. This approves nothing." in words
+    assert "without asking" not in words and "choice" not in words
 
 
-def test_a_secret_in_a_remark_is_masked(world):  # noqa: F811
+def test_a_readable_action_without_a_key_can_be_left(world, capsys):  # noqa: F811
+    world.add()
+    assert "The way back" in leave(world, "1", "You decide.")
+    assert told(world, capsys)[1]["results"][0]["find_another_way"] is False
+
+
+def test_a_secret_in_a_remark_is_masked(world, capsys):  # noqa: F811
     decision(world)
     play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] or [2]").press("1")
     play.until("add a remark").press("r").until("Your remark").press("password=hunter2hunter2\r").until("password [masked]")
-    play.until("change the remark").press("y").until("Recorded").press(" ").until("q quit")
+    play.until("change the remark").press("y").until("Recorded").until("Press a key").press(" ").until("q quit")
     assert play.press("q").end() == 0 and "hunter2" not in json.dumps([world.owner.requests, world.owner.history])
+    assert told(world, capsys)[1]["results"][0]["remark"] == "password [masked]"
 
 
 def test_results_name_what_an_author_left_blank(world, capsys):  # noqa: F811

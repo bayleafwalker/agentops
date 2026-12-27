@@ -13,6 +13,7 @@ For agents:
   agentops todo add --example       print an entry to fill in (or: --example decide, --example action)
   agentops todo add FILE            add or update an entry by its key (- reads stdin)
   agentops todo withdraw KEY --reason TEXT
+  agentops todo take KEY TEXT       take what the user left to you, with what you do about it
   agentops todo questions           open questions from the user
   agentops todo answer KEY TEXT
   agentops todo check-actions FILE  check a reviewed action file
@@ -73,6 +74,9 @@ def _parser() -> argparse.ArgumentParser:
     answer = commands.add_parser("answer", help="answer the open question of an entry")
     answer.add_argument("key")
     answer.add_argument("text")
+    take = commands.add_parser("take", help="take an entry that the user left to you")
+    take.add_argument("key")
+    take.add_argument("text", help="what you do about it")
     check = commands.add_parser("check-actions", help="check a reviewed action file")
     check.add_argument("file")
     look = commands.add_parser("sweep", help="look which entries are settled or may be outdated")
@@ -95,10 +99,12 @@ def show_list(store: Store, args: argparse.Namespace) -> int:
     except Unreachable as exc:
         return _show_copy(store, exc, args.json, width)
     found, others, unreadable = loaded
+    left, found = [e for e in found if e.delegated], loaded.waiting
     store.save_copy(found)
     if args.json:
         _print_json({"schema": "agentops-todo-list/v1", "source": "server", "at": text.stamp(text.now()),
-                     "entries": [entries.as_json(e) for e in found], "other_requests": len(others),
+                     "entries": [entries.as_json(e) for e in found],
+                     "left_to_authors": [entries.as_json(e) for e in left], "other_requests": len(others),
                      "unreadable": [text.clean(s.get("request_id")) for s in unreadable]})
         return 0
     print("\n".join(screen.list_lines(found, width)).rstrip())
@@ -372,6 +378,13 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
                 raise EntryError(["say why it is no longer needed"])
             store.withdraw(_open_entry(store, args.key), reason[:1500])
             print("withdrawn")
+            return 0
+        if args.command == "take":
+            words = text.clean(args.text).strip()
+            if not words:
+                raise EntryError(["say what you do about it"])
+            store.take(_open_entry(store, args.key), words[:1500])
+            print("taken; the user cannot take it back any more")
             return 0
         if args.command == "sweep":
             return sweep(store, library, args)

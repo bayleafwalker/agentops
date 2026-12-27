@@ -29,7 +29,7 @@ from typing import Any
 from . import actions, origin, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import QUICK, Entry
-from .store import Store, StoreError, Unreachable
+from .store import LIMIT, Store, StoreError, Unreachable
 from .text import quote
 
 KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in": "sign in", "look": "look"}
@@ -331,6 +331,7 @@ class App:
         self.entries: list[Entry] = []
         self.others = 0
         self.unreadable: list[dict[str, Any]] = []
+        self.left: list[Entry] = []  # left to their authors, who have not taken them yet
         self.news: list[tuple[str, str, str]] = []
         self.show_later = self.only_quick = False
         self.place = 0
@@ -420,7 +421,8 @@ class App:
         if not keep:
             self.library.forget()
         loaded = self.store.load()
-        self.entries, self.others, self.unreadable = loaded.entries, len(loaded.others), loaded.unreadable
+        self.entries, self.others, self.unreadable = loaded.waiting, len(loaded.others), loaded.unreadable
+        self.left = [e for e in loaded.entries if e.delegated]
         if not keep:
             self.close_finished()
         self.give_numbers(numbers)
@@ -436,17 +438,32 @@ class App:
     def settled(self) -> None:
         """What left the list without the user, and the way to bring it back."""
         self.term.say("Reading...")
-        found = self.store.recently_settled()[:9]
+        self.left = [e for e in self.store.load().entries if e.delegated]
+        left = self.left[:9]
+        found = self.store.recently_settled()[:9 - len(left)]
         self.term.clear()
-        self.term.say(*settled_lines(found, self.term.width))
-        if not found:
+        if left:
+            self.term.say(bold("Left to their authors, who have not taken them yet"), "")
+            for number, entry in enumerate(left, 1):
+                self.term.say(*quote(f"{number}. {entry.title}", self.term.width),
+                              *map(dim, quote(f"   Name: {entry.key}. {(entry.delegated or {})['note']}", self.term.width)), "")
+        self.term.say(*settled_lines(found, self.term.width, len(left) + 1))
+        if not found and not left:
             self.term.pause()
             return
         self.term.say("", bold("[number] bring it back   [any other key] back"))
         key = self.term.key(fresh=True)
-        if not (key.isascii() and key.isdigit() and 1 <= int(key) <= len(found)):
+        if not (key.isascii() and key.isdigit() and 1 <= int(key) <= len(left) + len(found)):
             return
-        entry, _ = found[int(key) - 1]
+        if int(key) <= len(left):
+            entry = left[int(key) - 1]
+            self.page(entry)
+            if self.term.yes("Take it back? It waits for you again."):
+                self.store.take_back(entry)
+                self.refresh(keep=True)
+                self.notice = "It is back on the list."
+            return
+        entry, _ = found[int(key) - 1 - len(left)]
         self.page(entry)
         if self.term.yes("Put it back on the list? No program will take it off again."):
             self.store.bring_back(entry)
@@ -536,6 +553,9 @@ class App:
         if self.others:
             word = "request" if self.others == 1 else "requests"
             after.append(dim(f"{self.others} {word} from other tools: agentops todo --others"))
+        if self.left:
+            after.append(dim(f"{len(self.left)} left to {'its author' if len(self.left) == 1 else 'their authors'}: "
+                             "u shows and takes back"))
         later = sum(bool(e.later) for e in self.entries)
         keys = ["up/down choose", "number or Enter open"] if shown else []
         if later:
@@ -999,23 +1019,21 @@ class App:
         self.current(entry)
         term.say("Not yours to decide or do. What fits?", "")
         if person:
-            term.say("[1] is not offered: this step needs your key, password or account.")
+            term.say("[1] is not offered: only you can do this step, or it is not clear that anyone else can.",
+                     "[2] Find a way without me, or explain why it needs me.")
         else:
-            term.say("[1] You decide: this one is left to its author.")
-        term.say("[2] " + ("Find a way without me, or explain why not." if person
-                           else "You could already decide this: the same, and its author is told not to ask for such things."),
-                 "", bold(("[2]" if person else "[1] or [2]") + "   [any other key] back"))
+            term.say("[1] You decide: its author makes this choice.",
+                     "[2] You could already decide this: the same, and its author learns that it did not have to ask.")
+        term.say("", bold(("[2]" if person else "[1] or [2]") + "   [any other key] back"))
         key = term.key(fresh=True)
         if key not in (("2",) if person else ("1", "2")):
             return False
-        page, record = delegated_words(entry, person)
         remark = ""
         while True:
             self.page(entry)
-            term.say("You could already decide this." if key == "2" and not person else
-                     "Find a way without me, or explain why not." if person else "You decide.", "", "What follows:")
-            term.quote(page)
-            term.say("It covers only this entry and what it shows. It allows nothing else.")
+            term.say(bold("Find a way without me, or explain why it needs me." if person else
+                          "You could already decide this." if key == "2" else "You decide."),
+                     *left_rows(entry, person, term.width))
             if remark:
                 term.say("Your remark:")
                 term.quote(remark)
@@ -1035,8 +1053,9 @@ class App:
                     remark = shell.mask(typed) or remark
             elif answer in ("y", "Y"):
                 break
-        self.store.delegate(entry, record, could_have=key == "2", remark=remark)
-        term.say("Recorded. It is off the list, and its author sees this.")
+        self.store.delegate(entry, person=person, could_have=key == "2" and not person, remark=remark)
+        term.say("Recorded. It is off the list, and its author sees this.",
+                 "Until its author takes it, you can take it back: u on the list.")
         term.pause()
         return True
 
@@ -1078,25 +1097,38 @@ def entry_keys(entry: Entry, can_run: bool) -> list[str]:
     return [*keys, "[s] skip", "[m] not mine", "[a] ask", "[q] back"]
 
 
+_PERSON = re.compile(r"(?i)\b(?:yubikey|(?:security|hardware|private) key|passwords?|passphrases?|2fa|(?:one-time|verification) code"
+                     r"|fingerprint|sign(?:s|ed|ing|ature)?|sign-?in|log ?-?in|sudo)\b|\bPIN\b")
+_NO_WAY_BACK = re.compile(r"(?i)\W*(?:(?:there is )?no(?:ne|t possible)?\b(?! need)|(?:it |this )?(?:can\s?not|can't)\b|irreversible|gone\b)")
+
+
 def needs_person(entry: Entry, ready: Ready | None = None) -> bool:
-    """Whether the step itself needs the user's key, password or account."""
-    return entry.kind in ("sign", "sign-in") or bool(ready and ready.action.needs_key)
+    """Whether only the user can do this step. Where that is not clear, yes: then nothing is handed over."""
+    if entry.kind == "decide":
+        return False
+    if entry.kind in ("sign", "sign-in") or entry.action and (ready is None or ready.action.needs_key):
+        return True
+    steps = (part for step in entry.steps for part in (step["say"], step.get("run", "")))
+    return any(_PERSON.search(part) for part in (entry.title, entry.why, entry.expected, *steps))
 
 
-def delegated_words(entry: Entry, person: bool) -> tuple[str, str]:
-    """What leaving it to the author leads to: for the page, and for the record."""
+def left_rows(entry: Entry, person: bool, width: int) -> list[str]:
+    """What leaving it to the author means, before the user agrees."""
+    if person:
+        return [*text.wrap("Its author has to find a way without you, or explain why it needs you. Until then it is not done.",
+                           width), *text.wrap("This approves nothing.", width)]
+    rows = []
     if entry.kind == "decide":
         best = next(o for o in entry.options if o.get("recommended"))  # every decision has exactly one
-        names = " / ".join(text.clean(o["label"]) for o in entry.options)
-        label = text.clean(best["label"])
-        return (f"Its author will most likely do what it recommends: {label}. {text.clean(best['outcome'])}",
-                f"The options: {names}. It recommended: {label}.")
-    if person:
-        words = "Find a way that does not need the user, or explain why there is none and add the entry again with that reason."
-        return ("Its author has to find a way that does not need you, or explain why there is none. Until then it is not done.",
-                words)
-    return ("Its author does it with its own rights, or drops it. If it really needs you, it comes back with the reason.",
-            "Do it with your own rights or drop it. If it needs the user's hands, key or password, add it again with that reason.")
+        rows = ["Its author recommends:", *foreign_rows(f"{best['label']}: {best['outcome']}", width)]
+    else:
+        rows = text.wrap("Its author chooses whether and how to do it.", width)
+    rows += [bold(row) for row in text.wrap(LIMIT, width)]
+    if _NO_WAY_BACK.match(text.clean(entry.way_back)):
+        rows += [bold("There is no way back: what it changes is gone for good. Its author says:")]
+    else:
+        rows += ["The way back"]
+    return rows + foreign_rows(entry.way_back, width)
 
 
 def question_rows(entry: Entry, width: int) -> list[str]:
@@ -1176,11 +1208,11 @@ def list_lines(found: list[Entry], width: int, *, shown: list[Entry] | None = No
     return lines
 
 
-def settled_lines(found: list[tuple[Entry, str]], width: int) -> list[str]:
+def settled_lines(found: list[tuple[Entry, str]], width: int, first: int = 1) -> list[str]:
     if not found:
         return ["Nothing left the list without you in the last 7 days."]
     lines = [bold("Left the list without you in the last 7 days"), ""]
-    for number, (entry, note) in enumerate(found, 1):
+    for number, (entry, note) in enumerate(found, first):
         lines += [*quote(f"{number}. {entry.title}", width), *map(dim, quote(f"   Name: {entry.key}. {note}", width)), ""]
     return lines[:-1]
 
