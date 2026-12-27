@@ -44,6 +44,7 @@ _SECRETS = (
 )
 _ANGLED = re.compile(r"<[A-Za-z](?:[\w .:-]*[\w.])?>")
 _OTHER = re.compile(r"\bYOUR[_-]\w+|\bXXX+\b|(?<=\s)(?:N|NN|\.\.\.)(?=\s|$)")
+_SHORT = ("N", "NN", "...")
 _NAMED = re.compile(r"\b(?:replace|fill in|change)\s+([A-Z][A-Z0-9_]+)\b", re.I)
 _BASH = {"HOME", "PATH", "PWD", "OLDPWD", "SHELL", "HOSTNAME", "UID", "EUID", "PPID", "RANDOM", "SECONDS", "LINENO",
          "IFS", "REPLY", "EPOCHSECONDS", "SRANDOM", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASHPID"}
@@ -105,19 +106,29 @@ def is_plain(value: str) -> bool:
 def _spot(name: str) -> str:
     if name.startswith("$"):
         return rf"\$(?:\{{{name[1:]}\}}|{name[1:]}(?!\w))"
-    return re.escape(name) if name[0] in "<." else rf"\b{re.escape(name)}\b"
+    if name[0] == "<":
+        return re.escape(name)
+    if name in _SHORT:  # so short that it also stands for other things: only as a word of its own
+        return rf"(?<!\S){re.escape(name)}(?!\S)"
+    return rf"(?<!\s-)(?<!\s--)\b{re.escape(name)}\b"  # but not an option of that name
 
 
 def fillable(command: str, name: str) -> bool:
     """Whether every mention of `name` can be replaced by its value as plain text.
 
-    Not after a backslash or another variable, where the value would change what bash reads there.
+    Not after a backslash or another variable, where the value would change what bash reads there, and
+    not right before < or >, where bash takes a number for a file descriptor.
     """
     spot = re.compile(_spot(name))
-    places = [command[:m.start()] for m in spot.finditer(command)]
-    if not places or any(re.search(r"(?:\\|\$\w*)\Z", before) for before in places):
+    places = [(command[:m.start()], command[m.end():]) for m in spot.finditer(command)]
+    if not places or any(re.search(r"(?:\\|\$\w*)\Z", before) or re.match(r"\}?[<>]", after) for before, after in places):
         return False
-    return not name.startswith("$") or not re.search(rf"\b{name[1:]}\b", spot.sub(" ", command))
+    rest = spot.sub(" ", command)
+    if name == "...":
+        return name not in rest
+    if name in _SHORT:  # -N is an option; any other N may or may not be meant
+        return not re.search(rf"\b{name}\b", re.sub(rf"(?<!\S)--?{name}\b", " ", rest))
+    return not name.startswith("$") or not re.search(rf"\b{name[1:]}\b", rest)
 
 
 def fill(command: str, names: Collection[str], values: Mapping[str, str]) -> tuple[str, list[str]]:

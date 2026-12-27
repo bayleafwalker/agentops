@@ -172,6 +172,32 @@ agentops todo answer KEY "The left tap"
 agentops todo show KEY --json           # how it ended: the note, the decision, the reason
 ```
 
+To see what the user sees, and what became of your entries:
+
+```sh
+agentops todo view                      # the user's list; --width 60 for a narrow window
+agentops todo view KEY                  # the page of one entry, its keys, and why a key is missing
+agentops todo results --since 3d --mine # done, decided, put off, dropped, failed, open questions; also --json
+agentops todo practice entry.json       # press the keys yourself on a throwaway list
+```
+
+- `view` and `results` only read. They start no command and no check, so `view` says what the
+  real page would look up in addition.
+- `practice` needs a terminal for the keys; without one it prints the pages. It is marked
+  PRACTICE on every page. Nothing reaches the server or the clipboard and no command or check
+  of the entry runs: it shows what would run, and you say whether it worked. For a reviewed
+  action it reads the definition from `main`, as the real page does.
+- `results` says who recorded each thing: the user at the terminal, a program, or an agent.
+  A question, a wait and a doubt are told for as long as they stand, whatever `--since` says.
+- Each entry shows which session added it and last changed it. That is what the session says
+  about itself.
+
+In the user's own list an agent cannot run, decide, skip or close anything. It can take an
+entry off in two other ways: `withdraw`, recorded as withdrawn by its author, and `sweep`, but
+only if the entry's `done_when` holds, and recorded as settled by a program with the evidence.
+The user is refused too in a terminal that an agent started, such as one inside the OpenCode
+app or in a `tmux` server first started from a Claude Code session: open a normal terminal.
+
 When you write to the user about an entry, use its title or its name (`key`), never its
 number: numbers change. `--plain` therefore shows names.
 
@@ -215,7 +241,8 @@ website or on no particular machine; never guess a host.
   to stop and what to send. `expect_match` is text or a pattern that must be in the output.
 - `gives` names a value in the output, by a pattern whose first group is the value. A
   later step uses it only as `$PLAN` or `${PLAN}`, also inside quotes or `ssh`; forms such as
-  `${PLAN%/}` are refused, because they would run empty. Let the value be plain: see above. A
+  `${PLAN%/}` are refused, because they would run empty, and so is `$PLAN>file`, where bash takes a number for a file
+  descriptor: write a space before `<` or `>`. Let the value be plain: see above. A
   variable that no earlier step gives and the command does not set is refused. Write `<bed>` for what only the user can fill in.
 - More than four commands are hard to follow. Make them one script or a reviewed action.
 
@@ -313,15 +340,21 @@ max = 10
   invisible characters, and every row of it starts with `|`, except the unbroken lines
   to copy. It can still say
   something untrue, or use letters that look like others in a title or a reason.
-- Acting needs a real terminal, and a session that is marked as an agent's is
-  refused. This stops accidents and non-interactive callers. It does not stop a
-  program that runs as the same user and wants to pretend: it can open a
-  pseudo-terminal, clear the markers, change the settings file, change the
+- Acting needs a real terminal. It is refused if a variable marks the session as an
+  agent's, or if a process of Claude Code, Codex or OpenCode is above it; that also holds
+  after `env -i` or `sudo`, and in a pseudo-terminal. Each closure, question and failed try
+  keeps the names of the processes above it, and `results` points out an agent among them.
+- This stops accidents. It misses a process that the service manager or an already running
+  `tmux` server starts, an agent program with another name, and systems without `/proc`; the
+  recorded names then show no agent, only an unusual chain. It does not stop a
+  program that runs as the same user and wants to pretend: it can write to the
+  server without this list, change the settings file, change the
   new copy in the moment before it runs, or run the script itself. What an account
   must never do has to be prevented by the rights of its
   credentials or a hardware key, not by this list.
 - Everything with the same profile writes under one identity, so the record cannot
-  prove that a person pressed the key.
+  prove that a person pressed the key. "Not known" in `results` means that something was
+  recorded before this was kept, or not through this list. Who put an entry off is not kept.
 
 ## How it is stored
 

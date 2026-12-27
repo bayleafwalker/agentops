@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import settled, shell, text
+from . import origin, settled, shell, text
 
 VERSION = "agentops-todo/1"
 KINDS = {"hands": "perform", "sign": "authorize", "decide": "decide", "sign-in": "perform", "look": "perform"}
@@ -106,6 +106,7 @@ class Entry:
     answers: list[dict[str, Any]] = field(default_factory=list)
     # From the owner's record, not from the author:
     doubt: dict[str, str] | None = None  # why it may no longer be needed, and when that was seen
+    author: dict[str, dict[str, str]] = field(default_factory=dict)  # who `added` and last `changed` it, by their own word
     blanks: list[str] = field(default_factory=list)  # fields that hold only `<...>`, in a stored entry
     kept: bool = False  # the user brought it back, so no program takes it off again
     request_id: str = ""
@@ -332,8 +333,11 @@ def step_problems(entry: Entry) -> list[str]:
         for name in shell.missing(command, env=_USUAL, carried=carried):
             if name in carried and not shell.fillable(command, name):
                 problems.append(f"step {number} uses {name} in a way that cannot be filled in: write it only as {name} or "
-                                f"${{{name[1:]}}}, without a backslash or another variable before it, and do not use that "
-                                "name for anything else in the command")
+                                f"${{{name[1:]}}}, without a backslash or another variable before it, with a space before "
+                                "< or >, and do not use that name for anything else in the command")
+            elif not name.startswith("$") and not shell.fillable(command, name):
+                problems.append(f"step {number} has {name} where it is not clear what to replace: write <what to fill in> "
+                                "there, with a space before < or >")
             elif name.startswith("$") and name not in carried:
                 problems.append(f"step {number} uses {name}, but no earlier step `gives` it: name the step that prints it "
                                 "(`gives`: name and pattern), set it in the command, or write <what to fill in>")
@@ -371,7 +375,7 @@ def to_packet(entry: Entry) -> dict[str, Any]:
     meta = {"key": entry.key, "kind": entry.kind, "minutes": entry.minutes, "by": entry.by,
             "action": entry.action, "options": entry.options, "check": entry.check, "again": entry.again,
             "fresh_days": entry.fresh_days}
-    for name in ("done_when", "no_routine", "doubt", "kept"):  # entries without them keep the packet they had
+    for name in ("done_when", "no_routine", "doubt", "kept", "author"):  # entries without them keep the packet they had
         if getattr(entry, name):
             meta[name] = getattr(entry, name)
     if entry.action:
@@ -463,6 +467,7 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
             entry.doubt = {"reason": text.clean(meta["doubt"]["reason"])[:600],
                            "at": text.stamp(text.parse_time(meta["doubt"]["at"]))}
         entry.kept = meta.get("kept") is True
+        entry.author = _author(meta.get("author"))
         entry.again = text.clean(meta.get("again", ""))[:300]
         entry.answers = [{"to": a["to"], "answer": a["answer"], "at": a["at"]} for a in answers]
         entry.request_id, entry.revision = snapshot["request_id"], snapshot["revision"]
@@ -474,20 +479,33 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
         return None
 
 
+def _author(value: Any) -> dict[str, dict[str, str]]:
+    """Who says to have added and changed it. Anything odd is left out: it must not hide the entry."""
+    found: dict[str, dict[str, str]] = {}
+    for part in ("added", "changed"):
+        try:
+            row = value[part]
+            found[part] = {**{k: text.clean(row[k])[:64] for k in ("agent", "session")},
+                           "at": text.stamp(text.parse_time(row["at"]))}
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+    return found
+
+
 def add_history(entry: Entry, events: list[dict[str, Any]], review: str, deferral: dict[str, Any] | None) -> None:
     """Questions, the last failed attempt and `later`, from the owner's events."""
     for event in events:
         details = event.get("details") or {}
         if event.get("action") != "step-progress":
             continue
-        note = str(details.get("note", ""))
+        note, by = origin.unsign(str(details.get("note", "")))
         if details.get("step_id") == "ask" and details.get("status") == "blocked":
             text.parse_time(event["recorded_at"])
-            entry.questions.append({"revision": event["revision"], "question": note, "at": event["recorded_at"]})
+            entry.questions.append({"revision": event["revision"], "question": note, "at": event["recorded_at"], "by": by})
         elif details.get("step_id") == "do":
             text.parse_time(event["recorded_at"])
             entry.started = event["recorded_at"] if details.get("status") == "in-progress" else ""
-            entry.failed = ({"note": note, "at": event["recorded_at"]}
+            entry.failed = ({"note": note, "at": event["recorded_at"], "by": by}
                             if details.get("status") in ("blocked", "uncertain") else None)
     if review == "deferred":
         entry.later = str((deferral or {}).get("until", ""))
@@ -520,7 +538,8 @@ def as_json(entry: Entry) -> dict[str, Any]:
         "questions": [{"question": q["question"], "at": q["at"],
                        "answer": next((a["answer"] for a in entry.answers if a["to"] == q["revision"]), None)}
                       for q in entry.questions],
-        "waiting_for_answer": bool(question), "last_attempt_failed": entry.failed,
+        "waiting_for_answer": bool(question), "last_attempt_failed": entry.failed and {k: entry.failed[k] for k in ("note", "at")},
+        "put_here_by": {"own_word": True, **entry.author, "sessions": sorted({d["session_id"] for d in entry.links})},
         "next_step": entry.at_step + 1 if entry.at_step else None,
         "started_without_result": entry.started or None,
     })

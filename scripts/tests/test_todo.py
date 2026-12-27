@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import todo  # noqa: E402
 import todo_support as support  # noqa: E402
-from operator_todo import actions, entry as entries, screen, shell, text, walk  # noqa: E402
+from operator_todo import actions, entry as entries, origin, screen, shell, text, walk  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
 
@@ -41,6 +41,8 @@ def world(tmp_path, monkeypatch):
     library = Library(config, tmp_path / "private")
 
     monkeypatch.setattr(walk, "QUICK", 0)
+    # An agent may run these tests; for them a person sits at the terminal.
+    monkeypatch.setattr(origin, "ancestors", lambda: ["bash", "kitty"])
 
     class World:
         pass
@@ -439,7 +441,8 @@ def test_skip_until_a_day_and_for_good(world, capsys):
     play.until("l show 1 for later").press("l").until("back on").until("q quit").press("\r").until("[s] skip").press("s")
     play.until("Until when?").press("never\r").until("Why not?").press("We moved house\r").until("Drop it?").press("y").until("Dropped.").press(" ")
     play.until("q quit").press("q").end()
-    assert ending(world) | {"at": 0} == {"state": "not doing it", "note": "We moved house", "at": 0}
+    end = ending(world)
+    assert (end["state"], end["kind"], end["note"]) == ("not doing it", "dropped", "We moved house")
     assert world.add() == 2 and "We moved house" in capsys.readouterr().err
     assert world.add("--again", "The new house has herbs too") == 0
     assert "new house" in world.load()[0].again
@@ -907,8 +910,8 @@ def test_copy_takes_the_way_that_works(world, tmp_path, env, log, says):
     assert ("\x1b]52;c;" in play.seen) == ("if your terminal allows it;" in play.seen)
 
 
-def decision(world):
-    assert world.add(kind="decide", action=None, options=[
+def decision(world, **over):
+    assert world.add(**over, kind="decide", action=None, options=[
         {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}]) == 0
 
 
@@ -1140,6 +1143,30 @@ def test_a_value_is_never_silently_empty(world, capsys, command):
     steps = [{"say": "a", "run": "echo plan 7", "gives": {"name": "PLAN", "pattern": "plan (.*)"}}, {"say": "b", "run": command}]
     assert world.add(action=None, steps=steps) == 2
     assert "step 2 uses $PLAN in a way that cannot be filled in" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["echo $PLAN>file", "echo ${PLAN}>>file", "cat $PLAN<file", "echo {$PLAN}>file"])
+def test_a_value_is_never_read_as_a_file_descriptor(world, capsys, command):
+    assert shell.fill(command, ["$PLAN"], {"$PLAN": "4711"}) == (command, ["$PLAN"])
+    steps = [{"say": "a", "run": "echo plan 7", "gives": {"name": "PLAN", "pattern": "plan (.*)"}}, {"say": "b", "run": command}]
+    assert world.add(action=None, steps=steps) == 2 and "a space before < or >" in capsys.readouterr().err
+    spaced = re.sub("([<>]+)", r" \1", command)
+    assert shell.fill(spaced, ["$PLAN"], {"$PLAN": "4711"})[1] == []
+    assert shell.fill("echo <x>>file", ["<x>"], {"<x>": "2"})[1] == ["<x>"]
+
+
+def test_a_short_placeholder_is_only_a_word_of_its_own(world, capsys):
+    def filled(command, name):
+        return shell.fill(command, [name], {name: "5"})
+    assert filled("ssh -N host N", "N") == ("ssh -N host 5", [])
+    assert filled("tool --N x --minutes N", "N") == ("tool --N x --minutes 5", [])
+    assert filled("tool -CARD CARD", "CARD") == ("tool -CARD 5", [])
+    assert filled("tool ... x", "...") == ("tool 5 x", [])
+    for command, name in (("cp /x/N y N", "N"), ("tool --level=N N", "N"), ("tool 'N' N", "N"), ("git diff a...b ...", "...")):
+        assert filled(command, name) == (command, [name])
+        assert world.add(action=None, steps=[{"say": "a", "run": command}]) == 2
+        assert "not clear what to replace" in capsys.readouterr().err
+    assert world.add(action=None, steps=[{"say": "a", "run": "ssh -N host N"}]) == 0
 
 
 def test_the_step_that_prints_a_value_may_set_it_itself(world):
