@@ -11,7 +11,6 @@ import os
 import pty
 import re
 import select
-import shlex
 import signal
 import sys
 import termios
@@ -24,25 +23,34 @@ from . import text
 
 MASK = "[masked]"
 _KEEP = 64 * 1024
+_NAMES = (r"(?:passw(?:or)?d|passphrase|passcode|secret|token|credential|authori[sz]ation|cookie|private[_-]?key"
+          r"|preshared[_-]?key|api[_-]?key|access[_-]?key|key-data|\bpass(?=\s*[=:]))")
+# Rather too much than too little: the user sees the text, and a word too many can be sent again as a question.
 _SECRETS = (
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), MASK),
-    (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|hv[sb]\.|npm_|AKIA|ASIA|AIza)[A-Za-z0-9_.-]{8,}"), MASK),
+    # The end of a key whose beginning was cut off.
+    (re.compile(r"(?:^[A-Za-z0-9+/=]+\n)*^-----END [A-Z ]*PRIVATE KEY-----", re.M), MASK),
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|[srp]k_(?:live|test)_|whsec_|xox[a-z]-|hv[sb]\.|npm_|AKIA|ASIA"
+                r"|AIza)[A-Za-z0-9_.-]{8,}"), MASK),
     (re.compile(r"\bAGE-SECRET-KEY-[A-Z0-9]+"), MASK),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?"), MASK),
     (re.compile(r"(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1" + MASK),
-    (re.compile(r"(://[^/\s:@]*:)[^/\s@]+@"), r"\1" + MASK + "@"),
-    # The separator goes too: the server refuses any text of the form `password: ...`.
-    (re.compile(r"""(?ix)([\w-]*(?:passw(?:or)?d|passphrase|secret|token|api[_-]?key|access[_-]?key|credential)[\w-]*
-                    ["']?)\s*[=:]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;]+)"""), r"\1 " + MASK),
-    (re.compile(r"(?i)(--?(?:password|passphrase|token|secret|api-key)[ =])\S+"), r"\1" + MASK),
+    (re.compile(r"(://)[^\s\"']*@"), r"\1" + MASK + "@"),
+    # The whole rest of the line. The separator goes too: the server refuses any text of the form `password: ...`.
+    (re.compile(rf"(?im)^(.*?{_NAMES}[\w-]*[\"']?)[ \t]*[ \t=:>][ \t]*\S.*$"), r"\1 " + MASK),
+    (re.compile(r"(?im)^(.*\b(?:mysql|mariadb|sshpass)\S*\s(?:.*\s)?-p)[ \t]*\S+"), r"\1" + MASK),
     (re.compile(r"\b(?=[\w+-]*[a-z])(?=[\w+-]*[A-Z])(?=[\w+-]*[0-9])[\w+-]{32,}={0,2}"), MASK),
+    (re.compile(r"(?<![\w/+=])(?=[\w/+]*[a-z])(?=[\w/+]*[A-Z])(?=[\w/+]*[0-9])[A-Za-z0-9/+]{40}(?![\w/+=])"), MASK),
 )
 _ANGLED = re.compile(r"<[A-Za-z](?:[\w .:-]*[\w.])?>")
 _OTHER = re.compile(r"\bYOUR[_-]\w+|\bXXX+\b|(?<=\s)(?:N|NN|\.\.\.)(?=\s|$)")
 _NAMED = re.compile(r"\b(?:replace|fill in|change)\s+([A-Z][A-Z0-9_]+)\b", re.I)
 _BASH = {"HOME", "PATH", "PWD", "OLDPWD", "SHELL", "HOSTNAME", "UID", "EUID", "PPID", "RANDOM", "SECONDS", "LINENO",
          "IFS", "REPLY", "EPOCHSECONDS", "SRANDOM", "HOSTTYPE", "OSTYPE", "MACHTYPE", "BASH", "BASHPID"}
-_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+# With an operator too, such as ${NAME%/}, but not with one that supplies a default.
+_VARIABLE = re.compile(r"\$(?:\{[#!]?([A-Za-z_]\w*)(?!\w|:?[-=?+])|([A-Za-z_]\w*))")
+# What means nothing to any shell, quoted or not, however often it is evaluated. Not `-` first: that is an option.
+_PLAIN = re.compile(r"[A-Za-z0-9._:/@%+=,][A-Za-z0-9._:/@%+=,-]*")
 
 
 def mask(value: str) -> str:
@@ -72,10 +80,11 @@ def _outside_single_quotes(command: str) -> str:
 
 
 def missing(command: str, say: str = "", env: Mapping[str, str] = os.environ,
-            known: Collection[str] = ()) -> list[str]:
+            known: Collection[str] = (), carried: Collection[str] = ()) -> list[str]:
     """What must still be filled in: `<name>`, a word that the step says to replace, or a variable without a value.
 
-    Variables in `known` belong to the entry, so the environment does not supply them.
+    Variables in `known` belong to the entry, so the environment does not supply them. Those in `carried`
+    come from an earlier step: only this tool can fill them in, so every mention counts, however it is quoted.
     """
     found = [m[0] for m in _ANGLED.finditer(command)] + [m[0] for m in _OTHER.finditer(command)]
     found += [m[1] for m in _NAMED.finditer(say) if m[1].isupper() and re.search(rf"\b{m[1]}\b", command)]
@@ -85,22 +94,43 @@ def missing(command: str, say: str = "", env: Mapping[str, str] = os.environ,
                              rf"|\b(?:read|mapfile|readarray|printf -v|getopts)\b[^;&|]*\b{name}\b", command)
         if not set_here and ("$" + name in known or name not in env and name not in _BASH):
             found.append("$" + name)
+    found += [name for name in carried if re.search(rf"\b{name[1:]}\b", command)]
     return list(dict.fromkeys(found))
 
 
-def fill(command: str, name: str, value: str) -> str | None:
-    """Put a value in place of `name`; None if it cannot be done safely."""
+def is_plain(value: str) -> bool:
+    return bool(_PLAIN.fullmatch(value))
+
+
+def _spot(name: str) -> str:
     if name.startswith("$"):
-        return f"{name[1:]}={shlex.quote(value)}; {command}"
-    out, at = "", 0
-    for m in re.finditer(re.escape(name) if name[0] in "<." else rf"\b{re.escape(name)}\b", command):
-        before = command[:m.start()]
-        quoted = before.count("'") % 2 or before.count('"') % 2
-        if quoted and re.search(r"""["'$`\\!]""", value):
-            return None
-        out += command[at:m.start()] + (value if quoted else shlex.quote(value))
-        at = m.end()
-    return out + command[at:]
+        return rf"\$(?:\{{{name[1:]}\}}|{name[1:]}(?!\w))"
+    return re.escape(name) if name[0] in "<." else rf"\b{re.escape(name)}\b"
+
+
+def fillable(command: str, name: str) -> bool:
+    """Whether every mention of `name` can be replaced by its value as plain text.
+
+    Not after a backslash or another variable, where the value would change what bash reads there.
+    """
+    spot = re.compile(_spot(name))
+    places = [command[:m.start()] for m in spot.finditer(command)]
+    if not places or any(re.search(r"(?:\\|\$\w*)\Z", before) for before in places):
+        return False
+    return not name.startswith("$") or not re.search(rf"\b{name[1:]}\b", spot.sub(" ", command))
+
+
+def fill(command: str, names: Collection[str], values: Mapping[str, str]) -> tuple[str, list[str]]:
+    """The command with the values in it, as plain text, and the names that could not be filled in.
+
+    Only a value of plain characters goes in. It then does not matter whether it lands in quotes,
+    in `eval`, or in a command for another shell or machine.
+    """
+    good = [n for n in names if n in values and is_plain(values[n]) and fillable(command, n)]
+    if good:
+        parts = re.compile("|".join(f"(?P<n{i}>{_spot(n)})" for i, n in enumerate(good)))
+        command = parts.sub(lambda m: values[good[int((m.lastgroup or "n0")[1:])]], command)
+    return command, [n for n in names if n not in good]
 
 
 def plain(raw: bytes) -> str:

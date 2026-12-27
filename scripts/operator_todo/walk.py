@@ -1,7 +1,8 @@
 """Go through the steps of an entry one screen at a time: run, copy or report, and keep the place.
 
-What a step printed can be used by a later one. Such a value is only data: it is matched
-in the output, quoted, and shown inside the command before that command runs.
+What a step printed can be used by a later one. It is put into the command as text, and only
+if it has nothing but plain characters, so that it cannot run as code wherever it lands.
+The user sees the whole command before it runs.
 """
 from __future__ import annotations
 
@@ -20,6 +21,10 @@ if TYPE_CHECKING:
     from .screen import App
 
 QUICK = 0.4  # seconds; an Enter this soon was meant for the screen before
+UNSAFE = ("It has other characters than letters, digits and . _ : / @ % + = , - or starts with -. Such a value could run "
+          "as code, so it is not put into a command.")
+BAD_PLACE = "The command uses it in a way that cannot be filled in safely."
+YOURSELF = "Press c to copy the command as it is and fill it in yourself, or x to report it."
 STOP = "It shows an error, or anything else than you expected. Then do not go on: press x."
 
 
@@ -47,6 +52,7 @@ class Walk:
         self.app, self.entry, self.term = app, entry, app.term
         self.state: dict[str, Any] = app.store.walk(entry)
         self.total = len(entry.steps)
+        self.back = False  # one step again, after the last one
 
     def save(self) -> None:
         self.app.store.save_walk(self.entry, self.state)
@@ -54,22 +60,59 @@ class Walk:
 
     def go(self) -> bool:
         """True if the entry changed or left the list."""
-        while self.state["at"] < self.total:
-            result = self.step(self.state["at"])
-            self.save()
-            if result in ("leave", "changed"):
-                return result == "changed"
-        return self.finish()
+        while True:
+            while self.state["at"] < self.total:
+                result = self.step(self.state["at"])
+                self.save()
+                if result in ("leave", "changed"):
+                    return result == "changed"
+            left = [n for n in range(1, self.total + 1) if n not in self.state["done"]]
+            if not left:
+                return self.finish([])
+            choice = self.left_out(left)
+            if choice <= 0:
+                return self.finish(left) if choice == 0 else False
+            self.state["at"], self.back = choice - 1, True
 
-    def finish(self) -> bool:
-        left = [str(n) for n in range(1, self.total + 1) if n not in self.state["done"]]
-        self.app.page(self.entry)
+    def named(self, number: int) -> str:
+        return f'{number} "{text.clip(" ".join(text.clean(self.entry.steps[number - 1]["say"]).split()), 60)}"'
+
+    def left_out(self, left: list[int]) -> int:
+        """Steps that were not done: go to one of them (its number), finish (0) or leave (-1)."""
+        term, notice = self.term, ""
+        while True:
+            self.app.page(self.entry)
+            term.say(*self.bar(self.total), "Not done:")
+            for number in left:
+                how = self.state["failed"].get(str(number))
+                term.quote(self.named(number) + (f": failed, {how}" if how else ": skipped"))
+            term.say("", *([bold(notice)] if notice else []),
+                     bold("[number] go to that step   [Enter] finish all the same   [q] leave"))
+            key = term.key(fresh=True)
+            if key == "enter":
+                return 0
+            if key in ("q", "quit", "back"):
+                return -1
+            if key.isascii() and key.isdigit() and (number := self.app.number(key, max(left))) in left:
+                return number
+            notice = "That key does nothing here, or that step is not in the list."
+
+    def finish(self, left: list[int]) -> bool:
+        app, failed = self.app, self.state["failed"]
+        app.page(self.entry)
         self.term.say(*self.bar(self.total))
-        self.app.skipped = f" Steps skipped: {', '.join(left)}." if left else ""
+        skipped = [str(n) for n in left if str(n) not in failed]
+        passed = [f"{self.named(int(n))} ({how})" for n, how in sorted(failed.items(), key=lambda f: int(f[0]))]
+        app.skipped = (f" Steps skipped: {', '.join(skipped)}." if skipped else "") + (
+            f" Steps that failed and were passed over: {'; '.join(passed)}." if passed else "")
+        app.passed_over = bool(passed)
+        if app.skipped:
+            self.term.say("The record will say:")
+            self.term.quote(app.skipped.strip())
         try:
-            return self.app.decide(self.entry) if self.entry.kind == "decide" else self.app.by_hand(self.entry)
+            return app.decide(self.entry) if self.entry.kind == "decide" else app.by_hand(self.entry)
         finally:
-            self.app.skipped = ""
+            app.skipped, app.passed_over = "", False
 
     # One step
 
@@ -83,28 +126,37 @@ class Walk:
         command = step.get("run", "")
         # Variables that the entry gives belong to it; one of the same name in your shell does not count.
         given = {"$" + s["gives"]["name"] for s in self.entry.steps if s.get("gives")}
-        missing = []
-        for name in shell.missing(command, step["say"], known=given):
-            filled = shell.fill(command, name, self.values[name]) if name in self.values else None
-            if filled is None or text.odd_characters(filled):
-                missing.append(name)
-            else:
-                command = filled
-        return command, missing
+        carried = [f"${s['gives']['name']}" for s in self.entry.steps[:at] if s.get("gives")]
+        return shell.fill(command, shell.missing(command, step["say"], known=given, carried=carried), self.values)
+
+    def why_missing(self, at: int, name: str) -> str:
+        """Why typing a value would not help, or did not."""
+        if not shell.fillable(self.entry.steps[at]["run"], name):
+            return BAD_PLACE
+        return UNSAFE if name in self.values and not shell.is_plain(self.values[name]) else ""
 
     def bar(self, at: int) -> list[str]:
-        marks = " ".join("x" if n in self.state["done"] else ">" if n == at + 1 else "-" if n <= at else "."
+        marks = " ".join(">" if n == at + 1 and n not in self.state["done"] else "x" if n in self.state["done"]
+                         else "!" if str(n) in self.state["failed"] else "-" if n <= at else "."
                          for n in range(1, self.total + 1))
         head = f"Step {at + 1} of {self.total}" if at < self.total else f"After the last of {self.total} steps"
-        return [bold(head), dim(f"{marks}   (x done, - skipped)"), ""]
+        return [bold(head), dim(f"{marks}   (x done, - skipped, ! failed)"), ""]
 
     def lines(self, at: int, command: str, missing: list[str], where: list[str]) -> list[str]:
         step, width = self.entry.steps[at], self.term.width
-        rows = foreign_rows(step["say"], width)
+        running = self.state["running"]
+        rows = [*map(bold, text.wrap(f"This step was started {text.ago(text.parse_time(running['at']))} and its end was not "
+                                     "seen: it may still be running. Look before you run it again.", width)), ""
+                ] if running and running["step"] == at + 1 else []
+        rows += foreign_rows(step["say"], width)
         if command:
             rows += ["", *command_rows(command, width, "The command, NOT REVIEWED"), *where]
             for name in missing:
                 rows += ["It still needs a value for", *quote(name, width)]
+                why = self.why_missing(at, name)
+                if why == UNSAFE:
+                    rows += ["This was found, but not put in:", *quote(text.clip(self.values[name], 300), width)]
+                rows += text.wrap(f"{why} {YOURSELF}", width) if why else []
         rows += ["", "You should see"]
         rows += foreign_rows(step["expect"], width) if step.get("expect") else text.wrap(
             "Its author did not say." + (" No error is a good sign, not a proof." if command else ""), width)
@@ -137,6 +189,7 @@ class Walk:
                     *map(bold, text.wrap("  ".join(keys), term.width)), *map(dim, text.wrap(" / ".join(more), term.width))]
             head = [*map(bold, quote(entry.title, term.width)), *self.bar(at)]
             lines = self.lines(at, command, missing, where)
+            size = term.size
             top, up, down = app.draw(head, lines, foot, top)
             whole = all(n in app.on_screen for n, row in enumerate(lines) if row == command)
             drawn, notice = time.monotonic(), ""
@@ -147,11 +200,17 @@ class Walk:
                 top += {"up": -1, "down": 1, "page up": -up, "page down": down}[key]
             elif key == "enter" and time.monotonic() - drawn < QUICK:
                 notice = "That was quick: read this step, then press Enter again."
+            elif key in ("enter", "r") and command and term.size != size:
+                notice = "The window changed its size. Read the step again, then press the key again."
             elif key == "enter" and can_run and missing and not copied:
                 self.ask_value(at, missing[0])
             elif can_run and not missing and not whole and key in ("enter", "r") and (key == "r" or not copied):
                 notice = ("The whole command must be on the screen before it runs. Turn the page with space, "
                           "or make the window larger.")
+            elif (folder and not missing and can_run and (key == "r" or key == "enter" and not copied)
+                    and self.state["running"] and self.state["running"]["step"] == at + 1
+                    and not term.yes("It may still be running. Run it a second time?")):
+                notice = "It was not run again."
             elif folder and not missing and ((key == "enter" and can_run and not copied)
                                              or (key == "r" and can_run and copied)):
                 result = self.run(at, command, folder)
@@ -166,11 +225,12 @@ class Walk:
                 self.state["at"] = at - 1
                 return "moved"
             elif key == "c" and command and not odd:
-                if missing:
+                if missing and not any(self.why_missing(at, name) for name in missing):
                     self.ask_value(at, missing[0])
                     notice = "Press c again to copy the command as it is now."
                 else:
-                    notice = term.copy(command) + " Press Enter when it worked." + (
+                    notice = term.copy(command) + (" Fill in what is missing." if missing else "") + (
+                        " Press Enter when it worked.") + (
                         "" if whole else " Not all of it is on the screen: read the rest before you use it.")
                     copied = True
             elif key == "x":
@@ -183,10 +243,16 @@ class Walk:
             else:
                 notice = "That key does nothing here. The keys below do."
 
-    def next(self, at: int, *, done: bool) -> str:
+    def next(self, at: int, *, done: bool, failed: str = "") -> str:
+        """Go on. `failed`: how the step failed that the user passes over."""
         kept = set(self.state["done"]) - {at + 1}
         self.state["done"] = sorted(kept | ({at + 1} if done else set()))
-        self.state["at"] = at + 1
+        self.state["failed"].pop(str(at + 1), None)
+        if failed:
+            self.state["failed"][str(at + 1)] = failed
+        if self.state["running"] and self.state["running"]["step"] == at + 1:
+            self.state["running"] = None
+        self.state["at"], self.back = self.total if self.back else at + 1, False
         return "moved"
 
     def ask_value(self, at: int, name: str) -> None:
@@ -194,17 +260,20 @@ class Walk:
         self.app.page(self.entry)
         term.say("This step needs a value for")
         term.quote(name)
+        if not shell.fillable(self.entry.steps[at]["run"], name):
+            term.say(BAD_PLACE, YOURSELF)
+            term.pause()
+            return
         source = next((n for n, s in enumerate(self.entry.steps[:at], 1)
                        if s.get("gives") and "$" + s["gives"]["name"] == name), 0)
         term.say(f"Step {source} should have printed it." if source else "No step says where it comes from.",
                  "It is put into the command, and you see the command before it runs.")
         while value := term.line("The value, q goes back > "):
-            filled = shell.fill(self.entry.steps[at]["run"], name, value)
-            if filled is not None and not text.odd_characters(value):
-                self.values[name] = value
-                self.save()
+            self.values[name] = value
+            self.save()
+            if shell.is_plain(value):
                 return
-            term.say("That value cannot be put in safely. Type another one, or go back and type the command yourself.")
+            term.say(UNSAFE, "Type another one, or go back with q. " + YOURSELF)
 
     def take(self, at: int, output: str | None) -> bool:
         """Keep the value that this step gives. Without output the user types it."""
@@ -229,13 +298,20 @@ class Walk:
         self.save()
         term.say("A later step will use this value:")
         term.quote(f"{name} = {value}")
+        if not shell.is_plain(value):
+            term.say(UNSAFE, "The later step will stop there and show it.")
         return True
 
     def run(self, at: int, command: str, folder: Path) -> str:
         app, term, step = self.app, self.term, self.entry.steps[at]
         app.current(self.entry)
         app.page(self.entry)
+        # Written before it starts: if this terminal closes, the command may go on without it.
+        self.state["running"] = {"step": at + 1, "at": text.stamp(text.now())}
+        self.save()
         code, output = app.execute(command, folder, f"Step {at + 1}")
+        self.state["running"] = None
+        self.save()
         wanted = step.get("expect_match", "")
         found = not wanted or matches(wanted, output)
         good = code == 0 and found
@@ -258,7 +334,7 @@ class Walk:
             term.say("", *map(bold, text.wrap("  ".join([*keys, "[t] try again", "[q] leave"]), term.width)))
             key = term.key(fresh=True)
             if (key == "enter" and good) or (key == "g" and not good and self.take(at, output)):
-                return self.next(at, done=True)
+                return self.next(at, done=good, failed=failed)
             if key == "t":
                 return "again"
             if key in ("q", "quit", "back"):
