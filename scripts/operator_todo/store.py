@@ -14,7 +14,7 @@ import threading
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import entry as entries
 from . import text
@@ -103,6 +103,12 @@ class Owner:
         self._lines = queue.Queue()
 
 
+class Loaded(NamedTuple):
+    entries: list[Entry]
+    others: list[dict[str, Any]]      # open requests written for other tools
+    unreadable: list[dict[str, Any]]  # entries of this list that cannot be read
+
+
 class Store:
     def __init__(self, invoke: Invoke, repo: str = "agentops", session: str = "terminal",
                  state_dir: Path | None = None) -> None:
@@ -112,8 +118,8 @@ class Store:
 
     # Reading
 
-    def load(self) -> tuple[list[Entry], list[dict[str, Any]]]:
-        """Open entries with their history, and open requests written for other tools."""
+    def load(self) -> Loaded:
+        """Open entries with their history. A bad one is set apart and the rest still works."""
         snapshots: list[dict[str, Any]] = []
         arguments: dict[str, Any] = {"limit": 100, "state": "open"}
         while True:
@@ -122,16 +128,23 @@ class Store:
             if len(page["requests"]) < 100:
                 break
             arguments = {**arguments, "after_request_id": page["next_after_request_id"]}
-        found, others = [], []
+        found, others, unreadable = [], [], []
         for snapshot in snapshots:
-            entry = entries.from_snapshot(snapshot)
-            if entry is None:
+            if not entries.is_entry(snapshot):
                 others.append(snapshot)
-            else:
+                continue
+            entry = entries.from_snapshot(snapshot)
+            try:
+                if entry is None:
+                    raise ValueError
                 found.append(self._with_history(entry))
+            except Unreachable:
+                raise
+            except Exception:
+                unreadable.append(snapshot)
         at = text.now()
         found.sort(key=lambda e: (-e.score(at), e.created or at, e.key))
-        return found, others
+        return Loaded(found, others, unreadable)
 
     def _events(self, request_id: str) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -224,11 +237,11 @@ class Store:
         if entry.started:
             self._step(entry, "do", "blocked", "The earlier attempt ended without a result.")
         self._step(entry, "do", "in-progress", "Started from the list.")
-        entry.started = True
+        entry.started = text.stamp(text.now())
 
     def failed(self, entry: Entry, note: str) -> None:
         self._step(entry, "do", "blocked", note)
-        entry.started = False
+        entry.started = ""
 
     def done(self, entry: Entry, note: str, *, by_user: bool) -> None:
         entry.revision = self._write("report-performed", entry.request_id, entry.revision, outcome="performed",
@@ -305,8 +318,9 @@ class Store:
             return "added"
         snapshot = history[-1]
         old = entries.from_snapshot(snapshot)
-        if old is None:
-            raise StoreError("changed", "the stored entry cannot be read; use another key")
+        if old is None:  # a full entry replaces an unreadable one
+            self._write("revise", snapshot["request_id"], snapshot["revision"], packet=entries.to_packet(entry))
+            return "repaired"
         self._with_history(old)
         entry.answers, entry.again = old.answers, again or old.again
         for item in sorted(set(entry.items) - set(old.items)):

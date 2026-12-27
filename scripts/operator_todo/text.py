@@ -6,7 +6,6 @@ overrides or invisible characters that would let it paint over the tool's own wo
 from __future__ import annotations
 
 import re
-import textwrap
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -17,6 +16,8 @@ _ESCAPE = re.compile(
     r"|\x1b[ -/]*[0-~]?"                       # other escapes
 )
 _MAX_MARKS = 3
+# Letters and marks that look like nothing at all, although their category says otherwise.
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
@@ -34,7 +35,7 @@ def clean(value: object, *, multiline: bool = False) -> str:
             out.append(" ")
             continue
         category = unicodedata.category(char)
-        if category[0] == "C" or category in ("Zl", "Zp"):
+        if _BLANK.match(char) or category[0] == "C" or category in ("Zl", "Zp"):
             out.append("?")
         elif category in ("Mn", "Me"):
             marks += 1
@@ -63,11 +64,52 @@ def clip(text: str, width: int) -> str:
     return out.rstrip() + "..."
 
 
-def wrap(text: str, width: int, indent: str = "") -> list[str]:
+def fold(value: str, width: int) -> list[str]:
+    """Cut into rows by what the terminal shows, keeping every space."""
+    rows = []
+    for part in value.split("\n"):
+        row, used = "", 0
+        for char in part:
+            size = cells(char)
+            if used + size > width and row:
+                rows.append(row)
+                row, used = "", 0
+            row, used = row + char, used + size
+        rows.append(row)
+    return rows
+
+
+def wrap(value: str, width: int, indent: str = "") -> list[str]:
+    """Wrap prose at words, by display width. Runs of spaces shrink to one."""
+    room = max(width - cells(indent), 10)
     lines: list[str] = []
-    for part in text.split("\n"):
-        lines += textwrap.wrap(part, max(width - len(indent), 20)) or [""]
+    for part in value.split("\n"):
+        line = ""
+        for word in part.split():
+            if line and cells(line) + 1 + cells(word) <= room:
+                line += " " + word
+                continue
+            if line:
+                lines.append(line)
+            *full, line = fold(word, room)
+            lines += full
+        lines.append(line)
     return [indent + line for line in lines]
+
+
+def quote(value: object, width: int) -> list[str]:
+    """Foreign text: every row starts with `| ` at the left edge, which the tool's own rows never do."""
+    return ["| " + row for row in wrap(clean(value, multiline=True), width - 2)]
+
+
+def odd_characters(command: str) -> list[str]:
+    """What a reader cannot see or could mistake in a command."""
+    found = [f"U+{ord(c):04X}" for c in dict.fromkeys(command) if c != "\n" and not " " <= c <= "~"]
+    if "\n" in command.strip("\n"):
+        found.append("more than one line")
+    if re.search(r" {4,}", command):
+        found.append("a long gap")
+    return found
 
 
 def now() -> datetime:

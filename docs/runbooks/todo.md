@@ -8,11 +8,11 @@ second database and no service.
 ```
 2 things wait for you, about 7 min in all
 
-> 1  Sign the spring newsletter                                      sign, 2 min
-     Waiting: 120 members get the planting calendar.  12 days ago
+| > 1  Sign the spring newsletter                                    sign, 2 min
+|      Waiting: 120 members get the planting calendar.  12 days ago
 
-  2  Water the herb bed                                           by hand, 5 min
-     Waiting: Planting the basil.  2 days ago
+|   2  Water the herb bed                                         by hand, 5 min
+|      Waiting: Planting the basil.  2 days ago
 ```
 
 The order is by use: a near deadline, how much work an entry frees and how short
@@ -28,14 +28,23 @@ Open an entry with its number or Enter, then:
 | `h` | You did it by hand. The check runs. Without a check it asks for your word, and records that it was not checked. |
 | `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason. |
 | `a` | Ask a question. The answer appears at the same entry. |
+| `c` | Copy one command without marks. A command with unusual characters, several lines or a long gap is not copied. `agentops todo show KEY --command 1` prints one instead. |
+
+Rows that start with `|` hold text from agents, repositories or programs. The
+other rows are the tool's own. A long entry turns pages with space and `b`.
 
 `d` is there only for a reviewed action. Other commands are text to copy, marked
 NOT REVIEWED. A failed attempt stays on the list with what went wrong. It is
 never recorded as done.
 
-When the list opens, it runs the checks of reviewed actions. An entry whose check
-already passes leaves the list, and the evidence is shown and recorded. After a
-failed attempt a passing check is not enough; you confirm it with `d` or `h`.
+When the list opens, and with `r`, it fetches the reviewed actions again and runs
+the checks that say `auto_check = true`. An entry whose check already passes leaves
+the list. What the action does and the evidence are shown and recorded. After a
+failed or unfinished attempt a passing check is not enough; you confirm it with `d`
+or `h`. An attempt without a result is shown as started, and `d` asks before it runs
+a second time.
+
+An entry or action that cannot be read is named as such. The others still work.
 
 Without a terminal, with `--plain` or with `--json`, the list is only printed: no
 check runs and nothing changes. If the server cannot be reached, the last copy is
@@ -57,8 +66,8 @@ what waits is unknown, which is not the same as an empty list.
 ```
 
 - `remotes`: servers and accounts whose repositories may define actions. Every
-  checkout in `workspace` whose origin is there counts; nothing is set up per
-  repository. Without the file it is the account that this program came from.
+  checkout in `workspace` whose origin is there counts, if the folder has the same
+  name as the repository; nothing is set up per repository. Without the file it is the account that this program came from.
 - `profile`: the Vuoro client profile, if `AGENTOPS_VUORO_PROFILE` is not set.
 - `default_item`: the tracker item for entries that name none. The owner links every
   request to a work item.
@@ -117,6 +126,7 @@ effect = "Opens the valve of one plant bed for a few minutes."
 way_back = "None needed; the valve closes by itself."
 run = ["python3", "@/scripts/bed.py", "water", "{bed}", "--minutes={minutes}"]
 check = ["python3", "@/scripts/bed.py", "is-wet", "{bed}"]
+auto_check = true
 
 [actions.water-plants.params.bed]
 type = "choice"
@@ -129,17 +139,23 @@ max = 10
 ```
 
 - `check` is required and must only read. It ends with 0 when the step is done and
-  1 when it is not; anything else means "cannot tell". Its last line is the evidence.
+  10 when it is not. Anything else, such as a crash, means "cannot tell". Its last
+  line is the evidence.
+- Each command is a script of the same commit: `@/path`, or `python3`, `bash`, `sh` or
+  `node` followed directly by `@/path`. Inline code, options before the script and
+  other programs are refused; put them in the script.
 - `run` may be missing: then the user does it by hand and the check is automatic.
 - `ready` is an optional second check: 0 means that it can be done now.
-- `@/` is a file in the same commit. A parameter is one argument, or part of one. It
+- A parameter is one argument, or part of one. It
   is never a shell line, a file name after `@/`, or a value that starts with `-`.
 - Parameters are `choice` (`values`), `integer` (`min`, `max`) or `text`
   (`pattern`, `max_length`).
-- `directory`: `reviewed` (the unpacked commit, the default), `checkout` or `home`.
-- `needs_terminal`, `needs_key`, `auto_check` (false if the check should not run when
-  the list opens), `check_seconds` and `settle_seconds` (how long an effect may take
-  to show).
+- Commands start in an unpacked copy of the commit, not in a checkout, and get only a
+  few variables such as `PATH`, `HOME` and `SSH_AUTH_SOCK`. A script sets the rest.
+- `auto_check = true` lets the check run when the list opens. Use it only for a quick
+  check that needs no person and has no side effects.
+- `needs_terminal`, `needs_key`, `check_seconds` and `settle_seconds` (how long an
+  effect may take to show).
 
 `agentops todo check-actions .agentops/todo-actions.toml` checks a file.
 
@@ -150,10 +166,11 @@ max = 10
   checkout, and run from there. If `main` moves between showing and running, or the
   entry changes, nothing runs.
 - "Reviewed" means "on `main` of an allowed repository". It is as good as the rules
-  for getting there. Programs named without `@/`, such as `python3` or `git`, come
-  from your `PATH`, and an action with `directory = "checkout"` works on your files.
+  for getting there. Interpreters, and programs that a script calls, come from your
+  `PATH`.
 - Text from requests is shown without escape sequences, control characters or
-  invisible characters, behind a `|`. It can still say something untrue.
+  invisible characters, and every row of it starts with `|`. It can still say
+  something untrue, or use letters that look like others in a title or a reason.
 - Acting needs a real terminal, and a session that is marked as an agent's is
   refused. This stops accidents and non-interactive callers. It does not stop a
   program that runs as the same user and wants to pretend: it can open a

@@ -18,6 +18,7 @@ schema = "agentops-todo-actions/v1"
 effect = "Opens the valve of one plant bed for a few minutes."
 way_back = "None needed; the valve closes by itself."
 check = ["python3", "@/scripts/bed.py", "is-wet", "{bed}"]
+auto_check = true
 run = ["python3", "@/scripts/bed.py", "water", "{bed}", "--minutes={minutes}"]
 
 [actions.water-plants.params.bed]
@@ -35,11 +36,11 @@ way_back = "Take the sign down."
 check = ["python3", "@/scripts/bed.py", "is-wet", "sign"]
 """
 SCRIPT = """
-import os, pathlib, sys
-state = pathlib.Path(os.environ["DEMO_GARDEN"]) / sys.argv[2]
+import pathlib, sys
+state = pathlib.Path(BEDS) / sys.argv[2]
 if sys.argv[1] == "is-wet":
     print(f"{sys.argv[2]}: soil is wet" if state.exists() else f"{sys.argv[2]}: soil is dry")
-    sys.exit(0 if state.exists() else 1)
+    sys.exit(0 if state.exists() else 10)
 if (state.parent / "no-water").exists():
     print("no water pressure"); sys.exit(4)
 print(f"watering {sys.argv[2]} {sys.argv[3]}"); state.touch()
@@ -61,7 +62,7 @@ def garden(base: Path) -> Path:
     (checkout / ".agentops").mkdir()
     (checkout / "scripts").mkdir()
     (checkout / ".agentops" / "todo-actions.toml").write_text(ACTIONS)
-    (checkout / "scripts" / "bed.py").write_text(SCRIPT)
+    (checkout / "scripts" / "bed.py").write_text(SCRIPT.replace("BEDS", repr(str(base / "bed"))))
     git(checkout, "remote", "add", "origin", str(server))
     push(checkout)
     return checkout

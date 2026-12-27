@@ -4,6 +4,7 @@
   agentops todo                     open the list (plain text when not on a terminal)
   agentops todo --json              the same list for programs
   agentops todo show KEY            one entry, open or closed, and how it ended
+  agentops todo show KEY --command 2   only the second command, to copy or pipe
 
 For agents:
   agentops todo add FILE            add or update an entry by its key (- reads stdin)
@@ -41,6 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     show = commands.add_parser("show", help="one entry and how it ended")
     show.add_argument("key")
+    show.add_argument("--command", type=int, dest="number", metavar="N", help="print only the Nth command, unreviewed")
     add = commands.add_parser("add", help="add or update an entry by its key")
     add.add_argument("file", help="JSON file with one entry, or - for stdin")
     add.add_argument("--again", default="", metavar="REASON", help="why a closed entry is needed again")
@@ -73,20 +75,24 @@ def _print_json(value: Any) -> None:
 def show_list(store: Store, args: argparse.Namespace) -> int:
     width = max(min(shutil.get_terminal_size((80, 24)).columns, 100), 30)
     try:
-        found, others = store.load()
+        loaded = store.load()
     except Unreachable as exc:
         return _show_copy(store, exc, args.json, width)
+    found, others, unreadable = loaded
     store.save_copy(found)
     if args.json:
         _print_json({"schema": "agentops-todo-list/v1", "source": "server", "at": text.stamp(text.now()),
-                     "entries": [entries.as_json(e) for e in found], "other_requests": len(others)})
+                     "entries": [entries.as_json(e) for e in found], "other_requests": len(others),
+                     "unreadable": [text.clean(s.get("request_id")) for s in unreadable]})
         return 0
     print("\n".join(screen.list_lines(found, width)).rstrip())
+    if unreadable:
+        print("\n" + "\n".join(screen.unreadable_rows(unreadable, len(unreadable), width)))
     if args.others:
         print("\nOpen requests from other tools:")
         print("\n".join(screen.outside_words(o, width) for o in others) or "  none")
     elif others:
-        print(f"\n{len(others)} older requests from other tools: agentops todo --others")
+        print(f"\n{len(others)} requests from other tools: agentops todo --others")
     return 0
 
 
@@ -104,8 +110,8 @@ def _show_copy(store: Store, why: Exception, as_json: bool, width: int) -> int:
     print(f"This is the copy from {text.ago(text.parse_time(copy['at']))}. It may be wrong by now, "
           "and you can only read it.\n")
     for number, row in enumerate(copy["entries"], 1):
-        print(f" {number:>2}  {text.clip(text.clean(row.get('title')), width - 5)}")
-        print(f"     Waiting: {text.clip(text.clean(row.get('waiting')), width - 14)}")
+        print(f"| {number:>2}  {text.clip(text.clean(row.get('title')), width - 6)}")
+        print(f"|     Waiting: {text.clip(text.clean(row.get('waiting')), width - 15)}")
     if not copy["entries"]:
         print("Nothing waited for you then.")
     return 3
@@ -126,7 +132,7 @@ def interactive(store: Store, library: Library) -> int:
         return 130
 
 
-def show_one(store: Store, key: str, as_json: bool) -> int:
+def show_one(store: Store, key: str, as_json: bool, number: int | None = None) -> int:
     history = store.generations(key)
     if not history:
         raise StoreError("not-found", f"there is no entry with the key {key}")
@@ -134,11 +140,23 @@ def show_one(store: Store, key: str, as_json: bool) -> int:
     if entry is None:
         raise StoreError("changed", "the stored entry cannot be read")
     entry = store.reload(entry)
+    if number is not None:
+        commands = [s["run"] for s in entry.steps if s.get("run")]
+        if not 1 <= number <= len(commands):
+            raise StoreError("not-found", f"this entry has {len(commands)} commands")
+        odd = text.odd_characters(commands[number - 1])
+        if odd:
+            raise StoreError("odd", f"not printed, the command has {', '.join(odd)}; look at it with: todo show {key}")
+        print("todo: NOT REVIEWED, an agent wrote this command", file=sys.stderr)
+        print(commands[number - 1])
+        return 0
     if as_json:
         _print_json({**entries.as_json(entry), "ending": end})
         return 0
-    print("\n".join(screen.entry_lines(entry, 80)))
-    print(f"\nState: {end['state']}" + (f" - {end['note']}" if end["note"] else ""))
+    print("\n".join(screen.entry_head(entry, 80) + screen.entry_lines(entry, 80)))
+    print(f"\nState: {end['state']}")
+    if end["note"]:
+        print("\n".join(text.quote(end["note"], 80)))
     return 0
 
 
@@ -180,7 +198,7 @@ def _open_entry(store: Store, key: str) -> entries.Entry:
 
 
 def questions(store: Store, as_json: bool) -> int:
-    found, _ = store.load()
+    found = store.load().entries
     rows = [{"key": e.key, "title": text.clean(e.title), "question": text.clean(e.open_question["question"]),
              "asked_at": e.open_question["at"], "sessions": sorted({d["session_id"] for d in e.links})}
             for e in found if e.open_question]
@@ -209,7 +227,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "add":
             return add(store, library, args)
         if args.command == "show":
-            return show_one(store, args.key, args.json)
+            return show_one(store, args.key, args.json, args.number)
         if args.command == "questions":
             return questions(store, args.json)
         if args.command == "answer":
@@ -236,7 +254,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
     except Unreachable as exc:
         print(f"todo: the server cannot be reached ({exc}); nothing is known to be recorded", file=sys.stderr)
         return 3
-    except (ActionError, RequestClientError, StoreError, OSError) as exc:
+    except (ActionError, RequestClientError, StoreError, OSError, UnicodeDecodeError) as exc:
         print(f"todo: {exc}", file=sys.stderr)
         return 2
     finally:

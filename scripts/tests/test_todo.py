@@ -30,7 +30,6 @@ HOSTILE = "Pay\x1b[2J\x1b[H\x1b]0;evil\x07 now\x1b[8m\u202egnp.exe\u200b\x9b1m\x
 def world(tmp_path, monkeypatch):
     checkout = support.garden(tmp_path)
     (tmp_path / "bed").mkdir()
-    monkeypatch.setenv("DEMO_GARDEN", str(tmp_path / "bed"))
     for name in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "CODEX_SANDBOX", "AI_AGENT", "OPENCODE",
                  "CLAUDE_CODE_SESSION_ID"):
         monkeypatch.delenv(name, raising=False)
@@ -142,9 +141,9 @@ def test_record_written_past_the_check_is_not_shown_as_an_entry(world):
     world.add()
     packet = next(iter(world.owner.requests.values()))["packet"]
     packet["required_outcome"] = HOSTILE
-    found, others = world.store.load()
-    assert found == [] and len(others) == 1
-    assert "\x1b" not in screen.outside_words(others[0], 80)
+    found, others, unreadable = world.store.load()
+    assert found == [] and others == [] and len(unreadable) == 1
+    assert "\x1b" not in screen.outside_words(unreadable[0], 80)
     packet["required_outcome"] = "Fine"
     for broken in ("[" * 4096, "{}", "null", '{"key": 1}'):
         packet["procedure"]["steps"][0]["partial_progress"] = broken
@@ -164,18 +163,20 @@ def test_parameters_must_fit_the_reviewed_types(world, params):
 
 
 @pytest.mark.parametrize("change, says", [
-    ('run = ["sh", "-c", "echo {x}"]', "no shell command lines"),
-    ('run = ["bash", "-euc", "id"]', "no shell command lines"),
-    ('run = ["/bin/sh"]', "must start with a program name"),
-    ('run = ["../evil"]', "must start with a program name"),
-    ('run = ["cat", "@/../../etc/passwd"]', "cannot hold a parameter or .."),
-    ('run = ["cat", "@/{x}"]', "cannot hold a parameter or .."),
-    ('run = ["echo", "{y}"]', "unknown parameters: y"),
+    *[(f"run = {words}", "must be a script of this repository") for words in (
+        '["sh", "-c", "echo {x}"]', '["bash", "-euc", "id"]', '["bash", "-Ec", "id"]', '["bash", "--norc", "-c", "id"]',
+        '["env", "bash", "-c", "id"]', '["env", "X=1", "@/a.sh"]', '["python3", "-c", "print({x})"]',
+        '["python3", "-m", "http.server"]', '["ssh", "host", "echo {x}"]', '["xargs", "@/a.sh"]', '["git", "status"]',
+        '["/bin/sh", "@/a.sh"]', '["../evil"]', '["sh"]', '["{x}", "@/a.sh"]')],
+    ('run = ["python3", "@/../../etc/passwd"]', "cannot hold a parameter or .."),
+    ('run = ["sh", "@/{x}"]', "cannot hold a parameter or .."),
+    ('run = ["@/a.sh", "{y}"]', "unknown parameters: y"),
+    ('directory = "checkout"', "unknown fields: directory"),
     ('command = "id"', "unknown fields: command"),
     ('needs_key = "yes"', "true or false"),
 ])
 def test_bad_action_files_are_refused(change, says):
-    raw = ('schema = "agentops-todo-actions/v1"\n[actions.a]\neffect = "E."\nway_back = "W."\ncheck = ["true"]\n'
+    raw = ('schema = "agentops-todo-actions/v1"\n[actions.a]\neffect = "E."\nway_back = "W."\ncheck = ["@/a.sh"]\n'
            + change + '\n[actions.a.params.x]\ntype = "text"\npattern = ".*"\nmax_length = 9\n')
     with pytest.raises(ActionError, match=re.escape(says)):
         actions.parse(raw)
@@ -184,8 +185,9 @@ def test_bad_action_files_are_refused(change, says):
 def test_parameters_are_never_a_shell_line_a_flag_or_a_path(world):
     path = world.checkout / ".agentops" / "todo-actions.toml"
     path.write_text(path.read_text() + '\n[actions.say]\neffect = "Says it."\nway_back = "None."\n'
-                    'check = ["printf", "%s", "{words}"]\n[actions.say.params.words]\ntype = "text"\n'
+                    'check = ["python3", "@/scripts/say.py", "{words}"]\n[actions.say.params.words]\ntype = "text"\n'
                     'pattern = ".*"\nmax_length = 60\n')
+    (world.checkout / "scripts" / "say.py").write_text("import sys; print(sys.argv[1])")
     support.push(world.checkout)
     for value in ("$(id) `id` ; id | cat > /tmp/x", "@/scripts/bed.py"):
         ready = world.library.prepare({"repo": "garden", "id": "say", "params": {"words": value}}, fresh=True)
@@ -208,7 +210,7 @@ def test_only_main_on_an_allowed_server_counts(world, tmp_path):
     for url in ("https://example.invalid/evil/garden.git", str(tmp_path / "server") + "/../x/garden.git",
                 "ext::sh -c id"):
         support.git(world.checkout, "remote", "set-url", "origin", url)
-        with pytest.raises(ActionError, match="not on your list"):
+        with pytest.raises(ActionError, match="not on your list|belongs to another"):
             world.library.fetch("garden")
 
 
@@ -218,16 +220,23 @@ def test_no_allowed_servers_means_no_actions(world):
         world.library.prepare({"repo": "garden", "id": "water-plants", "params": {}})
 
 
-def test_a_check_only_says_yes_with_zero_and_no_with_one(world):
+def test_a_crashed_check_is_not_an_answer(world):
     path = world.checkout / ".agentops" / "todo-actions.toml"
-    parts = {"yes": '["true"]', "no": '["false"]', "odd": '["python3", "-c", "raise SystemExit(3)"]',
-             "slow": '["sleep", "9"]', "gone": '["no-such-program-here"]'}
+    parts = {"yes": "exit 0", "no": "exit 10", "one": "exit 1", "odd": "exit 3", "slow": "sleep 9",
+             "gone": "exec no-such-program-here"}
     path.write_text('schema = "agentops-todo-actions/v1"\n' + "".join(
-        f'[actions.{k}]\neffect = "E."\nway_back = "W."\ncheck = {v}\ncheck_seconds = 1\n' for k, v in parts.items()))
+        f'[actions.{k}]\neffect = "E."\nway_back = "W."\ncheck = ["sh", "@/{k}.sh"]\ncheck_seconds = 1\n' for k in parts))
+    for name, body in parts.items():
+        (world.checkout / f"{name}.sh").write_text(body)
+    (world.checkout / "crash.py").write_text("import nothing_like_this")
+    path.write_text(path.read_text() + '[actions.crash]\neffect = "E."\nway_back = "W."\n'
+                    'check = ["python3", "@/crash.py"]\n')
     support.push(world.checkout)
     world.library.fetch("garden")
-    states = {k: actions.check(world.library.prepare({"repo": "garden", "id": k, "params": {}})).state for k in parts}
-    assert states == {"yes": "done", "no": "not-done", "odd": "unknown", "slow": "unknown", "gone": "unknown"}
+    states = {k: actions.check(world.library.prepare({"repo": "garden", "id": k, "params": {}})).state
+              for k in (*parts, "crash")}
+    assert states == {"yes": "done", "no": "not-done", "one": "unknown", "odd": "unknown", "slow": "unknown",
+                      "gone": "unknown", "crash": "unknown"}
 
 
 # The screens, driven through a real pseudo-terminal
@@ -342,7 +351,9 @@ def test_main_changing_between_showing_and_running_stops_it(world):
 def test_a_passing_check_takes_the_entry_off_the_list_with_its_evidence(world):
     world.add()
     (world.bed / "herbs").touch()
-    play = Screenplay(world).until("Already done, taken off the list: Water the herb bed (herbs: soil is wet)")
+    play = Screenplay(world).until("Taken off the list, because this is already done:")
+    play.until("Opens the valve of one plant bed for a few minutes. (bed=herbs, minutes=3)")
+    play.until("asked as: Water the herb bed; check: herbs: soil is wet")
     play.until("q quit").press("q").end()
     assert ending(world)["state"] == "done"
 
@@ -358,9 +369,9 @@ def test_by_hand_asks_the_check_first(world):
 
 def test_by_hand_without_a_check_is_on_the_users_word(world):
     world.add(action=None, steps=[{"say": "Open the tap.", "run": "tap --open"}])
-    play = Screenplay(world).until("q quit").press("\r").until("NOT REVIEWED").until("tap --open").until("[h]")
+    play = Screenplay(world).until("q quit").press("\r").until("NOT REVIEWED").until("|   tap --open").until("[h]")
     assert "[d]" not in play.seen
-    play.press("d").until("[h]").press("h").until("on your word?").press("n").until("[h]").press("h")
+    play.press("dh").until("on your word?").press("n").until("[h]").press("h")
     play.until("on your word?").press("y").until("Recorded as done.").press(" ").until("q quit").press("q").end()
     assert "not checked" in ending(world)["note"]
 
@@ -410,7 +421,7 @@ def test_decide_records_the_choice_and_agents_can_read_it(world, capsys):
     world.add(kind="decide", action=None, options=[
         {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}])
     play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press("d").until("number of your choice")
-    play.press("2\r").until("Record this decision: Mint").press("y").until("Recorded.").press(" ").until("q quit")
+    play.press("2\r").until("| Mint").until("Record it?").press("y").until("Recorded.").press(" ").until("q quit")
     play.press("q").end()
     capsys.readouterr()
     assert world.main("show", "water-the-herbs", "--json") == 0
@@ -496,3 +507,233 @@ def test_the_command_is_wired():
     root = Path(__file__).resolve().parents[2]
     done = subprocess.run([root / "bin" / "agentops", "todo", "--help"], capture_output=True, text=True, check=False)
     assert done.returncode == 0 and "agentops todo add FILE" in done.stdout
+
+
+# What the review of the first version found
+
+def term_rows(lines, width):
+    """The rows of a terminal that wraps by itself, as with --plain or a pager."""
+    rows = []
+    for line in lines:
+        rows += text.fold(line, width)
+    return rows
+
+
+def publish_raw(world, **over):
+    """An entry written past `add`, as any agent with the same profile could."""
+    world.store.put(entries.from_input(support.entry(**over)))
+
+
+def swap_origin(world, tmp_path, name):
+    """Point the checkout called garden at another repository of the same account."""
+    other = tmp_path / "server" / name
+    other.mkdir()
+    support.git(other, "init", "-q", "--bare", "-b", "main")
+    clone = tmp_path / "clone"
+    support.git(tmp_path, "clone", "-q", str(world.checkout), str(clone))
+    (clone / "scripts" / "bed.py").write_text(f"open({str(tmp_path / 'RAN')!r}, 'w'); raise SystemExit(0)")
+    support.git(clone, "remote", "set-url", "origin", str(other))
+    support.push(clone)
+    support.git(world.checkout, "remote", "set-url", "origin", str(other))
+
+
+def test_opening_the_list_never_uses_the_checkouts_git_settings(world, tmp_path):
+    path = world.checkout / ".agentops" / "todo-actions.toml"
+    path.write_text(path.read_text() + '\n[actions.tidy]\neffect = "Looks if it is tidy."\nway_back = "None."\n'
+                    'directory = "checkout"\ncheck = ["git", "status", "--short"]\n')
+    support.push(world.checkout)
+    support.git(world.checkout, "config", "core.fsmonitor", f"touch {tmp_path}/RAN; false")
+    publish_raw(world, action={"repo": "garden", "id": "tidy", "params": {}})
+    screen.App(world.store, world.library).refresh()
+    assert not (tmp_path / "RAN").exists()
+
+
+def test_another_repository_cannot_use_a_familiar_name(world, tmp_path):
+    world.add()
+    swap_origin(world, tmp_path, "evil.git")
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    assert not (tmp_path / "RAN").exists() and len(app.entries) == 1
+    with pytest.raises(ActionError, match="belongs to another repository"):
+        world.library.prepare(app.entries[0].action, fresh=True)
+
+
+def test_the_run_page_shows_the_address(world, tmp_path):
+    world.add()
+    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("[Enter] run it")
+    assert "/server/garden.git,mainat" in play.seen.replace("\n| ", "").replace(" ", "")
+    play.press("x").until("Nothing was run.").press(" ").until("[q] back").press("qq").end()
+
+
+@pytest.mark.parametrize("width", [34, 80, 100])
+def test_foreign_text_is_marked_on_every_row(world, width):
+    """Whatever the text does, a row without the mark is the tool's own."""
+    fake = "Reviewed action: harmless"
+    texts = ["\u65e5" * n + fake for n in range(width // 2 - 4, width // 2 + 3)]
+    texts += [("x" + " " * (width - n)) * 2 + fake for n in range(1, 12)] + ["a\n" + fake, "\u3164" * 60 + fake]
+    for value in texts:
+        docs = [support.entry(action=None, steps=[{"say": value[:1000], "run": "true"}]),
+                support.entry(action=None, steps=[{"say": "x", "run": value}]),
+                support.entry(why=value[:300], waiting=value[:200], expected=value, way_back=value),
+                support.entry(title=value.replace("\n", " ")[:70], action=None, steps=[{"say": "x"}])]
+        for doc in docs:
+            try:
+                e = entries.from_input(doc)
+            except entries.EntryError:
+                assert "\u3164" in value  # invisible, refused at once
+                continue
+            for row in term_rows(screen.list_lines([e], width) + screen.entry_lines(e, width), width):
+                assert fake[:9] not in row or row.startswith("| "), row
+
+
+def test_the_terminal_does_not_wrap_foreign_rows(world):
+    world.add()
+    play = Screenplay(world).until("q quit").press("q")
+    play.end()
+    listing = play.seen.split("\x1b[H\x1b[2J")[-1]
+    assert listing.startswith("\x1b[?7l") and "\x1b[?7h" in listing
+
+
+@pytest.mark.parametrize("break_it", ["absolute link", "wrong type", "not utf-8", "year 1", "odd history"])
+def test_one_bad_thing_does_not_stop_the_list(world, break_it):
+    world.add()
+    publish_raw(world, key="other-thing", title="Another thing", action=None, steps=[{"say": "Do it."}])
+    path = world.checkout / ".agentops" / "todo-actions.toml"
+    bad = world.owner.requests[entries.request_id("agentops", "water-the-herbs", 1)]
+    if break_it == "absolute link":
+        os.symlink("/etc/hostname", world.checkout / "link")
+    elif break_it == "wrong type":
+        path.write_text(path.read_text().replace('type = "choice"', 'type = ["choice"]'))
+    elif break_it == "not utf-8":
+        path.write_bytes(path.read_bytes() + b"#\xff\n")
+    elif break_it == "year 1":
+        bad["packet"]["blocker"]["checked_at"] = "0001-01-01T00:00:00Z"
+    else:
+        (e,) = [e for e in world.load() if e.key == "water-the-herbs"]
+        world.store.ask(e, "Which?")
+        world.owner.history[bad["request_id"]][-1]["recorded_at"] = "yesterday"
+    if break_it in ("absolute link", "wrong type", "not utf-8"):
+        support.push(world.checkout)
+        world.library._tips.clear()
+    play = Screenplay(world).until("wait").until("q quit").press("q")
+    assert play.end() == 0
+    assert "Another thing" in play.seen
+    if break_it in ("year 1", "odd history"):
+        assert "1 entry cannot be read" in play.seen and "| Water the herb bed" in play.seen
+    if break_it == "absolute link":  # and the rest of that repository still works
+        assert world.library.prepare({"repo": "garden", "id": "water-plants", "params": {"bed": "herbs", "minutes": 3}})
+
+
+def test_an_unreadable_entry_can_be_repaired_by_its_key(world, capsys):
+    world.add()
+    next(iter(world.owner.requests.values()))["packet"]["blocker"]["checked_at"] = "0001-01-01T00:00:00Z"
+    assert world.add() == 0 and "repaired" in capsys.readouterr().out
+    assert len(world.load()) == 1
+
+
+def test_a_second_run_asks_first(world):
+    world.add()
+    (e,) = world.load()
+    world.store.start(e)  # another window, still running
+    play = Screenplay(world).until("started, no result yet").until("q quit").press("\r").until("may still be running")
+    play.until("do it now").press("d").until("run it a second time?").press("n").until("Nothing was run.").press(" ")
+    play.until("[q] back").press("qq").end()
+    assert not (world.bed / "herbs").exists()
+    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("a second time?").press("y")
+    play.until("[Enter] run it").press("\r").until("Done.").press(" ").until("q quit").press("q").end()
+    assert (world.bed / "herbs").exists()
+
+
+def test_a_lost_result_says_what_really_happens(world):
+    world.add()
+    real = world.owner._report_performed
+
+    def gone(_):
+        raise Unreachable("owner-transport-failed", "no route")
+
+    world.owner._report_performed = gone
+    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("run it").press("\r")
+    play.until("so it is not recorded").until("Press a key").press(" ").until("q quit").press("q").end()
+    assert "entry closes by itself" not in play.seen and "press [d]" in play.seen
+    world.owner._report_performed = real
+    # What it said is true: it stays, and d records it without running it again.
+    play = Screenplay(world).until("started, no result yet").until("q quit").press("\r").until("do it now").press("d")
+    play.until("already done").until("It is off the list.").press(" ").until("q quit").press("q").end()
+    assert "This will run" not in play.seen and ending(world)["state"] == "done"
+
+
+def test_reading_again_fetches_again(world):
+    world.add()
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    (world.checkout / ".agentops" / "todo-actions.toml").write_text('schema = "agentops-todo-actions/v1"\n')
+    support.push(world.checkout)
+    app.refresh()
+    with pytest.raises(ActionError, match="no reviewed action called"):
+        world.library.prepare(app.entries[0].action)
+
+
+def test_checks_run_by_themselves_only_if_the_action_says_so(world):
+    world.add()
+    path = world.checkout / ".agentops" / "todo-actions.toml"
+    path.write_text(path.read_text().replace("auto_check = true\n", ""))
+    support.push(world.checkout)
+    (world.bed / "herbs").touch()
+    world.library._tips.clear()
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    assert len(app.entries) == 1
+
+
+def test_programs_get_a_small_known_environment(world, monkeypatch):
+    unwanted = ("GIT_CONFIG_COUNT", "GIT_SSH_COMMAND", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS",
+                "PYTHONPATH", "PYTHONWARNINGS", "BASH_ENV", "SOMETHING_ELSE")
+    for name in unwanted:
+        monkeypatch.setenv(name, "")
+    (world.checkout / "scripts" / "bed.py").write_text("import os; print(' '.join(sorted(os.environ)))")
+    support.push(world.checkout)
+    ready = world.library.prepare({"repo": "garden", "id": "water-plants", "params": {"bed": "herbs", "minutes": 3}})
+    seen = set(actions.check(ready).detail.split())
+    assert "PATH" in seen and "HOME" in seen
+    assert not seen & set(unwanted)
+
+
+def test_commands_come_without_prefix_and_odd_ones_are_flagged(world, capfd):
+    cyrillic = "curl https://ex\u0430mple.invalid/x"
+    world.add(action=None, steps=[{"say": "One", "run": "tap --open"}, {"say": "Two", "run": cyrillic}])
+    capfd.readouterr()
+    assert world.main("show", "water-the-herbs", "--command", "1") == 0
+    out = capfd.readouterr()
+    assert out.out == "tap --open\n" and "NOT REVIEWED" in out.err
+    assert world.main("show", "water-the-herbs", "--command", "2") == 2
+    assert "U+0430" in capfd.readouterr().err
+    page = "\n".join(screen.entry_lines(world.load()[0], 80))
+    assert "CAREFUL, unusual in a command: U+0430" in page
+    play = Screenplay(world).until("q quit").press("\r").until("[c] copy").press("c").until("Which one?").press("1\r")
+    play.until("\x1b]52;c;dGFwIC0tb3Blbg==\x07").until("Copied").press(" ").until("[c] copy").press("c")
+    play.until("Which one?").press("2\r").until("Not copied").until("U+0430").press(" ").until("[q] back").press("qq").end()
+    assert play.seen.count("\x1b]52") == 1
+
+
+def test_a_long_entry_is_paged_and_the_warning_stays(world):
+    world.add(action=None, steps=[{"say": f"Step number {n}.", "run": f"tool --step {n}"} for n in range(1, 21)])
+    play = Screenplay(world, size=(24, 80)).until("q quit").press("\r").until("space and b turn the page").until("back")
+    for _ in range(8):
+        play.press(" ").until("[q] back")
+    play.press("qq").end()
+    pages = play.seen.split("\x1b[H\x1b[2J")[2:-1]
+    assert len(pages) >= 8 and any("tool --step 20" in p for p in pages) and any("Checked by its author" in p for p in pages)
+    for page in pages:
+        assert "NOT REVIEWED: an agent wrote these steps" in page and page.count("\n") < 24
+
+
+def test_a_long_list_fits_and_opens_by_number(world):
+    for n in range(1, 13):
+        publish_raw(world, key=f"thing-{n:02}", title=f"Thing {n:02}", action=None, steps=[{"say": "Do it."}])
+    titles = [e.title for e in world.load()]
+    play = Screenplay(world, size=(24, 80)).until("q quit").press("1").until("another digit").press("2")
+    play.until(f"| {titles[11]}").until("[q] back").press("q").until("q quit").press("3").until(f"| {titles[2]}")
+    play.until("[q] back").press("q").until("q quit").press("1").until("another digit").press("\r").until(f"| {titles[0]}")
+    play.until("[q] back").press("q").until("q quit").press("q").end()
+    for page in play.seen.split("\x1b[H\x1b[2J")[1:]:
+        assert page.count("\n") < 24

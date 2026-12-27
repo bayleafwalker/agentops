@@ -11,7 +11,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import tarfile
@@ -29,10 +28,13 @@ ACTION_FILE = ".agentops/todo-actions.toml"
 SCHEMA = "agentops-todo-actions/v1"
 CONFIG_SCHEMA = "agentops-todo-config/v1"
 ROOT = Path(__file__).resolve().parents[2]
-_PROGRAM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 _PLACE = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
-_DROP_ENV = ("BASH_ENV", "ENV", "LD_PRELOAD", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME")
+INTERPRETERS = ("python3", "bash", "sh", "node")
+NOT_DONE = 10  # a crash usually ends with 1 or 2, so those say nothing about the step
+_CHECK_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "XDG_RUNTIME_DIR",
+              "SSH_AUTH_SOCK", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE")
+_RUN_ENV = (*_CHECK_ENV, "TERM", "COLORTERM", "TERMINFO", "TERMINFO_DIRS", "GPG_TTY", "DISPLAY", "WAYLAND_DISPLAY",
+            "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
 
 class ActionError(RuntimeError):
@@ -47,10 +49,9 @@ class Action:
     check: tuple[str, ...]
     run: tuple[str, ...] = ()
     ready: tuple[str, ...] = ()
-    directory: str = "reviewed"
     needs_terminal: bool = False
     needs_key: bool = False
-    auto_check: bool = True
+    auto_check: bool = False
     check_seconds: int = 20
     settle_seconds: int = 0
     params: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -64,7 +65,7 @@ class Ready:
     commit: str
     params: dict[str, str]
     root: Path
-    directory: Path
+    url: str
 
     def argv(self, part: str) -> list[str]:
         out = []
@@ -78,6 +79,11 @@ class Ready:
         """The command as it will run, with the unpacked commit written as @/."""
         words = [_PLACE.sub(lambda m: self.params[m[1]], word) for word in getattr(self.action, part)]
         return shlex.join(words)
+
+    def what(self) -> str:
+        """The reviewed effect with its parameters; this, not the title, says what happens."""
+        given = ", ".join(f"{k}={v}" for k, v in sorted(self.params.items()))
+        return self.action.effect + (f" ({given})" if given else "")
 
     def source(self) -> str:
         return f"{self.repo}, main at {self.commit[:10]}"
@@ -116,8 +122,6 @@ def _action(name: str, body: Any) -> Action:
         value = body.get(name_, low)
         if type(value) is not int or not low <= value <= high:
             raise bad(f"{name_} must be from {low} to {high}")
-    if body.get("directory", "reviewed") not in ("reviewed", "checkout", "home"):
-        raise bad("directory must be reviewed, checkout or home")
 
     params = body.get("params", {})
     if not isinstance(params, dict):
@@ -125,7 +129,7 @@ def _action(name: str, body: Any) -> Action:
     for key, rule in params.items():
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", key) or not isinstance(rule, dict):
             raise bad(f"parameter name {text.clean(key)} must be a-z, 0-9 and _")
-        shape = {"choice": {"values"}, "integer": {"min", "max"}, "text": {"pattern", "max_length"}}.get(rule.get("type"))
+        shape = {"choice": {"values"}, "integer": {"min", "max"}, "text": {"pattern", "max_length"}}.get(str(rule.get("type")))
         if shape is None or set(rule) != shape | {"type"}:
             raise bad(f"parameter {key} must be a choice (values), integer (min, max) or text (pattern, max_length)")
         if rule["type"] == "choice" and not (isinstance(rule["values"], list) and rule["values"] and all(
@@ -146,18 +150,18 @@ def _action(name: str, body: Any) -> Action:
     for part in ("check", "run", "ready"):
         words = body.get(part, [])
         if part == "check" and not words:
-            raise bad("check is missing: a read-only command that ends with 0 when done and 1 when not done")
+            raise bad(f"check is missing: a read-only script that ends with 0 when done and {NOT_DONE} when not done")
         if not isinstance(words, list) or any(not isinstance(w, str) or not w or text.clean(w) != w for w in words):
             raise bad(f"{part} must be a list of plain texts")
         if words:
-            first = words[0]
-            if not (first.startswith("@/") or _PROGRAM.fullmatch(first)):
-                raise bad(f"{part} must start with a program name or @/path in this repository")
+            # Only a script of the same commit: no inline code, no wrapper, no option before it.
+            script = words[1] if words[0] in INTERPRETERS and len(words) > 1 else words[0]
+            if not script.startswith("@/"):
+                raise bad(f"{part} must be a script of this repository: @/path, or one of "
+                          f"{', '.join(INTERPRETERS)} followed by @/path")
             for word in words:
                 if word.startswith("@/") and (_PLACE.search(word) or ".." in word.split("/")):
                     raise bad(f"{part}: a @/path cannot hold a parameter or ..")
-            if first.rsplit("/", 1)[-1] in _SHELLS and any(re.fullmatch(r"-[a-z]*c[a-z]*", w) for w in words[1:]):
-                raise bad(f"{part}: no shell command lines; put it in a script")
             unknown = {m for w in words for m in _PLACE.findall(w)} - set(params)
             if unknown:
                 raise bad(f"{part} uses unknown parameters: " + ", ".join(sorted(unknown)))
@@ -225,7 +229,7 @@ class Config:
 
 
 def _git(*args: str, cwd: Path | None = None, timeout: int = 60) -> bytes:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in ("GIT_SSH", "GIT_SSH_COMMAND")}
+    env = {k: v for k, v in os.environ.items() if k in _CHECK_ENV}
     env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, env=env, timeout=timeout,
@@ -276,8 +280,10 @@ class Library:
         url = _git("config", "--local", "--get", "remote.origin.url", cwd=checkout).decode().strip()
         for prefix in self.config.remotes:
             rest = url[len(prefix):] if url.startswith(prefix) else ""
-            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*?(?:\.git)?", rest):
+            if rest and rest.removesuffix(".git") == repo:
                 return url
+            if rest:
+                raise ActionError(f"the checkout called {repo} belongs to another repository: {text.clean(url)}")
         raise ActionError(f"{repo} is not on your list of allowed servers ({Config.path()})")
 
     def fetch(self, repo: str) -> str:
@@ -306,12 +312,25 @@ class Library:
                 root = Path(self._temp.name) / f"{repo}-{commit[:12]}"
                 raw = _git("archive", "--format=tar", commit, cwd=self.cache / f"{repo}.git")
                 with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-                    archive.extractall(root, filter="data")
+                    archive.extractall(root, filter=_safe_member)
                 self._roots[repo, commit] = root
             return self._roots[repo, commit]
 
     def prepare(self, wanted: dict[str, Any], *, fresh: bool = False) -> Ready:
         """Bind a request's action to the reviewed definition; `fresh` asks the server again."""
+        try:
+            return self._prepare(wanted, fresh)
+        except ActionError:
+            raise
+        except Exception as exc:  # whatever is wrong on main, only this action is affected
+            raise ActionError(f"its reviewed action cannot be read ({type(exc).__name__})") from None
+
+    def forget(self) -> None:
+        """Ask the servers again at the next use."""
+        with self._lock:
+            self._tips.clear()
+
+    def _prepare(self, wanted: dict[str, Any], fresh: bool) -> Ready:
         repo, name = wanted["repo"], wanted["id"]
         commit = self.fetch(repo) if fresh else self.tip(repo)
         root = self._unpack(repo, commit)
@@ -322,11 +341,11 @@ class Library:
         if action is None:
             raise ActionError(f"{repo} has no reviewed action called {name} on main")
         for word in (*action.check, *action.run, *action.ready):
-            if word.startswith("@/") and not (root / word[2:]).is_file():
+            path = root / word[2:]
+            if word.startswith("@/") and not (path.is_file() and path.resolve().is_relative_to(root.resolve())):
                 raise ActionError(f"action {name} uses {word}, which is not on main")
         params = bind(action, wanted["params"])
-        directory = {"reviewed": root, "home": Path.home(), "checkout": self.config.workspace / repo}[action.directory]
-        return Ready(action, repo, commit, params, root, directory)
+        return Ready(action, repo, commit, params, root, self.url(repo))
 
     def close(self) -> None:
         if self._temp is not None:
@@ -335,8 +354,17 @@ class Library:
             self._roots.clear()
 
 
-def environment() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in _DROP_ENV}
+def _safe_member(member: tarfile.TarInfo, root: str) -> tarfile.TarInfo | None:
+    """Leave out what points outside the copy; the rest of the repository stays usable."""
+    try:
+        return tarfile.data_filter(member, root)
+    except tarfile.FilterError:
+        return None
+
+
+def environment(names: tuple[str, ...]) -> dict[str, str]:
+    """Only named variables, so that nothing else can change what a program loads."""
+    return {name: os.environ[name] for name in names if name in os.environ}
 
 
 @dataclass(frozen=True)
@@ -346,12 +374,10 @@ class Outcome:
 
 
 def check(ready: Ready, part: str = "check") -> Outcome:
-    """Run a read-only command without a terminal. Only 0 is yes and only 1 is no."""
+    """Run a read-only command without a terminal. Only 0 is yes and only 10 is no."""
     argv = ready.argv(part)
-    if shutil.which(argv[0]) is None:
-        return Outcome("unknown", f"{text.clean(Path(argv[0]).name)} is not available here")
     try:
-        with subprocess.Popen(argv, cwd=ready.directory, env=environment(), stdin=subprocess.DEVNULL,
+        with subprocess.Popen(argv, cwd=ready.root, env=environment(_CHECK_ENV), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as child:
             try:
                 raw, _ = child.communicate(timeout=ready.action.check_seconds)
@@ -363,7 +389,7 @@ def check(ready: Ready, part: str = "check") -> Outcome:
         return Outcome("unknown", f"could not start: {exc.strerror}")
     lines = [text.clean(line).strip() for line in raw.decode(errors="replace").splitlines()]
     detail = text.clip(next((line for line in reversed(lines) if line), ""), 300)
-    if child.returncode in (0, 1):
+    if child.returncode in (0, NOT_DONE):
         return Outcome("done" if child.returncode == 0 else "not-done", detail)
     return Outcome("unknown", detail or f"it ended with code {child.returncode}")
 
@@ -373,7 +399,7 @@ def run(ready: Ready) -> int:
     argv = ready.argv("run")
     before = signal.signal(signal.SIGINT, lambda *_: None)
     try:
-        return subprocess.run(argv, cwd=ready.directory, env=environment(), check=False,
+        return subprocess.run(argv, cwd=ready.root, env=environment(_RUN_ENV), check=False,
                               stdin=None if ready.action.needs_terminal else subprocess.DEVNULL).returncode
     except OSError as exc:
         raise ActionError(f"it could not start: {exc.strerror}") from None

@@ -71,7 +71,7 @@ class Entry:
     questions: list[dict[str, Any]] = field(default_factory=list)
     later: str = ""
     failed: dict[str, str] | None = None
-    started: bool = False
+    started: str = ""  # when an attempt began that has no result yet
 
     @property
     def open_question(self) -> dict[str, Any] | None:
@@ -278,11 +278,19 @@ def to_packet(entry: Entry) -> dict[str, Any]:
     }
 
 
+def is_entry(snapshot: dict[str, Any]) -> bool:
+    """Whether a request says that it belongs to this list, readable or not."""
+    try:
+        return bool(snapshot["packet"]["procedure"]["version"] == VERSION)
+    except (KeyError, TypeError):
+        return False
+
+
 def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
     """Read a stored request as an entry; None if it was not written for this list."""
     try:
         packet = snapshot["packet"]
-        if packet["procedure"]["version"] != VERSION:
+        if not is_entry(snapshot):
             return None
         steps = {s["step_id"]: s for s in packet["procedure"]["steps"]}
         do = steps["do"]
@@ -318,7 +326,7 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
         entry.created = text.parse_time(snapshot["created_at"])
         entry.stale = snapshot["freshness"] != "current" or any(d["source_changed"] for d in links)
         return entry
-    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+    except Exception:  # anyone may have written it; one bad record must not stop the list
         return None
 
 
@@ -330,13 +338,16 @@ def add_history(entry: Entry, events: list[dict[str, Any]], review: str, deferra
             continue
         note = str(details.get("note", ""))
         if details.get("step_id") == "ask" and details.get("status") == "blocked":
+            text.parse_time(event["recorded_at"])
             entry.questions.append({"revision": event["revision"], "question": note, "at": event["recorded_at"]})
         elif details.get("step_id") == "do":
-            entry.started = details.get("status") == "in-progress"
+            text.parse_time(event["recorded_at"])
+            entry.started = event["recorded_at"] if details.get("status") == "in-progress" else ""
             entry.failed = ({"note": note, "at": event["recorded_at"]}
                             if details.get("status") in ("blocked", "uncertain") else None)
     if review == "deferred":
         entry.later = str((deferral or {}).get("until", ""))
+        text.parse_time(entry.later)
 
 
 def as_json(entry: Entry) -> dict[str, Any]:
@@ -363,4 +374,5 @@ def as_json(entry: Entry) -> dict[str, Any]:
                        "answer": next((a["answer"] for a in entry.answers if a["to"] == q["revision"]), None)}
                       for q in entry.questions],
         "waiting_for_answer": bool(question), "last_attempt_failed": entry.failed,
+        "started_without_result": entry.started or None,
     })
