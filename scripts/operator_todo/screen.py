@@ -9,8 +9,8 @@ it is longer than a row, before one that ends it.
 from __future__ import annotations
 
 import base64
+import codecs
 import os
-import re
 import select
 import shutil
 import signal
@@ -37,6 +37,7 @@ KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in":
 _KEYS = {b"\x1b[A": "up", b"\x1b[B": "down", b"\x1bOA": "up", b"\x1bOB": "down", b"\x1b[D": "back",
          b"\x1b[5~": "page up", b"\x1b[6~": "page down", b" ": "page down", b"b": "page up",
          b"\x1b": "back", b"\x7f": "back", b"\r": "enter", b"\n": "enter", b"k": "up", b"j": "down"}
+NOTE = 2000  # characters that the server keeps of one question
 UNREVIEWED = "NOT REVIEWED: an agent wrote these steps. Read each command before you use it."
 
 
@@ -95,7 +96,9 @@ class Terminal:
 
     def rows(self, row: str) -> int:
         """How many rows of the screen it takes."""
-        return max(-(-len(row) // self.columns), 1) if isinstance(row, Command) else 1
+        if isinstance(row, Command):
+            return max(-(-len(row) // self.columns), 1)
+        return 1 if row.startswith("| ") else max(len(text.wrap(row, self.width)), 1)
 
     @property
     def height(self) -> int:
@@ -179,47 +182,87 @@ class Terminal:
             return "quit"
         return _KEYS.get(raw, raw.decode(errors="replace") if raw[:1] != b"\x1b" else "")
 
-    def line(self, prompt: str) -> str:
-        """One typed line. Only q, Esc, Ctrl-C or Ctrl-D go back, as ""; an empty line asks again."""
-        while True:
-            try:
-                raw = self._read_line(prompt)
-            except KeyboardInterrupt:
-                raw = b""
-            answer = text.clean(raw.decode(errors="replace").rstrip("\n")).strip()
-            if raw[-1:] in (b"", b"\x1b") or answer in ("q", "Q"):
-                self.say("")
-                return ""
-            if answer:
-                return answer
-            self.say("Nothing was typed. Type an answer, or q to go back.")
+    def line(self, prompt: str, *, paste: bool = False) -> str:
+        """Typed text. Only q, Esc, Ctrl-C or Ctrl-D go back, as ""; an empty line asks again.
 
-    def _read_line(self, prompt: str) -> bytes:
+        Enter ends it. With `paste`, a paste may have several lines; Enter after it ends it.
+        """
         fd = sys.stdin.fileno()
         before = termios.tcgetattr(fd)
-        ours = termios.tcgetattr(fd)
-        ours[3] |= termios.ECHO
-        ours[6][termios.VEOL] = b"\x1b"  # the terminal's own line editing, but Esc ends the line too
-        termios.tcsetattr(fd, termios.TCSANOW, ours)
         try:
-            sys.stdout.write(prompt + self.ahead.partition(b"\n")[0].decode(errors="replace"))
-            sys.stdout.flush()
-            data, self.ahead = self.ahead.replace(b"\r", b"\n"), b""
-            while not (end := re.search(rb"[\n\x1b]", data)):
-                more = os.read(fd, 4096)
-                if not more:
-                    return b""
-                data += more.replace(b"\r", b"\n")
-            if data[end.start():] == b"\x1b":  # an arrow key also starts with Esc
-                tty.setcbreak(fd, termios.TCSANOW)
-                if select.select([fd], [], [], 0.05)[0]:
-                    termios.tcflush(fd, termios.TCIFLUSH)
-                    self.say("", "Arrow and function keys do not work here. Type it again.")
-                    return b"\n"
-            self.ahead = data[end.end():]
-            return data[:end.end()]
+            tty.setcbreak(fd, termios.TCSANOW)
+            sys.stdout.write("" if self.simple else "\x1b[?2004h")
+            while True:
+                try:
+                    raw = self._typed(fd, prompt, paste)
+                except KeyboardInterrupt:
+                    raw = None
+                answer = text.clean(raw or "", multiline=paste).strip()
+                if raw is None or answer in ("q", "Q"):
+                    self.say("")
+                    return ""
+                if answer:
+                    self.say("")
+                    return answer
+                self.say("", "Nothing was typed. Type an answer, or q to go back.")
         finally:
+            sys.stdout.write("" if self.simple else "\x1b[?2004l")
+            sys.stdout.flush()
             termios.tcsetattr(fd, termios.TCSANOW, before)
+
+    def _typed(self, fd: int, prompt: str, paste: bool) -> str | None:
+        """Read up to Enter and show it; None means go back."""
+        typed, shown = "", codecs.getincrementaldecoder("utf-8")("replace")
+        pasting = False
+
+        def write(value: str) -> None:
+            sys.stdout.write(value)
+            sys.stdout.flush()
+
+        def soon() -> bool:
+            return bool(self.ahead or select.select([fd], [], [], 0.05)[0])
+
+        def byte() -> bytes:
+            if not self.ahead:
+                self.ahead = os.read(fd, 65536)
+            one, self.ahead = self.ahead[:1], self.ahead[1:]
+            return one
+
+        write(prompt)
+        while True:
+            one = byte()
+            if one in (b"", b"\x04") and not pasting:
+                return None
+            if one == b"\x1b":
+                if not soon():
+                    return None
+                sequence = byte()
+                if sequence in (b"[", b"O"):
+                    while soon():
+                        last = byte()
+                        sequence += last
+                        if b"@" <= last <= b"~":
+                            break
+                if sequence in (b"[200~", b"[201~"):
+                    pasting = sequence == b"[200~"
+                elif not pasting:
+                    write("\n")
+                    self.say("Arrow and function keys do not work here.")
+                    write(prompt + text.clean(typed))
+                continue
+            if one in (b"\r", b"\n"):
+                # Without marks around a paste, more text right behind the line means a paste.
+                if not pasting and not (paste and typed.strip() and soon()):
+                    return typed
+                one = b"\n" if paste else b" "
+            if one in (b"\x7f", b"\x08", b"\x15") and not pasting:
+                typed = typed[:-1] if one != b"\x15" else ""
+                write("\n" + prompt + text.clean(typed.rpartition("\n")[2]) if one == b"\x15" or not typed
+                      or text.cells(prompt + typed) + 2 > self.columns else "\b \b")
+                continue
+            char = shown.decode(one)
+            typed += char
+            write(char if char == "\n" else text.clean(char))
 
     def yes(self, question: str) -> bool:
         while True:
@@ -449,6 +492,14 @@ class App:
                 self.refresh()
                 return
 
+    def _fits(self, entry: Entry, rows: list[str]) -> bool:
+        """Whether a page with these rows under the title shows all of it at once.
+
+        What the user agrees to must not have scrolled away above the question.
+        """
+        title = quote(entry.title, self.term.width)
+        return sum(map(self.term.rows, [*title, "", *rows])) < self.term.height
+
     def draw_entry(self, entry: Entry, ready: Ready | None, problem: str, keys: list[str],
                    top: int) -> tuple[int, int, int]:
         """Title, warning and keys always stay; only the text between them moves.
@@ -508,8 +559,10 @@ class App:
     def copy(self, entry: Entry) -> bool:
         command = self._choose(entry, "Not copied")
         if command is not None:
-            self.term.say(self.term.copy(command), "",
-                          *command_rows(command, self.term.width, "This is the command, NOT REVIEWED"))
+            rows = command_rows(command, self.term.width, "This is the command, NOT REVIEWED")
+            self.term.say(self.term.copy(command), "", *rows)
+            if not self._fits(entry, [*rows, *[""] * 7]):
+                self.term.say(bold("It is longer than this window: scroll up and read its beginning before you use it."))
             self.term.pause()
         return False
 
@@ -522,7 +575,10 @@ class App:
             term.quote(host)
             term.pause()
             return False
-        place = Path.home() if directory == "-" else Path(directory).expanduser()
+        try:
+            place = Path.home() if directory == "-" else Path(directory).expanduser()
+        except RuntimeError:  # ~name of a user who does not exist
+            place = Path(directory)
         if not place.is_absolute() or not place.is_dir():
             say("Its directory does not exist here, so nothing was run:")
             term.quote(directory)
@@ -531,10 +587,14 @@ class App:
         command = self._choose(entry, "Not run")
         if command is None:
             return False
-        say(*command_rows(command, term.width, "This will run in bash. An agent wrote it and it is NOT REVIEWED"), "",
-            f"on {text.clean(here)} (this machine), with all your rights, in")
-        say(*foreign_rows(place, term.width))
-        say("", bold("[Enter] run it   [any other key] do not run"))
+        rows = [*command_rows(command, term.width, "This will run in bash. An agent wrote it and it is NOT REVIEWED"), "",
+                f"on {text.clean(here)} (this machine), with all your rights, in", *foreign_rows(place, term.width),
+                "", bold("[Enter] run it   [any other key] do not run")]
+        if not self._fits(entry, rows):
+            say("This window is too small to show all of what will run. Make it larger and try again. Nothing was run.")
+            term.pause()
+            return False
+        say(*rows)
         if term.key(fresh=True) != "enter":
             say("Nothing was run.")
             term.pause()
@@ -608,12 +668,13 @@ class App:
             term.pause()
             return False
         plan = plan_lines(ready, width, outcome.detail)
-        if sum(map(term.rows, plan)) + 4 > term.height:
+        plan += ["", bold("[Enter] run it   [any other key] do not run")]
+        if not self._fits(entry, plan):
             say("This window is too small to show what will run. Make it taller and try again. Nothing was run.")
             term.pause()
             return False
         self.page(entry)
-        say(*plan, "", bold("[Enter] run it   [any other key] do not run"))
+        say(*plan)
         if term.key(fresh=True) != "enter":
             say("Nothing was run.")
             term.pause()
@@ -752,6 +813,12 @@ class App:
                 reason = self.term.line("Why not? The author will see this. q goes back. > ")
                 if not reason:
                     return False
+                say("It leaves the list for good, with this reason:")
+                self.term.quote(reason)
+                if not self.term.yes("Drop it?"):
+                    say("Nothing was recorded.")
+                    self.term.pause()
+                    return False
                 self.store.close_for_good(entry, reason)
                 say("Dropped. It will not come back without a new reason.")
                 break
@@ -767,11 +834,22 @@ class App:
     def ask(self, entry: Entry) -> bool:
         if entry.open_question and not self.term.yes("Your last question has no answer yet. Ask another one?"):
             return False
-        self.term.say("What do you want to know? The answer will appear at this entry. q goes back.")
-        question = self.term.line("> ")
+        self.term.say("What do you want to know? The answer will appear at this entry.",
+                      "A paste may have several lines. Enter ends it, q goes back.")
+        question = self.term.line("> ", paste=True)
         if not question:
             return False
-        self.store.ask(entry, question[:1000])
+        if len(question) > NOTE:  # the end of pasted output says most
+            question = question[:600] + "\n[...]\n" + question[600 + 7 - NOTE:]
+            self.term.say("It is too long to keep whole, so its middle is left out.")
+        if "\n" in question:
+            self.term.say("This will be sent to the server, where agents can read it:")
+            self.term.quote(question)
+            if not self.term.yes("Send it?"):
+                self.term.say("Nothing was sent.")
+                self.term.pause()
+                return False
+        self.store.ask(entry, question)
         self.term.say("Asked. The entry stays on the list.")
         self.term.pause()
         return True

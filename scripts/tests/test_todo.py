@@ -435,7 +435,7 @@ def test_skip_until_a_day_and_for_good(world, capsys):
     play = Screenplay(world).until("may be out of date").until("q quit").press("\r").until("[s] skip").press("s")
     play.until("Until when?").press("3d\r").until("It comes back on").press(" ").until("Nothing waits for you.")
     play.until("l show 1 for later").press("l").until("back on").until("q quit").press("\r").until("[s] skip").press("s")
-    play.until("Until when?").press("never\r").until("Why not?").press("We moved house\r").until("Dropped.").press(" ")
+    play.until("Until when?").press("never\r").until("Why not?").press("We moved house\r").until("Drop it?").press("y").until("Dropped.").press(" ")
     play.until("q quit").press("q").end()
     assert ending(world) | {"at": 0} == {"state": "not doing it", "note": "We moved house", "at": 0}
     assert world.add() == 2 and "We moved house" in capsys.readouterr().err
@@ -1009,3 +1009,81 @@ def test_no_key_is_silent(world):
     for key, says in (("d", "no reviewed action"), ("\r", "Enter does nothing"), ("1", "opens an entry on the list")):
         play.press(key).until(says).until("[q] back")
     assert play.press("qq").end() == 0
+
+
+@pytest.mark.parametrize("length,runs", [(900, True), (1300, False), (4000, False)])
+def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, runs):
+    mark = world.bed / "ran"
+    command = f"touch {mark}; : "
+    command += "x" * (min(length, 1500) - len(command))
+    with_commands(world, command)
+    size = (24, 80) if length < 4000 else (14, 60)
+    play = Screenplay(world, size=size).until("read again").press("\r").until("[q] back").press("r")
+    if runs:
+        play.until("[Enter] run it")
+        page = re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", play.seen.split("\x1b[H\x1b[2J")[-1])
+        assert sum(max(-(-len(row) // 80), 1) for row in page.split("\n")) <= 24
+        play.press("\r").until("exit status 0").press(" ")
+    else:
+        play.until("too small").until("Nothing was run.").press("\r")
+    play.until("[q] back").press("c").until("Copied")
+    if not runs:
+        play.until("scroll up and read")
+    play.until("Press a key").press(" ").until("[q] back").press("qq")
+    assert play.end() == 0 and mark.exists() == runs
+
+
+def test_the_reviewed_plan_must_fit_with_its_title(world):
+    assert world.add(title="Water the herb bed " + "and the roses " * 3) == 0
+    seen = set()
+    for height in range(16, 34, 2):
+        play = Screenplay(world, size=(height, 60)).until("read again").press("\r").until("[q] back").press("d")
+        time.sleep(1)
+        play.press("x").until("Press a key").press(" ").until("[q] back").press("qq").end()
+        for page in play.seen.split("\x1b[H\x1b[2J"):
+            if "[Enter] run it" in page:
+                rows = re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", page.partition("do not run")[0]).split("\n")
+                assert sum(max(-(-len(row) // 60), 1) for row in rows) < height
+                seen.add("shown")
+        if "too small" in play.seen:
+            seen.add("refused")
+    assert seen == {"shown", "refused"} and not (world.bed / "herbs").exists()
+
+
+def test_a_directory_of_an_unknown_user_is_a_plain_message(world):
+    with_commands(world, "true", where={"host": "-", "directory": "~nosuchuser/x"})
+    play = Screenplay(world).until("q quit").press("\r").until("[r] run").press("r").until("does not exist here")
+    play.until("Press a key").press(" ").until("[q] back").press("qq")
+    assert play.end() == 0
+
+
+def test_dropping_for_good_asks_once_and_a_burst_cannot_do_it(world):
+    assert world.add() == 0
+    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("snever\rnot needed\ry").until("Drop it?")
+    play.press("\r").until("Press y or n.").until("Drop it?").press("n").until("Nothing was recorded.").press(" ")
+    play.until("[q] back").press("s").until("> ").press("never\r").until("Why not?").until("> ").press("Too wet\r")
+    play.until("| Too wet").until("Drop it?").press("y").until("Dropped.").press(" ").until("Nothing waits").press("q").end()
+    assert ending(world)["note"] == "Too wet"
+
+
+@pytest.mark.parametrize("marks", [("\x1b[200~", "\x1b[201~"), ("", "")])
+def test_a_pasted_question_arrives_whole(world, marks):
+    assert world.add() == 0
+    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("a").until("> ")
+    play.press(marks[0] + "$ tap --open\rTraceback:\r\r  no water\rq\ry" + marks[1])
+    time.sleep(0.3)
+    play.press("\r").until("This will be sent").until("no water").until("Send it?").press("y")
+    play.until("Asked.").press(" ").until("you asked").until("q quit").press("q")
+    assert play.end() == 0
+    assert world.load()[0].questions[0]["question"] == "$ tap --open\nTraceback:\n\n  no water\nq\ny"
+
+
+def test_a_very_long_paste_keeps_its_beginning_and_end(world):
+    assert world.add() == 0
+    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("a").until("> ")
+    play.press("\x1b[200~first\r" + "row of output\r" * 200 + "last\x1b[201~")
+    time.sleep(0.5)
+    play.press("\r").until("middle is left out").until("Send it?").press("y").until("Asked.").press(" ").until("q quit")
+    play.press("q").end()
+    sent = world.load()[0].questions[0]["question"]
+    assert sent.startswith("first\n") and "[...]" in sent and sent.endswith("last") and len(sent) <= 2000
