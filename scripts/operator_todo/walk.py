@@ -134,7 +134,7 @@ class Walk:
                     *(["[c] copy it"] if command and not odd else []), "[x] something is wrong"]
             more = ["n skip", *(["p step before"] if at else []), "a ask", "q leave, you go on here later"]
             foot = ["", *(map(bold, text.wrap(notice, term.width)) if notice else []),
-                    *map(bold, text.wrap("  ".join(keys), term.width)), *map(dim, text.wrap(" / ".join(more), term.width))]
+                    *map(bold, text.beside(keys, term.width, "  ")), *map(dim, text.wrap(" / ".join(more), term.width))]
             head = [*map(bold, quote(entry.title, term.width)), *self.bar(at)]
             lines = self.lines(at, command, missing, where)
             size = term.size
@@ -258,7 +258,7 @@ class Walk:
                                   else "exit status 0, but not the expected output")
         while True:
             keys = ["[Enter] next step", "[x] something is wrong"] if good else ["[x] report it", "[g] go on anyway"]
-            term.say("", *map(bold, text.wrap("  ".join([*keys, "[t] try again", "[q] leave"]), term.width)))
+            term.say("", *map(bold, text.beside([*keys, "[t] try again", "[q] leave"], term.width, "  ")))
             key = term.key(fresh=True)
             if (key == "enter" and good) or (key == "g" and not good and self.take(at, output)):
                 return self.next(at, done=True)
