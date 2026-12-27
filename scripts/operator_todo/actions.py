@@ -190,7 +190,10 @@ def bind(action: Action, given: dict[str, Any]) -> dict[str, str]:
             fine = (isinstance(value, str) and 0 < len(value) <= rule["max_length"] and not value.startswith("-")
                     and text.clean(value) == value and re.fullmatch(rule["pattern"], value) is not None)
         if not fine:
-            raise ActionError(f"parameter {key} does not fit what the reviewed action allows")
+            allowed = (f"a whole number from {rule['min']} to {rule['max']}" if rule["type"] == "integer"
+                       else "one of " + ", ".join(rule["values"]) if rule["type"] == "choice"
+                       else f"text that matches {rule['pattern']}, at most {rule['max_length']} characters")
+            raise ActionError(f"parameter {key} does not fit what the reviewed action allows: {text.clean(allowed)}")
         out[key] = str(value)
     return out
 
@@ -357,9 +360,11 @@ class Library:
             path = root / ACTION_FILE
             if path.is_symlink() or not path.is_file():
                 raise ActionError(f"{repo} has no reviewed actions on main")
-            action = parse(path.read_text(encoding="utf-8")).get(name)
+            known = parse(path.read_text(encoding="utf-8"))
+            action = known.get(name)
             if action is None:
-                raise ActionError(f"{repo} has no reviewed action called {name} on main")
+                raise ActionError(f"{repo} has no reviewed action called {name} on main. "
+                                  f"It has: {', '.join(sorted(known)) or 'none'}")
             for word in (*action.check, *action.run, *action.ready):
                 path = root / word[2:]
                 if word.startswith("@/") and not (path.is_file() and path.resolve().is_relative_to(root.resolve())):

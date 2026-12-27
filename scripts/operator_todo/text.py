@@ -47,6 +47,10 @@ def clean(value: object, *, multiline: bool = False) -> str:
     return "".join(out)
 
 
+def without_escapes(value: str) -> str:
+    return _ESCAPE.sub("", value)
+
+
 def cells(text: str) -> int:
     return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
                for c in text)
@@ -95,6 +99,17 @@ def wrap(value: str, width: int, indent: str = "") -> list[str]:
             lines += full
         lines.append(line)
     return [indent + line for line in lines]
+
+
+def beside(parts: list[str], width: int, gap: str = "   ") -> list[str]:
+    """Short pieces side by side; a row ends between two pieces and not inside one."""
+    rows: list[str] = []
+    for part in parts:
+        if rows and cells(rows[-1] + gap + part) <= width:
+            rows[-1] += gap + part
+        else:
+            rows.append(part)
+    return rows
 
 
 def quote(value: object, width: int) -> list[str]:
@@ -168,8 +183,7 @@ def day(value: datetime) -> str:
 def effort(minutes: int) -> str:
     if minutes < 60:
         return f"{minutes} min"
-    hours = minutes / 60
-    return f"{hours:.0f} h" if minutes % 60 == 0 else f"{hours:.1f} h"
+    return f"{minutes / 60:.1f}".removesuffix(".0") + " h"
 
 
 def until(answer: str, at: datetime | None = None) -> datetime | None:

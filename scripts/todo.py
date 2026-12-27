@@ -7,6 +7,7 @@
   agentops todo show KEY --command 2   only the second command, to copy or pipe
 
 For agents:
+  agentops todo add --example       print an entry to fill in (or: --example decide, --example action)
   agentops todo add FILE            add or update an entry by its key (- reads stdin)
   agentops todo withdraw KEY --reason TEXT
   agentops todo questions           open questions from the user
@@ -45,7 +46,9 @@ def _parser() -> argparse.ArgumentParser:
     show.add_argument("--command", type=int, dest="number", metavar="N", help="print only the Nth command, unreviewed")
     show.add_argument("--commands", action="store_true", help="print only the commands, one per line, unreviewed")
     add = commands.add_parser("add", help="add or update an entry by its key")
-    add.add_argument("file", help="JSON file with one entry, or - for stdin")
+    add.add_argument("file", nargs="?", help="JSON file with one entry, or - for stdin")
+    add.add_argument("--example", nargs="?", const="steps", choices=("steps", "decide", "action"),
+                     help="print an entry to fill in and stop: steps by hand, a decision, or a reviewed action")
     add.add_argument("--again", default="", metavar="REASON", help="why a closed entry is needed again")
     add.add_argument("--dry-run", action="store_true", help="check everything, record nothing")
     withdraw = commands.add_parser("withdraw", help="take back an entry that is no longer needed")
@@ -110,9 +113,10 @@ def _show_copy(store: Store, why: Exception, as_json: bool, width: int) -> int:
         return 3
     print(f"This is the copy from {text.ago(text.parse_time(copy['at']))}. It may be wrong by now, "
           "and you can only read it.\n")
-    for number, row in enumerate(copy["entries"], 1):
-        print(f"| {number:>2}  {text.clip(text.clean(row.get('title')), width - 6)}")
-        print(f"|     Waiting: {text.clip(text.clean(row.get('waiting')), width - 15)}")
+    for row in copy["entries"]:
+        print(f"| {text.clip(text.clean(row.get('title')), width - 2)}")
+        print(f"|   Waiting: {text.clip(text.clean(row.get('waiting')), width - 13)}")
+        print(f"|   Name: {text.clip(text.clean(row.get('key')), width - 10)}")
     if not copy["entries"]:
         print("Nothing waited for you then.")
     return 3
@@ -137,7 +141,7 @@ def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
              all_commands: bool = False) -> int:
     history = store.generations(key)
     if not history:
-        raise StoreError("not-found", f"there is no entry with the key {key}")
+        raise _no_entry(store, key)
     entry, end = entries.from_snapshot(history[-1]), store.ending(history[-1])
     if entry is None:
         raise StoreError("changed", "the stored entry cannot be read")
@@ -174,12 +178,17 @@ def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
 
 
 def add(store: Store, library: Library, args: argparse.Namespace) -> int:
+    if not args.file:
+        raise EntryError(["name the JSON file, or - for stdin"])
     try:
         raw = sys.stdin.read(200_000) if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
         doc = json.loads(raw)
     except (OSError, ValueError) as exc:
         raise EntryError([f"cannot read the entry: {exc}"]) from None
     entry = entries.from_input(doc)
+    problems = entries.step_problems(entry)
+    if problems:
+        raise EntryError(problems)
     _check_content([entries.to_packet(entry), entry.action["params"] if entry.action else {}])
     if not entry.items:
         if library.config.default_item is None:
@@ -187,6 +196,7 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
                               f"(or set default_item in {Config.path()})"])
         entry.items = [library.config.default_item]
     note = "" if entry.action or entry.kind == "decide" else "its steps are shown to the user as not reviewed"
+    note = "\nnote: ".join(filter(None, [note, *entries.step_hints(entry)]))
     if entry.action:
         ready = library.prepare(entry.action, fresh=True)
         outcome = actions.check(ready)
@@ -198,15 +208,30 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         _print_json({"key": entry.key, "result": result, "note": note or None})
     else:
-        print(f"{result}: {entry.title}" + (f"\nnote: {note}" if note else ""))
+        print(f"{result}: {entry.title} (its name for the user is {entry.key}; its number changes)" + (f"\nnote: {note}" if note else ""))
     return 0
+
+
+def _no_entry(store: Store, key: str, *, still_open: bool = False) -> StoreError:
+    """Say what is known instead: the state of a closed one, or the nearest open name."""
+    key = text.clean(key)
+    if key.isdigit():
+        return StoreError("not-found", f"{key} is a place in the list, and places change. Use the name of the entry; "
+                                       "agentops todo --json has it as `key`")
+    if still_open:
+        end = store.ending(store.generations(key)[-1])
+        return StoreError("not-found", f"{key} is no longer open ({end['state']}{': ' if end['note'] else ''}{end['note']})")
+    return StoreError("not-found", f"there is no entry with the key {key}"
+                      + entries.alike(key, [e.key for e in store.load().entries]))
 
 
 def _open_entry(store: Store, key: str) -> entries.Entry:
     history = store.generations(key)
     entry = entries.from_snapshot(history[-1]) if history and history[-1]["state"] == "open" else None
     if entry is None:
-        raise StoreError("not-found", f"there is no open entry with the key {key}")
+        if history and history[-1]["state"] == "open":
+            raise StoreError("changed", "the stored entry cannot be read; add it again to repair it")
+        raise _no_entry(store, key, still_open=bool(history))
     return store.reload(entry)
 
 
@@ -232,6 +257,9 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "check-actions":
             found = actions.parse(Path(args.file).read_text(encoding="utf-8"))
             print(f"ok: {len(found)} actions: {', '.join(sorted(found)) or 'none'}")
+            return 0
+        if args.command == "add" and args.example:
+            _print_json(entries.example(args.example))
             return 0
         library = library or Library(Config.load())
         if store is None:
@@ -263,6 +291,8 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         return interactive(store, library)
     except EntryError as exc:
         print("todo: not accepted:\n" + "\n".join(f"  - {p}" for p in exc.problems), file=sys.stderr)
+        if args.command == "add" and len(exc.problems) > 1:
+            print("An entry to fill in: agentops todo add --example", file=sys.stderr)
         return 2
     except Unreachable as exc:
         print(f"todo: the server cannot be reached ({exc}); nothing is known to be recorded", file=sys.stderr)
