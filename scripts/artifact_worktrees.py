@@ -7,16 +7,23 @@ without force and without a second attempt. A check that fails or cannot see eno
 `unknown` reason, and a worktree with any reason stays.
 
 `git worktree remove` refuses changed and untracked files but deletes ignored ones, so ignored
-files are judged here: only what `cache_problem` recognises may go with the worktree.
+files are judged here: a cache may go only when every file in it is recognisably its tool's own.
+
+Limits: a process in another mount namespace is found by device and inode, which an overlay
+file system can hide; other users' processes hide their folder (see `process_uses`); and an
+ignored file created between the last look and Git's own deletion would go with the worktree.
 """
 from __future__ import annotations
 
+import base64
+import csv
 import hashlib
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -32,23 +39,28 @@ GIT_SECONDS = 300
 HOST_PID_NAMESPACE = "pid:[4026531836]"
 
 # ---- reviewed list of what a removal may delete -------------------------------------------
-# Tool caches, by directory name; contents are still searched for protected files.
-CACHES = {"__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
-# Installed packages: they ship certificates, logs and databases of their own, so only their
-# top level is searched for protected files (and every level for Git repositories).
-PACKAGES = {".venv", "node_modules", ".direnv"}
-# Build output counts only beside the project file that rebuilds it.
-BUILD_OUTPUT = {"obj": ("*.csproj", "*.fsproj"), "bin": ("*.csproj", "*.fsproj"),
-                ".next": ("package.json",), ".astro": ("package.json",), ".godot": ("project.godot",)}
-EGG_INFO = {"PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "requires.txt",
-            "top_level.txt", "not-zip-safe", "zip-safe", "namespace_packages.txt"}
-# Never deleted, also inside an allowed cache.
+# Everything else that Git ignores keeps the worktree, build output included.
+PYC = re.compile(r"^[\w.+-]+\.(cpython|pypy|graalpy)-?\d+[\w.-]*\.pyc$")
+TOOL_FILES = {  # every path a tool writes in its cache directory
+    "__pycache__": PYC,
+    ".pytest_cache": re.compile(r"^(README\.md|\.gitignore|CACHEDIR\.TAG|v/cache/(nodeids|lastfailed|stepwise))$"),
+    ".ruff_cache": re.compile(r"^(\.gitignore|CACHEDIR\.TAG|\d+\.\d+\.\d+/\d+)$"),
+    ".mypy_cache": re.compile(r"^(\.gitignore|CACHEDIR\.TAG|missing_stubs|\d+\.\d+/(@plugins_snapshot\.json|"
+                              r"cache(\.\d+)?\.db|([\w@.-]+/)*[\w@.-]+\.(data|meta(_ex)?)\.(json|ff)))$"),
+}
+PACKAGES = (".venv", "node_modules")  # checked against the installer's record
+# In installed packages any of these names keeps the worktree, at every depth.
 PROTECTED = re.compile(
     r"^\.env(rc|\..*)?$|\.env$|^id_(rsa|dsa|ecdsa|ed25519)|^(credentials?|secrets?|tokens?|kubeconfig|"
     r"talosconfig)([_-][\w-]*)?(\.(json|ya?ml|toml|txt|ini|cfg|conf))?$|\.(db|sqlite3?|db3)(-wal|-shm|-journal)?$|"
     r"\.(key|pem|p12|pfx|kdbx|age|gpg|asc|log|jsonl|ndjson|dump|sql|bak)$", re.I)
-# mypy names its files after modules (`secrets.data.json`) or keeps them in one database.
-MYPY_FILE = re.compile(r"\.(data|meta)\.json$|^cache(\.\d+)?\.db(-wal|-shm|-journal)?$")
+# What creating a virtual environment writes besides packages, all within a minute.
+VENV_FILES = re.compile(
+    r"^(\.gitignore|\.lock|CACHEDIR\.TAG|pyvenv\.cfg|bin/(python[\d.]*|activate(\.(csh|fish|nu|xsh|ps1|bat))?|"
+    r"Activate\.ps1|activate_this\.py|deactivate\.bat|pydoc\.bat)|lib64|"
+    r"lib/python[\d.]+/site-packages/_virtualenv\.(py|pth))$")
+VENV_LINKS = re.compile(r"^(bin/python[\d.]*|lib64)$")
+INSTALL_SECONDS = 120
 
 # What Git (and the Claude clients) keep per worktree in .git/worktrees/<name>. Anything else
 # there is an unfinished merge, rebase or bisect, or data that exists nowhere else.
@@ -69,7 +81,9 @@ class Row:
     path: str
     head: str | None = None
     branch: str | None = None  # None: detached
+    server: str = ""  # the address main was read from
     drops: list[str] = field(default_factory=list)  # ignored caches a removal deletes
+    drops_id: str = ""  # changes with any file in them
     keep: list[dict] = field(default_factory=list)
     unknown: list[dict] = field(default_factory=list)
     size_bytes: int | None = None
@@ -86,7 +100,7 @@ class Row:
 
     def confirmed(self) -> dict:
         """What a confirmation covers: a difference in any of these keeps the worktree."""
-        return {k: getattr(self, k) for k in ("repo", "repo_path", "path", "head", "branch", "drops")}
+        return {k: getattr(self, k) for k in ("repo", "repo_path", "path", "head", "branch", "server", "drops", "drops_id")}
 
     def recreate(self) -> list[str]:
         base = ["git", "-C", self.repo_path, "worktree", "add"]
@@ -142,10 +156,26 @@ def inside(path: str, folder: str) -> bool:
 class Main:
     name: str = ""
     sha: str = ""
+    address: str = ""
     error: str = ""
 
 
-def server_main(repo: Path, timeout: float = NETWORK_SECONDS) -> Main:
+def address_problem(configured: str, used: str) -> str | None:
+    """Why this address cannot stand for the server: a rewritten one or a local path."""
+    if configured != used:
+        return "Git settings rewrite the server's address (insteadOf)"
+    if re.match(r"^(https?|ssh|git)://[^/]", used) or re.match(r"^([^@/:\s]+@)?[^/:\s]{2,}:(?!:|//)", used):
+        return None
+    return "its remote is a local path, not a server"
+
+
+def shown_address(url: str) -> str:
+    """Without the user name, password and query an address can carry."""
+    return re.sub(r"^(\w+://)[^/@]*@", r"\1", url).split("?")[0]
+
+
+def server_main(repo: Path, timeout: float = NETWORK_SECONDS,
+                problem: Callable[[str, str], str | None] = address_problem) -> Main:
     """The default branch on the server as it is now. Missing commits are fetched, but no ref,
     FETCH_HEAD or checkout changes."""
     code, out, _ = git(repo, "remote")
@@ -153,18 +183,25 @@ def server_main(repo: Path, timeout: float = NETWORK_SECONDS) -> Main:
     remote = "origin" if "origin" in remotes else remotes[0] if len(remotes) == 1 else None
     if code or not remote:
         return Main(error="no remote named origin")
+    _, configured, _ = git(repo, "config", "--get-all", f"remote.{remote}.url")
+    code, used, err = git(repo, "ls-remote", "--get-url", remote)
+    address, used = shown_address(used.strip()), used.strip()
+    if code or (why := problem((configured.splitlines() or [""])[0], used)):
+        return Main(address=address, error=last_line(err) if code else why)
     code, out, err = git(repo, "ls-remote", "--symref", remote, "HEAD", timeout=timeout)
     ref = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", out, re.M)
     sha = re.search(r"^([0-9a-f]{40,64})\tHEAD$", out, re.M)
     if code or not ref or not sha:
-        return Main(error=f"the server could not be read ({last_line(err) if code else 'no main branch'})")
-    main = Main(name=ref.group(1), sha=sha.group(1))
+        return Main(address=address, error="the server could not be read "
+                    f"({last_line(err) if code else 'no main branch'})")
+    main = Main(name=ref.group(1), sha=sha.group(1), address=address)
     if git(repo, "cat-file", "-e", main.sha + "^{commit}")[0]:
         code, _, err = git(repo, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet",
                            "--no-tags", "--no-prune", "--no-write-fetch-head", "--no-recurse-submodules",
                            "--refmap=", remote, f"refs/heads/{main.name}", timeout=timeout * 4)
         if code or git(repo, "cat-file", "-e", main.sha + "^{commit}")[0]:
-            return Main(error=f"main could not be fetched ({last_line(err) if code else 'it moved'})")
+            return Main(address=address, error="main could not be fetched "
+                        f"({last_line(err) if code else 'it moved'})")
     return main
 
 
@@ -196,6 +233,9 @@ class Uses:
     """Folders in use now, or recently by an agent session: [(real path, who)]."""
     places: list[tuple[str, str]] = field(default_factory=list)
     commands: list[tuple[str, str]] = field(default_factory=list)  # (command line, who)
+    # (device, inode) of folders and files used by processes with a mount namespace of their own,
+    # where paths can read differently
+    inodes: dict[tuple[int, int], str] = field(default_factory=dict)
     mounted: list[str] = field(default_factory=list)  # host folders containers can work in
     unknown: list[str] = field(default_factory=list)
 
@@ -229,6 +269,10 @@ def process_uses(proc: Path = Path("/proc"), mounts: Callable[[], list[str]] = c
         uses.unknown.append(f"processes cannot be read ({exc.strerror})")
         return uses
     containers = False
+    try:
+        mounts_here = os.readlink(proc / "self/ns/mnt")
+    except OSError:
+        mounts_here = ""
     for pid in pids:
         base = proc / pid
         try:
@@ -238,9 +282,16 @@ def process_uses(proc: Path = Path("/proc"), mounts: Callable[[], list[str]] = c
             if command:
                 uses.commands.append((os.fsdecode(command).replace("\0", " "), who))
             try:
+                try:
+                    elsewhere = os.readlink(base / "ns/mnt") != mounts_here
+                except FileNotFoundError:
+                    elsewhere = True
                 for link in [base / "cwd", base / "exe", base / "root", *(base / "fd").iterdir()]:
                     try:
                         uses.places.append((os.readlink(link).removesuffix(" (deleted)"), who))
+                        if elsewhere:
+                            found = os.stat(link)
+                            uses.inodes[(found.st_dev, found.st_ino)] = who
                     except FileNotFoundError:
                         pass
             except PermissionError:
@@ -295,65 +346,182 @@ def mount_points() -> list[str]:
 
 # ------------------------------------------------------------------------ ignored files
 
-def cache_root(rel: str, extra: Iterable[str]) -> str:
+def cache_root(rel: str) -> str:
     """The outermost part of an ignored path that has a cache's name, or the path itself."""
     parts = rel.rstrip("/").split("/")
     for i, part in enumerate(parts):
-        if part in CACHES or part in PACKAGES or part in extra or part == "target" or part.endswith(".egg-info"):
+        if part in TOOL_FILES or part in PACKAGES:
             return "/".join(parts[:i + 1])
     return "/".join(parts)
 
 
-def cache_problem(root: Path, rel: str, extra: Iterable[str] = ()) -> str | None:
-    """None when `rel` is on the reviewed list and holds nothing else; otherwise why not.
-    Raises OSError when it cannot be read in full."""
-    path, name = root / rel, rel.rsplit("/", 1)[-1]
-    link = path.is_symlink()
-    if name == "result" or name.startswith("result-"):
-        return None if link and os.readlink(path).startswith("/nix/store/") else "not on the reviewed list"
-    if link:  # only the link goes, never what it points to
-        return None if name in PACKAGES else "a link that is not on the reviewed list"
-    if not path.is_dir():
-        return None if name.endswith(".tsbuildinfo") else "not on the reviewed list"
-    if name == ".venv" and not (path / "pyvenv.cfg").is_file():
-        return "not a Python environment"
-    if name == "target" and name not in extra and not (path / "CACHEDIR.TAG").is_file():
-        return "not marked as a cache"
-    beside = BUILD_OUTPUT.get(name)
-    if beside and name not in extra and not any(any(path.parent.glob(pattern)) for pattern in beside):
-        return "no project file beside it rebuilds it"
-    egg = name.endswith(".egg-info")
-    if not (name in CACHES or name in PACKAGES or name in extra or name == "target" or beside or egg):
-        return "not on the reviewed list"
-
+def below(path: Path) -> list[tuple[str, os.stat_result]]:
+    """(relative path, lstat) of everything in a folder; raises when a part cannot be read."""
     def fail(exc: OSError) -> None:
         raise exc
-    for folder, dirs, files in os.walk(path, onerror=fail):
-        top = folder == str(path)
-        if ".git" in dirs or (".git" in files and os.path.getsize(os.path.join(folder, ".git"))):
-            return "holds a Git repository"
-        for file in files:
-            if name == "__pycache__" and not re.search(r"\.pyc(\.\d+)?$", file):
-                return "holds a file that is not compiled Python"
-            if egg and file not in EGG_INFO:
-                return "holds a file that is not package metadata"
-            if (top or name not in PACKAGES) and PROTECTED.search(file) \
-                    and not (name == ".mypy_cache" and MYPY_FILE.search(file)):
-                return f"holds a protected file ({file})"
+    return [(os.path.relpath(full, path), os.lstat(full)) for folder, dirs, files in os.walk(path, onerror=fail)
+            for full in (os.path.join(folder, name) for name in dirs + files)]
+
+
+def cache_problem(root: Path, rel: str, deep: bool = True) -> str | None:
+    """None when `rel` is on the reviewed list and its tool made everything in it; otherwise why
+    not. `deep` False skips the slow comparison of installed packages. Raises OSError when it
+    cannot be read in full."""
+    path, name = root / rel, rel.rsplit("/", 1)[-1]
+    if name == "result" or name.startswith("result-"):
+        nix = path.is_symlink() and os.readlink(path).startswith("/nix/store/")
+        return None if nix else "not on the reviewed list"
+    if name not in TOOL_FILES and name not in PACKAGES:
+        return "not on the reviewed list"
+    if path.is_symlink() or not path.is_dir():
+        return "not a folder"
+    if name in PACKAGES and not deep:
+        return None
+    entries = below(path)
+    if name == ".venv":
+        return venv_problem(path, entries)
+    if name == "node_modules":
+        return node_problem(path, entries)
+    for file, info in entries:
+        if stat.S_ISDIR(info.st_mode):
+            if name == "__pycache__":
+                return f"holds a folder ({file})"
+        elif not stat.S_ISREG(info.st_mode) or not TOOL_FILES[name].search(file) or not genuine(path / file):
+            return f"holds a file its tool did not write ({file})"
     return None
+
+
+def genuine(file: Path) -> bool:
+    """The content fits the name, for the files whose content is known."""
+    name = file.name
+    if name.endswith(".pyc"):
+        with open(file, "rb") as handle:
+            return handle.read(4)[2:] == b"\r\n"  # the end of every Python magic number
+    if name in ("nodeids", "lastfailed", "stepwise"):
+        try:
+            json.loads(file.read_bytes())
+        except ValueError:
+            return False
+    if name in ("README.md", ".gitignore", "CACHEDIR.TAG"):
+        with open(file, "rb") as handle:
+            text = handle.read(401)
+        rules = [line for line in text.splitlines() if line.strip() and not line.startswith(b"#")]
+        return len(text) <= 400 and (text.startswith(b"# pytest cache directory #") if name == "README.md" else
+                                     text.startswith(b"Signature: 8a477f597d28d172789f06886806bc55")
+                                     if name == "CACHEDIR.TAG" else rules == [b"*"])
+    return True
+
+
+def written(info: os.stat_result) -> float:
+    """When a file last changed. The inode's own time counts too: a copy can bring an old mtime."""
+    return max(info.st_mtime, info.st_ctime)
+
+
+def shared_problem(entries: list[tuple[str, os.stat_result]]) -> str | None:
+    """Protected names and repositories (bare ones too) in installed packages."""
+    names = {rel for rel, _ in entries}
+    for rel, info in entries:
+        name = rel.rsplit("/", 1)[-1]
+        if not stat.S_ISDIR(info.st_mode) and PROTECTED.search(name):
+            return f"holds a protected file ({rel})"
+        if name == ".git" or (name == "HEAD" and {rel[:-4] + "objects", rel[:-4] + "refs"} <= names):
+            return f"holds a Git repository ({rel})"
+    return None
+
+
+def venv_problem(path: Path, entries: list[tuple[str, os.stat_result]]) -> str | None:
+    """Every file is the environment's own, compiled Python, or has the checksum its package's
+    RECORD gives."""
+    if why := shared_problem(entries):
+        return why
+    if not (path / "pyvenv.cfg").is_file():
+        return "not a Python environment"
+    sums: dict[str, str] = {}
+    for record in path.glob("lib/python*/site-packages/*.dist-info/RECORD"):
+        site = record.parent.parent.relative_to(path)
+        with open(record, newline="", encoding="utf-8", errors="surrogateescape") as handle:
+            for row in csv.reader(handle):
+                if len(row) > 1:
+                    sums[os.path.normpath(site / row[0])] = row[1]
+        sums[str(record.relative_to(path))] = "itself"
+    made = []
+    for rel, info in entries:
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            if not VENV_LINKS.search(rel):
+                return f"holds a link its installer did not make ({rel})"
+        elif VENV_FILES.search(rel):
+            made.append(written(info))
+        elif re.search(r"(^|/)__pycache__/[^/]+$", rel) and PYC.search(rel.rsplit("/", 1)[-1]):
+            if not genuine(path / rel):
+                return f"holds a file its installer did not write ({rel})"
+        elif sums.get(rel) != "itself":
+            kind, _, value = sums.get(rel, "").partition("=")
+            if not stat.S_ISREG(info.st_mode) or kind not in ("sha256", "sha384", "sha512"):
+                return f"holds a file its installer did not record ({rel})"
+            with open(path / rel, "rb") as handle:
+                digest = hashlib.file_digest(handle, kind).digest()
+            if base64.urlsafe_b64encode(digest).decode().rstrip("=") != value.rstrip("="):
+                return f"holds a file changed since its installation ({rel})"
+    if max(made) - min(made) > INSTALL_SECONDS:
+        return "its own files changed after it was made"
+    return None
+
+
+def node_problem(path: Path, entries: list[tuple[str, os.stat_result]]) -> str | None:
+    """Every file lies in a package npm's own record names, is no newer than that record, and was
+    written together with its package's package.json. Other installers leave no such record."""
+    if why := shared_problem(entries):
+        return why
+    lock = path / ".package-lock.json"
+    try:
+        packages = json.loads(lock.read_bytes())["packages"]
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return "no record by npm tells what was installed"
+    known = {key.removeprefix("node_modules/"): value for key, value in packages.items()
+             if key.startswith("node_modules/") and isinstance(value, dict)}
+    end = written(os.lstat(lock))
+    times = {rel: written(info) for rel, info in entries}
+    for rel, info in entries:
+        if stat.S_ISDIR(info.st_mode) or rel == ".package-lock.json":
+            continue
+        parts = rel.split("/")
+        if stat.S_ISLNK(info.st_mode):
+            if (len(parts) > 1 and parts[-2] == ".bin") or known.get(rel, {}).get("link"):
+                continue
+            return f"holds a link its installer did not make ({rel})"
+        owner = next((o for n in range(len(parts) - 1, 0, -1) if (o := "/".join(parts[:n])) in known), None)
+        if owner is None or f"{owner}/package.json" not in times:
+            return f"holds a file its installer did not record ({rel})"
+        if times[rel] > end or times[rel] > times[f"{owner}/package.json"] + INSTALL_SECONDS:
+            return f"holds a file changed since its installation ({rel})"
+    return None
+
+
+def contents_id(root: Path, drops: list[str]) -> str:
+    """Changes when anything in the caches is added, removed, replaced or written."""
+    seen = hashlib.sha256()
+    for drop in drops:
+        path = root / drop
+        found = below(path) if path.is_dir() and not path.is_symlink() else []
+        for rel, info in sorted([("", os.lstat(path)), *found], key=lambda entry: entry[0]):
+            seen.update(repr((drop, rel, info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns,
+                              info.st_ctime_ns)).encode("utf-8", "surrogateescape"))
+    return seen.hexdigest()[:16]
 
 
 # ------------------------------------------------------------------------------- survey
 
 class Survey:
     def __init__(self, repos: list[Path], *, idle_days: float = IDLE_DAYS, now: float | None = None,
-                 extra_caches: dict[str, list[str]] | None = None,
                  processes: Callable[[], Uses] = process_uses, sessions: Callable[[float], Uses] = session_uses,
-                 pulls: Callable[[Path], dict] = merged_pulls, network_seconds: float = NETWORK_SECONDS):
+                 pulls: Callable[[Path], dict] = merged_pulls, network_seconds: float = NETWORK_SECONDS,
+                 address: Callable[[str, str], str | None] = address_problem):
         self.repos, self.idle_days, self.now = repos, idle_days, now
-        self.extra = extra_caches or {}
         self.processes, self.sessions, self.pulls = processes, sessions, pulls
-        self.network_seconds = network_seconds
+        self.network_seconds, self.address = network_seconds, address
+        self.mains: dict[Path, Main] = {}  # as the last scan read them
 
     # .... reading
     def cutoff(self) -> float:
@@ -384,8 +552,9 @@ class Survey:
         with ThreadPoolExecutor(8) as pool:
             listed = list(pool.map(self.registered, self.repos))
             mains = dict(zip(self.repos, pool.map(
-                lambda pair: server_main(pair[0], self.network_seconds) if pair[1][0] else Main(),
+                lambda pair: server_main(pair[0], self.network_seconds, self.address) if pair[1][0] else Main(),
                 zip(self.repos, listed))))
+            self.mains = {repo: main for repo, main in mains.items() if main.address or main.error}
             uses = self.uses()
             reflogs = {repo: branch_reflogs(repo) for repo, (rows, _) in zip(self.repos, listed) if rows}
             pairs = [(repo, row, info, [r.path for r, _ in rows])
@@ -429,6 +598,7 @@ class Survey:
 
     def _judge(self, repo, row, info, siblings, main, uses, reflog) -> None:
         path = Path(row.path)
+        row.server = main.address
         if "locked" in info:
             row.stay("locked", "locked" + (f": {info['locked']}" if info["locked"] else ""))
         if not path.is_dir():
@@ -477,7 +647,13 @@ class Survey:
                 row.stay("hidden-changes", f"Git is told not to report changes to {file}")
                 break
         # Reading every file's time is the slow part: skip it when the worktree stays anyway.
-        used = newest_admin(admin) if row.keep else max(newest_admin(admin), newest_file(path))
+        used = newest_admin(admin)
+        if not row.keep:
+            for info in (path.stat(), *(info for _, info in below(path))):  # caches included
+                used = max(used, info.st_mtime)
+                who = next((u.inodes[key] for u in uses if (key := (info.st_dev, info.st_ino)) in u.inodes), None)
+                if who and not row.keep:
+                    row.stay("in-use", f"used by {who}")
         if used > self.cutoff():
             days = max(0.0, (self.cutoff() + self.idle_days * 86400 - used) / 86400)
             row.stay("recently-used", f"last used {days:.0f} day(s) ago")
@@ -543,10 +719,9 @@ class Survey:
             row.stay("changed", f"{len(changed)} changed file(s)")
         if new:
             row.stay("new-files", f"{len(new)} new file(s)")
-        extra = self.extra.get(row.repo, [])
         problems = []
-        for rel in sorted({cache_root(r[2:], extra) for r in records if r[0] == "!"}):
-            why = cache_problem(path, rel, extra)
+        for rel in sorted({cache_root(r[2:]) for r in records if r[0] == "!"}):
+            why = cache_problem(path, rel, deep=not row.keep)
             if why:
                 problems.append(f"{rel}: {why}")
             else:
@@ -554,6 +729,8 @@ class Survey:
         if problems:
             more = f" and {len(problems) - 3} more" if len(problems) > 3 else ""
             row.stay("ignored-files", "ignored files: " + "; ".join(problems[:3]) + more)
+        elif not row.keep:
+            row.drops_id = contents_id(path, row.drops)
 
     # .... removing
     def recheck(self, listed: dict) -> Row:
@@ -565,7 +742,7 @@ class Survey:
             row = Row(listed["repo"], listed["repo_path"], listed["path"], listed["head"], listed["branch"])
             row.stay("changed", err or "no longer registered")
             return row
-        main = server_main(repo, self.network_seconds)
+        main = server_main(repo, self.network_seconds, self.address)
         row = self.judge(repo, *match, [r.path for r, _ in rows], main, self.uses(), branch_reflogs(repo))
         if row.state == "removable" and row.confirmed() != listed:
             row.stay("changed", "it is not as it was when listed")
@@ -586,14 +763,15 @@ class Survey:
             self.check_files(last, path)
         except OSError as exc:
             last.unsure("unreadable", f"could not be read in full ({exc.strerror})")
-        if last.state != "removable" or last.drops != row.drops:
+        if last.state != "removable" or (last.drops, last.drops_id) != (row.drops, row.drops_id):
             record(row, "kept", "its files changed just before the removal")
             return {"path": row.path, "result": "kept", "reasons": last.keep + last.unknown
                     or [{"code": "changed", "text": "its caches changed just before the removal"}]}
         code, _, err = git(row.repo_path, "worktree", "remove", row.path)
         gone, unregistered = not os.path.lexists(path), not admin.exists()
         if gone and unregistered:
-            result, text = "removed", ""
+            # Only Git's own success makes it this run's removal.
+            result, text = ("removed", "") if code == 0 else ("gone", f"not removed by this run ({last_line(err)})")
         elif not gone and not unregistered and names_below(path) == before:
             result, text = "untouched", last_line(err)
         else:
@@ -627,16 +805,6 @@ def branch_reflogs(repo: Path) -> set[str]:
 def newest_admin(admin: Path) -> float:
     files = [admin / n for n in ("HEAD", "index", "logs/HEAD", "ORIG_HEAD", "COMMIT_EDITMSG", "FETCH_HEAD")]
     return max((f.stat().st_mtime for f in files if f.exists()), default=time.time())
-
-
-def newest_file(path: Path) -> float:
-    """The latest change to a file or folder, not looking inside caches (but at their folders)."""
-    newest = path.stat().st_mtime
-    for folder, dirs, files in os.walk(path):
-        for name in dirs + files:
-            newest = max(newest, os.lstat(os.path.join(folder, name)).st_mtime)
-        dirs[:] = [d for d in dirs if d not in CACHES and d not in PACKAGES]
-    return newest
 
 
 def measure(rows: list[Row], seconds: float) -> None:

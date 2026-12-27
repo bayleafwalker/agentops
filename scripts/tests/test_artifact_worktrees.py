@@ -6,6 +6,9 @@ matter; `process_uses` itself is tested against this process and against a made-
 """
 from __future__ import annotations
 
+import base64
+import fcntl
+import hashlib
 import json
 import os
 import shlex
@@ -22,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS))
 import artifact_worktrees as wt  # noqa: E402
 import artifacts  # noqa: E402
 
+PYC_BYTES = b"\xf3\r\r\n" + b"\0" * 12
 LATER = 30 * 86400  # the checks run as if a month had passed since the worktrees were made
 
 
@@ -39,14 +43,13 @@ class Dev:
         self.uses = wt.Uses()
         self.pulls: dict = {}
         self.age = LATER
-        self.extra: dict = {}
 
     def clone(self, name: str) -> Path:
         server, seed, repo = self.base / f"{name}.git", self.base / f"{name}-seed", self.dev / name
         git(self.base, "init", "-q", "--bare", "-b", "main", str(server))
         git(self.base, "init", "-q", "-b", "main", str(seed))
         (seed / ".gitignore").write_text("ignored/\n__pycache__/\n.venv/\n.env\n*.db\nnode_modules/\nresult\n"
-                                         ".mypy_cache/\nobj/\n.extra/\n")
+                                         ".mypy_cache/\nobj/\n.pytest_cache/\n.ruff_cache/\n")
         (seed / "code.py").write_text("print('hello')\n")
         git(seed, "add", ".")
         git(seed, "commit", "-qm", "init")
@@ -62,7 +65,9 @@ class Dev:
 
     def survey(self, **options) -> wt.Survey:
         options = {"now": time.time() + self.age, "processes": lambda: self.uses, "sessions": lambda since: wt.Uses(),
-                   "pulls": lambda repo: self.pulls, "extra_caches": self.extra, "network_seconds": 20, **options}
+                   "pulls": lambda repo: self.pulls, "network_seconds": 20, **options}
+        if "address" in wt.Survey.__init__.__annotations__:  # these servers are folders
+            options.setdefault("address", lambda configured, used: None)
         return wt.Survey(artifacts.repos(self.dev), **options)
 
     def judge(self) -> dict[str, wt.Row]:
@@ -106,7 +111,7 @@ def commit(path: Path, name: str = "work.txt") -> str:
 def test_a_clean_merged_worktree_is_removable_and_the_scan_changes_nothing(dev: Dev):
     path = dev.add("done")
     (path / "__pycache__").mkdir()
-    (path / "__pycache__" / "credentials.cpython-313.pyc").write_bytes(b"x")
+    (path / "__pycache__" / "credentials.cpython-313.pyc").write_bytes(PYC_BYTES)
     refs = git(dev.repo, "for-each-ref")
     index = (dev.repo / ".git/worktrees/done/index").stat().st_mtime_ns
     row = dev.judge()["done"]
@@ -235,37 +240,133 @@ def test_sessions_containers_and_open_questions(dev: Dev):
 
 # ------------------------------------------------------------------- ignored files
 
-def test_the_reviewed_list_of_caches(tmp_path: Path):
-    def make(rel: str, text: str = "x") -> None:
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text)
-    for rel in ("a/__pycache__/token.cpython-313.pyc", ".venv/pyvenv.cfg", ".venv/lib/certifi/cacert.pem",
-                "node_modules/pkg/debug.log", ".mypy_cache/3.13/secrets.data.json", ".mypy_cache/cache.db",
-                "app/app.csproj", "app/obj/app.dll", "x.egg-info/PKG-INFO", "tsconfig.tsbuildinfo"):
-        make(rel)
-    (tmp_path / "result").symlink_to("/nix/store/abc-demo")
-    for rel in ("a/__pycache__", ".venv", "node_modules", ".mypy_cache", "app/obj", "x.egg-info",
-                "tsconfig.tsbuildinfo", "result"):
-        assert wt.cache_problem(tmp_path, rel) is None, rel
-    for rel in ("b/__pycache__/notes.txt", "c/.venv/lib/x.py", "d/node_modules/.env", "e/obj/app.dll",
-                "f/.ruff_cache/deploy.key", "g/.pytest_cache/run.log", "h/target/debug/app", "i/build/lib/x.py",
-                "j/node_modules/pkg/.git/HEAD", "k/x.egg-info/notes.md", ".hypothesis/examples/1"):
-        make(rel)
-    (tmp_path / "result-2").symlink_to("/home/someone/data")
-    for rel in ("b/__pycache__", "c/.venv", "d/node_modules", "e/obj", "f/.ruff_cache", "g/.pytest_cache",
-                "h/target", "i/build", "j/node_modules", "k/x.egg-info", ".hypothesis", "result-2"):
-        assert wt.cache_problem(tmp_path, rel), rel
-    assert wt.cache_problem(tmp_path, ".hypothesis", [".hypothesis"]) is None
-    make(".hypothesis/state.sqlite")
-    assert "protected" in wt.cache_problem(tmp_path, ".hypothesis", [".hypothesis"])
+def make(root: Path, rel: str, data: str | bytes = "x") -> Path:
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_bytes(data if isinstance(data, bytes) else data.encode())
+    return root / rel
 
 
-def test_a_repository_can_name_further_caches(dev: Dev):
-    (dev.add("extra") / ".extra").mkdir()
-    (dev.dev / "demo.worktrees/extra/.extra/blob").write_text("x")
-    assert dev.codes("extra") == ("keep", {"ignored-files"})
-    dev.extra = {"demo": [".extra"]}
-    assert dev.codes("extra") == ("removable", set())
+TAG = "Signature: 8a477f597d28d172789f06886806bc55\n# a comment\n"
+
+
+def tool_caches(root: Path) -> None:
+    make(root, "a/__pycache__/token.cpython-313.pyc", PYC_BYTES)
+    make(root, "a/__pycache__/test_a.cpython-313-pytest-8.3.4.pyc", PYC_BYTES)
+    for name in (".pytest_cache", ".ruff_cache", ".mypy_cache"):
+        make(root, f"{name}/.gitignore", "# made by a tool\n*\n")
+        make(root, f"{name}/CACHEDIR.TAG", TAG)
+    make(root, ".pytest_cache/README.md", "# pytest cache directory #\n\nDo not commit.\n")
+    make(root, ".pytest_cache/v/cache/nodeids", "[]")
+    make(root, ".ruff_cache/0.14.2/1234567890")
+    make(root, ".mypy_cache/3.13/pkg/secrets.data.json", "{}")
+    make(root, ".mypy_cache/3.13/cache.db")
+
+
+def environment(root: Path) -> None:
+    """A small virtual environment as an installer leaves it."""
+    site = ".venv/lib/python3.13/site-packages"
+    make(root, ".venv/pyvenv.cfg", "home = /usr\n")
+    make(root, ".venv/bin/activate", "# activate\n")
+    (root / ".venv/bin/python").symlink_to("/usr/bin/python3")
+    (root / ".venv/lib64").symlink_to("lib")
+    rows = ["demo-1.dist-info/RECORD,,"]
+    for rel, text in (("demo/__init__.py", "x = 1\n"), ("demo-1.dist-info/METADATA", "Name: demo\n")):
+        make(root, f"{site}/{rel}", text)
+        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).decode().rstrip("=")
+        rows.append(f"{rel},sha256={digest},{len(text)}")
+    make(root, f"{site}/demo-1.dist-info/RECORD", "\n".join(rows) + "\n")
+    make(root, f"{site}/demo/__pycache__/__init__.cpython-313.pyc", PYC_BYTES)
+
+
+def packages(root: Path) -> None:
+    make(root, "node_modules/pkg/package.json", "{}")
+    make(root, "node_modules/pkg/index.js")
+    make(root, "node_modules/pkg/node_modules/inner/package.json", "{}")
+    (root / "node_modules/.bin").mkdir()
+    (root / "node_modules/.bin/pkg").symlink_to("../pkg/index.js")
+    time.sleep(0.02)
+    make(root, "node_modules/.package-lock.json", json.dumps(
+        {"packages": {"node_modules/pkg": {}, "node_modules/pkg/node_modules/inner": {}}}))
+    time.sleep(0.02)
+
+
+def test_what_the_tools_made_may_go(dev: Dev):
+    path = dev.add("caches")
+    tool_caches(path)
+    environment(path)
+    packages(path)
+    (path / "result").symlink_to("/nix/store/abc-demo")
+    row = dev.judge()["caches"]
+    assert row.state == "removable", row.keep + row.unknown
+    assert row.drops == [".mypy_cache", ".pytest_cache", ".ruff_cache", ".venv", "a/__pycache__", "node_modules",
+                         "result"]
+
+
+def bare(path: Path) -> None:
+    git(path.parent, "init", "-q", "--bare", str(path))
+
+
+def rewrite(path: Path) -> None:
+    """Other content, same size and time, as `cp -p` would leave it."""
+    before = path.stat()
+    path.write_bytes(b"y" * before.st_size)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+OWN_FILES = {
+    "env in .venv": lambda p: make(p, ".venv/etc/.env"),
+    "database in .venv": lambda p: make(p, ".venv/data/app.sqlite"),
+    "notes in .venv": lambda p: make(p, ".venv/my-notes.md"),
+    "bare repository in .venv": lambda p: bare(p / ".venv/backup.git"),
+    "link in .venv": lambda p: (p / ".venv/data").symlink_to("/home/someone/data"),
+    "changed package in .venv": lambda p: rewrite(p / ".venv/lib/python3.13/site-packages/demo/__init__.py"),
+    "module in .venv": lambda p: make(p, ".venv/lib/python3.13/site-packages/mine.py"),
+    "source named pyc in .venv": lambda p: make(p, ".venv/lib/python3.13/site-packages/__pycache__/a.cpython-313.pyc"),
+    "env in node_modules": lambda p: make(p, "node_modules/pkg/.env"),
+    "changed file in node_modules": lambda p: make(p, "node_modules/pkg/index.js", "mine"),
+    "changed file with its old time": lambda p: rewrite(p / "node_modules/pkg/index.js"),
+    "new package in node_modules": lambda p: make(p, "node_modules/mine/index.js"),
+    "bare repository in node_modules": lambda p: bare(p / "node_modules/pkg/backup.git"),
+    "no npm record": lambda p: (p / "node_modules/.package-lock.json").unlink(),
+    "notes in .mypy_cache": lambda p: make(p, ".mypy_cache/notes.md"),
+    "data in .mypy_cache": lambda p: make(p, ".mypy_cache/data.json"),
+    "log in .pytest_cache": lambda p: make(p, ".pytest_cache/run.log"),
+    "notes in the pytest readme": lambda p: make(p, ".pytest_cache/README.md", "# pytest cache directory #\n" + "x" * 500),
+    "key in .ruff_cache": lambda p: make(p, ".ruff_cache/deploy.key"),
+    "notes in __pycache__": lambda p: make(p, "a/__pycache__/notes.txt"),
+    "folder in __pycache__": lambda p: make(p, "a/__pycache__/old/a.cpython-313.pyc", PYC_BYTES),
+    "source named pyc": lambda p: make(p, "a/__pycache__/a.cpython-313.pyc", "print(1)"),
+    "document in obj": lambda p: (make(p, "obj/plan.docx"), make(p, "app.csproj"),
+                                  git(p, "add", "app.csproj"), git(p, "commit", "-qm", "project"),
+                                  git(p, "push", "-q", "origin", "HEAD:main")),
+    "link elsewhere": lambda p: (p / "result").symlink_to("/home/someone/data"),
+}
+
+
+@pytest.mark.parametrize("case", OWN_FILES)
+def test_a_persons_file_inside_a_cache_keeps_the_worktree(dev: Dev, case):
+    path = dev.add("w")
+    tool_caches(path)
+    environment(path)
+    packages(path)
+    OWN_FILES[case](path)
+    assert dev.codes("w") == ("keep", {"ignored-files"})
+
+
+def test_an_environment_edited_later_is_kept(tmp_path: Path, monkeypatch):
+    environment(tmp_path)
+    assert wt.cache_problem(tmp_path, ".venv") is None
+    monkeypatch.setattr(wt, "INSTALL_SECONDS", 0.01)
+    time.sleep(0.05)
+    make(tmp_path, ".venv/bin/activate", "export TOKEN=1\n")
+    assert "changed after" in wt.cache_problem(tmp_path, ".venv")
+
+
+def test_use_of_a_cache_counts_as_use(dev: Dev):
+    path = dev.add("w")
+    tool_caches(path)
+    os.utime(path / ".ruff_cache/0.14.2/1234567890", (time.time() + LATER,) * 2)
+    assert dev.codes("w") == ("keep", {"recently-used"})
 
 
 def test_reports_never_show_what_an_ignored_file_holds(dev: Dev, cli):
@@ -358,7 +459,7 @@ def listing(dev: Dev, cli) -> tuple[Path, str, dict]:
 def test_removal_takes_the_confirmed_list_and_can_be_undone(dev: Dev, cli):
     path, stays = dev.add("done"), dev.add("dirty")
     (path / "__pycache__").mkdir()
-    (path / "__pycache__/code.cpython-313.pyc").write_bytes(b"x")
+    (path / "__pycache__/code.cpython-313.pyc").write_bytes(PYC_BYTES)
     loose = dev.add("loose", "--detach")
     (stays / "note.txt").write_text("x")
     head = git(path, "rev-parse", "HEAD")
@@ -396,7 +497,9 @@ def test_an_edited_list_is_refused(dev: Dev, cli):
 @pytest.mark.parametrize("change", [
     lambda d, p: (p / "late.txt").write_text("x"),
     lambda d, p: (p / ".env").write_text("x"),
-    lambda d, p: ((p / "__pycache__").mkdir(), (p / "__pycache__/a.pyc").write_text("x")),
+    lambda d, p: ((p / "__pycache__").mkdir(), (p / "__pycache__/a.cpython-313.pyc").write_bytes(PYC_BYTES)),
+    lambda d, p: make(p, ".ruff_cache/0.14.2/2"),
+    lambda d, p: rewrite(p / ".ruff_cache/0.14.2/1"),
     lambda d, p: commit(p),
     lambda d, p: git(p, "switch", "-qc", "other"),
     lambda d, p: git(d.repo, "worktree", "lock", str(p)),
@@ -405,6 +508,7 @@ def test_an_edited_list_is_refused(dev: Dev, cli):
 ])
 def test_a_change_between_list_and_removal_keeps_it_and_the_rest_goes(dev: Dev, cli, change):
     path, other = dev.add("a-first"), dev.add("b-second", repo=dev.clone("other"))
+    make(path, ".ruff_cache/0.14.2/1")
     saved, ident, _ = listing(dev, cli)
     change(dev, path)
     code, out, _ = cli("retire", "--worktrees", str(saved), "--apply", "--confirm", ident)
@@ -412,7 +516,8 @@ def test_a_change_between_list_and_removal_keeps_it_and_the_rest_goes(dev: Dev, 
     assert (path / "code.py").exists() and not other.exists()
 
 
-def test_a_file_that_appears_at_the_last_moment_keeps_it(dev: Dev, cli, monkeypatch):
+@pytest.mark.parametrize("name", [".env", ".ruff_cache/0.14.2/1"])
+def test_a_file_that_appears_at_the_last_moment_keeps_it(dev: Dev, cli, monkeypatch, name):
     """After all checks, while the record is written: Git would delete this ignored file silently."""
     path = dev.add("done")
     saved, ident, _ = listing(dev, cli)
@@ -420,10 +525,10 @@ def test_a_file_that_appears_at_the_last_moment_keeps_it(dev: Dev, cli, monkeypa
 
     def late(root, entry):
         append(root, entry)
-        (path / ".env").write_text("x")
+        make(path, name)
     monkeypatch.setattr(artifacts, "append_path_map", late)
     code, out, _ = cli("retire", "--worktrees", str(saved), "--apply", "--confirm", ident)
-    assert code == 1 and "kept" in out and (path / ".env").exists()
+    assert code == 1 and "kept" in out and (path / name).exists()
     assert artifacts.read_path_map(dev.root)[str(path)]["action"] == "kept"
 
 
@@ -460,6 +565,68 @@ def test_git_refusing_leaves_it_untouched(dev: Dev, cli, monkeypatch):
     code, out, _ = cli("retire", "--worktrees", str(saved), "--apply", "--confirm", ident)
     assert code == 1 and f"untouched: {path} (fatal: refused)" in out and (path / "code.py").exists()
     assert calls == [("worktree", "remove", str(path))]  # once, without force
+
+
+def test_a_second_run_waits_for_no_one_and_claims_nothing(dev: Dev, cli, monkeypatch):
+    path = dev.add("done")
+    saved, ident, _ = listing(dev, cli)
+    apply = ("retire", "--worktrees", str(saved), "--apply", "--confirm", ident)
+    handle = os.open(dev.repo / ".git", os.O_RDONLY)
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    code, out, err = cli(*apply)
+    assert code == 1 and "another run" in err and "removed:" not in out and path.exists()
+    os.close(handle)
+    real = wt.git
+
+    def overtaken(where, *args, **options):  # someone's own `git worktree remove` comes first
+        if args[:2] == ("worktree", "remove"):
+            real(where, *args, **options)
+        return real(where, *args, **options)
+    monkeypatch.setattr(wt, "git", overtaken)
+    code, out, _ = cli(*apply)
+    assert code == 1 and f"gone: {path}" in out and "\nremoved:" not in "\n" + out
+
+
+def test_only_a_servers_address_counts(dev: Dev, cli):
+    ok = wt.address_problem
+    for url in ("https://example.org/a/b.git", "ssh://git@example.org:2222/a/b.git", "git@example.org:a/b.git",
+                "example-alias:a/b.git"):
+        assert ok(url, url) is None, url
+    for url in ("/srv/demo.git", "../demo.git", "file:///srv/demo.git", "ext::sh -c x", ""):
+        assert ok(url, url), url
+    assert "insteadOf" in ok("https://example.org/a/b.git", "https://elsewhere.example/a/b.git")
+    assert wt.shown_address("https://me:pw@example.org/a.git?t=1") == "https://example.org/a.git"
+
+    dev.add("w")
+    _, out, _ = cli("report", "--worktrees")
+    assert f"demo  {dev.base / 'demo.git'}  main at " in out
+    row = dev.survey(address=wt.address_problem).scan()[0][0]
+    assert row.state == "unknown" and "local path" in row.unknown[0]["text"]
+    git(dev.repo, "remote", "set-url", "origin", "https://example.org/demo.git")
+    git(dev.repo, "config", f"url.{dev.base}/.insteadOf", "https://example.org/")
+    look = dev.survey(address=wt.address_problem)
+    row = look.scan()[0][0]
+    assert row.state == "unknown" and "insteadOf" in row.unknown[0]["text"]
+    assert look.mains[dev.repo].address == str(dev.base / "demo.git")  # the one really used
+
+
+def test_a_process_that_sees_other_paths_is_found_by_inode(dev: Dev, tmp_path: Path):
+    path = dev.add("w")
+    (path / "__pycache__").mkdir()
+    folder = (path / "__pycache__").stat()
+    dev.uses = wt.Uses(inodes={(folder.st_dev, folder.st_ino): "process 7 (bash)"})
+    assert dev.codes("w") == ("keep", {"in-use"})
+
+    proc = fake_proc(tmp_path / "proc")
+    (proc / "self/ns/mnt").symlink_to("mnt:[1]")
+    hidden(proc, 7, "bash", "/user.slice/x")
+    (proc / "7/fd").chmod(0o755)
+    (proc / "7/ns").mkdir()
+    (proc / "7/ns/mnt").symlink_to("mnt:[2]")
+    (proc / "7/cwd").unlink()
+    (proc / "7/cwd").symlink_to(path)
+    found = path.stat()
+    assert (found.st_dev, found.st_ino) in wt.process_uses(proc, mounts=list).inodes
 
 
 def test_usage_errors(dev: Dev, cli):

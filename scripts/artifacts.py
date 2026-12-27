@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import fcntl
 import hashlib
 import json
 import os
@@ -74,7 +75,6 @@ MAP_SCHEMA = "agentops-artifact-path-map/v1"
 WORKTREES_SCHEMA = "agentops-worktrees-report/v1"
 MANIFEST = "artifact-set.json"
 PATH_MAP = "PATH-MAP.jsonl"
-WORKTREE_CACHES = "WORKTREE-CACHES.json"  # {repository: [further cache directory names]}, reviewed by hand
 CACHEDIR_TAG = "CACHEDIR.TAG"
 TAG_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
 DEFAULT_ROOT = "/projects/dev/_artifacts"
@@ -470,7 +470,7 @@ def classify(root: Path, dev_root: Path) -> tuple[list[Path], list[tuple[Path, s
     repo_names = {p.name for p in repos(dev_root)}
     sets, unmanaged = [], []
     for top in sorted(root.iterdir()) if root.is_dir() else []:
-        if top.name in (PATH_MAP, WORKTREE_CACHES) or top.name.startswith(f".{PATH_MAP}"):
+        if top.name in (PATH_MAP,) or top.name.startswith(f".{PATH_MAP}"):
             continue
         if top.is_dir() and not top.is_symlink() and (top / MANIFEST).exists():
             sets.append(top)
@@ -903,17 +903,7 @@ def survey(root: Path, idle_days: float, only: list[str] | None = None):
     found = repos(root.parent)
     if missing := sorted(set(only or []) - {p.name for p in found}):
         raise Refused(f"no repository {', '.join(missing)} under {root.parent}")
-    extra: dict = {}
-    if (root / WORKTREE_CACHES).exists():
-        try:
-            extra = json.loads((root / WORKTREE_CACHES).read_text(encoding="utf-8"))
-            if not all(isinstance(names, list) and all(isinstance(n, str) and NAME.match(n.lstrip("."))
-                                                       for n in names) for names in extra.values()):
-                raise ValueError("expected {repository: [directory name, ...]}")
-        except (OSError, ValueError, AttributeError) as exc:
-            raise Refused(f"{root / WORKTREE_CACHES} cannot be used: {exc}") from exc
-    return worktree_checks().Survey([p for p in found if not only or p.name in only],
-                                    idle_days=idle_days, extra_caches=extra)
+    return worktree_checks().Survey([p for p in found if not only or p.name in only], idle_days=idle_days)
 
 
 def printable(text: str) -> str:
@@ -936,6 +926,8 @@ def cmd_report_worktrees(args: argparse.Namespace) -> int:
         first[row.keep[0]["code"]] = first.get(row.keep[0]["code"], 0) + 1
     doc = {"schema": WORKTREES_SCHEMA, "generated_at": iso(utcnow()), "idle_days": args.idle_days,
            "list_id": ident, "unread_repositories": unread,
+           "servers": [{"repo": repo.name, "address": main.address, "branch": main.name, "commit": main.sha,
+                        "error": main.error or None} for repo, main in look.mains.items()],
            "counts": {"worktrees": len(rows), "repositories": len({r.repo for r in rows}),
                       **{state: len(found) for state, found in lists.items()}, "keep_by_first_reason": first,
                       "removable_bytes": sum(sized), "removable_unsized": len(lists["removable"]) - len(sized)},
@@ -965,6 +957,10 @@ def cmd_report_worktrees(args: argparse.Namespace) -> int:
             else:
                 why = "; ".join(r["text"] for r in row.keep + row.unknown)
             print(printable(f"  {path}  {why}"))
+    print("\nMAIN WAS READ FROM")
+    for server in doc["servers"]:
+        print(printable(f"  {server['repo']}  {server['address'] or 'no address'}  "
+                        + (server["error"] or f"{server['branch']} at {server['commit'][:10]}")))
     for repo in unread:
         print(printable(f"  {repo['repo']}: its worktrees could not be listed ({repo['error']})"))
     if first:
@@ -986,7 +982,8 @@ def cmd_retire_worktrees(args: argparse.Namespace) -> int:
         doc = json.loads(args.worktrees.read_text(encoding="utf-8"))
         if doc["schema"] != WORKTREES_SCHEMA:
             raise ValueError(f"not a {WORKTREES_SCHEMA} list")
-        listed = [{k: row[k] for k in ("repo", "repo_path", "path", "head", "branch", "drops")}
+        listed = [{k: row[k] for k in ("repo", "repo_path", "path", "head", "branch", "server", "drops",
+                                         "drops_id")}
                   for row in doc["removable"]]
         idle_days = float(doc["idle_days"])
         ident = wt.list_id(listed, doc["idle_days"])
@@ -999,6 +996,16 @@ def cmd_retire_worktrees(args: argparse.Namespace) -> int:
         raise Refused(f"--apply needs --confirm {ident}, the id of this list of {len(listed)} worktree(s)"
                       if not args.confirm else f"--confirm {args.confirm} is not the id of this list")
     look = survey(args.root, idle_days)
+    held = []
+    for repo in look.repos if args.apply else []:  # one removing run per repository, whatever its --root
+        if any(row["repo_path"] == str(repo) for row in listed):
+            held.append(os.open(repo / ".git", os.O_RDONLY))
+            try:
+                fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                for handle in held:
+                    os.close(handle)
+                raise Refused(f"another run is removing worktrees of {repo.name}; nothing was removed") from exc
 
     def record(row, action: str, error: str) -> None:
         path = Path(row.path)
@@ -1006,6 +1013,7 @@ def cmd_retire_worktrees(args: argparse.Namespace) -> int:
         again = shlex.join(row.recreate())
         answer = {"removing": f"removal started; if it is gone, recreate with: {again}",
                   "removed": f"worktree removed; recreate with: {again}",
+                  "gone": f"{error}; recreate with: {again}",
                   "partly-removed": f"worktree partly removed: {error}; commit and branch are kept"
                   }.get(action, f"worktree not removed: {error}")
         append_path_map(args.root, {
@@ -1029,6 +1037,8 @@ def cmd_retire_worktrees(args: argparse.Namespace) -> int:
         if not args.json:
             why = result.get("error") or "; ".join(r["text"] for r in result.get("reasons") or [])
             print(printable(f"{result['result']}: {result['path']}" + (f" ({why})" if why else "")), flush=True)
+    for handle in held:
+        os.close(handle)
     if args.json:
         print(json.dumps({"dry_run": not args.apply, "list_id": ident, "results": results}, indent=2))
     elif not args.apply:
