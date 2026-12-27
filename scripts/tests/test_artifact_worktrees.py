@@ -550,7 +550,7 @@ def test_a_file_that_appears_at_the_last_moment_keeps_it(dev: Dev, cli, monkeypa
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can delete everything")
-def test_a_removal_that_fails_halfway_is_reported_and_not_finished_by_other_means(dev: Dev, cli):
+def test_a_removal_that_fails_halfway_is_reported_and_not_finished_by_other_means(dev: Dev, cli, monkeypatch):
     seed = dev.base / "demo-seed"
     (seed / "stuck").mkdir()
     commit(seed, "stuck/file.txt")
@@ -558,7 +558,13 @@ def test_a_removal_that_fails_halfway_is_reported_and_not_finished_by_other_mean
     git(dev.repo, "fetch", "-q")
     path, other = dev.add("a-half"), dev.add("b-whole")
     saved, ident, _ = listing(dev, cli)
-    (path / "stuck").chmod(0o555)
+    append = artifacts.append_path_map
+
+    def protect(root, entry):  # after every check
+        append(root, entry)
+        if path.exists():
+            (path / "stuck").chmod(0o555)
+    monkeypatch.setattr(artifacts, "append_path_map", protect)
     try:
         code, out, _ = cli("retire", "--worktrees", str(saved), "--apply", "--confirm", ident)
     finally:
@@ -566,6 +572,71 @@ def test_a_removal_that_fails_halfway_is_reported_and_not_finished_by_other_mean
     assert code == 1 and f"partly-removed: {path}" in out and f"removed: {other}" in out
     assert (path / "stuck/file.txt").exists() and not other.exists()
     assert artifacts.read_path_map(dev.root)[str(path)]["action"] == "partly-removed"
+
+
+PROTECT = {
+    "folder": lambda p: (p / "docs").chmod(0o555),
+    "file": lambda p: (p / "code.py").chmod(0o444),
+    "worktree": lambda p: p.chmod(0o555),
+    "parent": lambda p: p.parent.chmod(0o555),
+    "folder in a cache": lambda p: (p / ".ruff_cache/0.14.2").chmod(0o555),
+}
+
+
+def writable_again(path: Path) -> None:
+    path.parent.chmod(0o755)
+    for folder, _, _ in os.walk(path):
+        os.chmod(folder, 0o755)
+
+
+@pytest.fixture
+def with_docs(dev: Dev) -> Path:
+    make(dev.base / "demo-seed", "docs/a.txt")
+    git(dev.base / "demo-seed", "add", ".")
+    git(dev.base / "demo-seed", "commit", "-qm", "docs")
+    git(dev.base / "demo-seed", "push", "-q", str(dev.base / "demo.git"), "main")
+    git(dev.repo, "fetch", "-q")
+    path = dev.add("w")
+    make(path, ".ruff_cache/0.14.2/1").chmod(0o444)  # an ordinary read-only file of a tool
+    return path
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write everything")
+@pytest.mark.parametrize("what", PROTECT)
+def test_a_write_protected_worktree_is_kept(dev: Dev, with_docs: Path, what):
+    assert dev.codes("w") == ("removable", set())
+    PROTECT[what](with_docs)
+    try:
+        row = dev.judge()["w"]
+        assert row.state == "keep"
+        assert "write-protected" in {reason["code"] for reason in row.keep}
+    finally:
+        writable_again(with_docs)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write everything")
+@pytest.mark.parametrize("args", [(), ("--detach",)])
+def test_an_unregistered_but_whole_worktree_can_be_registered_again(dev: Dev, cli, monkeypatch, args):
+    path = dev.add("it's whole", *args) if args else dev.add("it's whole", "-b", "whole")
+    head = git(path, "rev-parse", "HEAD")
+    saved, ident, _ = listing(dev, cli)
+    append = artifacts.append_path_map
+
+    def protect(root, entry):  # after every check
+        append(root, entry)
+        path.chmod(0o555)
+    monkeypatch.setattr(artifacts, "append_path_map", protect)
+    code, out, _ = cli("retire", "--worktrees", str(saved), "--apply", "--confirm", ident, "--json")
+    result = json.loads(out)["results"][0]
+    assert code == 1 and result["result"] == "partly-removed" and "every file is still there" in result["error"]
+    assert str(path) not in git(dev.repo, "worktree", "list")
+    subprocess.run(["bash", "-c", result["error"].split("register it again with: ")[1]], check=True,
+                   capture_output=True, env={**os.environ, "TMPDIR": str(dev.base)})
+    path.chmod(0o755)
+    assert str(path) in git(dev.repo, "worktree", "list") and git(path, "status", "--porcelain") == ""
+    assert git(path, "rev-parse", "HEAD") == head
+    assert git(path, "branch", "--show-current") == ("" if args else "whole")
+    assert not list(dev.base.glob("tmp.*"))
 
 
 def test_git_refusing_leaves_it_untouched(dev: Dev, cli, monkeypatch):
