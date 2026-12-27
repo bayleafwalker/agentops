@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""The list of steps only you can do: act, skip, ask, or say it is done.
+
+  agentops todo                     open the list (plain text when not on a terminal)
+  agentops todo --json              the same list for programs
+  agentops todo show KEY            one entry, open or closed, and how it ended
+  agentops todo show KEY --command 2   only the second command, to copy or pipe
+
+For agents:
+  agentops todo add FILE            add or update an entry by its key (- reads stdin)
+  agentops todo withdraw KEY --reason TEXT
+  agentops todo questions           open questions from the user
+  agentops todo answer KEY TEXT
+  agentops todo check-actions FILE  check a reviewed action file
+
+Guide: docs/runbooks/todo.md
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from operator_requests import RequestClientError, _check_content  # noqa: E402
+from operator_todo import actions, entry as entries, screen, text  # noqa: E402
+from operator_todo.actions import ActionError, Config, Library  # noqa: E402
+from operator_todo.entry import EntryError  # noqa: E402
+from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agentops todo", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    parser.add_argument("--plain", action="store_true", help="print the list and stop")
+    parser.add_argument("--others", action="store_true", help="also name open requests from other tools")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    show = commands.add_parser("show", help="one entry and how it ended")
+    show.add_argument("key")
+    show.add_argument("--command", type=int, dest="number", metavar="N", help="print only the Nth command, unreviewed")
+    add = commands.add_parser("add", help="add or update an entry by its key")
+    add.add_argument("file", help="JSON file with one entry, or - for stdin")
+    add.add_argument("--again", default="", metavar="REASON", help="why a closed entry is needed again")
+    add.add_argument("--dry-run", action="store_true", help="check everything, record nothing")
+    withdraw = commands.add_parser("withdraw", help="take back an entry that is no longer needed")
+    withdraw.add_argument("key")
+    withdraw.add_argument("--reason", required=True)
+    commands.add_parser("questions", help="open questions from the user")
+    answer = commands.add_parser("answer", help="answer the open question of an entry")
+    answer.add_argument("key")
+    answer.add_argument("text")
+    check = commands.add_parser("check-actions", help="check a reviewed action file")
+    check.add_argument("file")
+    for sub in (show, add, withdraw, answer, commands.choices["questions"]):
+        sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
+    return parser
+
+
+def _session() -> str:
+    for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        if os.environ.get(name):
+            return os.environ[name][:200]
+    return "terminal"
+
+
+def _print_json(value: Any) -> None:
+    print(json.dumps(value, indent=2))
+
+
+def show_list(store: Store, args: argparse.Namespace) -> int:
+    width = max(min(shutil.get_terminal_size((80, 24)).columns, 100), 30)
+    try:
+        loaded = store.load()
+    except Unreachable as exc:
+        return _show_copy(store, exc, args.json, width)
+    found, others, unreadable = loaded
+    store.save_copy(found)
+    if args.json:
+        _print_json({"schema": "agentops-todo-list/v1", "source": "server", "at": text.stamp(text.now()),
+                     "entries": [entries.as_json(e) for e in found], "other_requests": len(others),
+                     "unreadable": [text.clean(s.get("request_id")) for s in unreadable]})
+        return 0
+    print("\n".join(screen.list_lines(found, width)).rstrip())
+    if unreadable:
+        print("\n" + "\n".join(screen.unreadable_rows(unreadable, len(unreadable), width)))
+    if args.others:
+        print("\nOpen requests from other tools:")
+        print("\n".join(screen.outside_words(o, width) for o in others) or "  none")
+    elif others:
+        print(f"\n{len(others)} requests from other tools: agentops todo --others")
+    return 0
+
+
+def _show_copy(store: Store, why: Exception, as_json: bool, width: int) -> int:
+    """An unreachable server is never shown as an empty list."""
+    copy = store.read_copy()
+    if as_json:
+        _print_json({"schema": "agentops-todo-list/v1", "source": "copy" if copy else "none", "error": str(why),
+                     "at": copy["at"] if copy else None, "entries": copy["entries"] if copy else None})
+        return 3
+    print(f"The server cannot be reached ({why}).", file=sys.stderr)
+    if copy is None:
+        print("There is no earlier copy here, so what waits for you is unknown. Try again later.", file=sys.stderr)
+        return 3
+    print(f"This is the copy from {text.ago(text.parse_time(copy['at']))}. It may be wrong by now, "
+          "and you can only read it.\n")
+    for number, row in enumerate(copy["entries"], 1):
+        print(f"| {number:>2}  {text.clip(text.clean(row.get('title')), width - 6)}")
+        print(f"|     Waiting: {text.clip(text.clean(row.get('waiting')), width - 15)}")
+    if not copy["entries"]:
+        print("Nothing waited for you then.")
+    return 3
+
+
+def interactive(store: Store, library: Library) -> int:
+    marker = screen.agent_session()
+    if marker:
+        print(f"Agents can read this list but not act on it (this session has {marker}). Use --plain.", file=sys.stderr)
+        return 2
+    app = screen.App(store, library)
+    try:
+        return app.run()
+    except Unreachable as exc:
+        return _show_copy(store, exc, False, app.term.width)
+    except KeyboardInterrupt:
+        print()
+        return 130
+
+
+def show_one(store: Store, key: str, as_json: bool, number: int | None = None) -> int:
+    history = store.generations(key)
+    if not history:
+        raise StoreError("not-found", f"there is no entry with the key {key}")
+    entry, end = entries.from_snapshot(history[-1]), store.ending(history[-1])
+    if entry is None:
+        raise StoreError("changed", "the stored entry cannot be read")
+    entry = store.reload(entry)
+    if number is not None:
+        commands = [s["run"] for s in entry.steps if s.get("run")]
+        if not 1 <= number <= len(commands):
+            raise StoreError("not-found", f"this entry has {len(commands)} commands")
+        odd = text.odd_characters(commands[number - 1])
+        if odd:
+            raise StoreError("odd", f"not printed, the command has {', '.join(odd)}; look at it with: todo show {key}")
+        print("todo: NOT REVIEWED, an agent wrote this command", file=sys.stderr)
+        print(commands[number - 1])
+        return 0
+    if as_json:
+        _print_json({**entries.as_json(entry), "ending": end})
+        return 0
+    print("\n".join(screen.entry_head(entry, 80) + screen.entry_lines(entry, 80)))
+    print(f"\nState: {end['state']}")
+    if end["note"]:
+        print("\n".join(text.quote(end["note"], 80)))
+    return 0
+
+
+def add(store: Store, library: Library, args: argparse.Namespace) -> int:
+    try:
+        raw = sys.stdin.read(200_000) if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        doc = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise EntryError([f"cannot read the entry: {exc}"]) from None
+    entry = entries.from_input(doc)
+    _check_content([entries.to_packet(entry), entry.action["params"] if entry.action else {}])
+    if not entry.items:
+        if library.config.default_item is None:
+            raise EntryError(["`items` is missing: name the tracker item that waits "
+                              f"(or set default_item in {Config.path()})"])
+        entry.items = [library.config.default_item]
+    note = "" if entry.action or entry.kind == "decide" else "its steps are shown to the user as not reviewed"
+    if entry.action:
+        ready = library.prepare(entry.action, fresh=True)
+        outcome = actions.check(ready)
+        if outcome.state == "done":
+            raise EntryError([f"this is already done, so there is nothing to add: {outcome.detail or 'the check passes'}"])
+        if outcome.state == "unknown":
+            note = f"the check gave no clear answer here: {outcome.detail}"
+    result = "valid" if args.dry_run else store.put(entry, text.clean(args.again).strip()[:300])
+    if getattr(args, "json", False):
+        _print_json({"key": entry.key, "result": result, "note": note or None})
+    else:
+        print(f"{result}: {entry.title}" + (f"\nnote: {note}" if note else ""))
+    return 0
+
+
+def _open_entry(store: Store, key: str) -> entries.Entry:
+    history = store.generations(key)
+    entry = entries.from_snapshot(history[-1]) if history and history[-1]["state"] == "open" else None
+    if entry is None:
+        raise StoreError("not-found", f"there is no open entry with the key {key}")
+    return store.reload(entry)
+
+
+def questions(store: Store, as_json: bool) -> int:
+    found = store.load().entries
+    rows = [{"key": e.key, "title": text.clean(e.title), "question": text.clean(e.open_question["question"]),
+             "asked_at": e.open_question["at"], "sessions": sorted({d["session_id"] for d in e.links})}
+            for e in found if e.open_question]
+    if as_json:
+        _print_json({"schema": "agentops-todo-questions/v1", "questions": rows})
+    elif not rows:
+        print("No open questions.")
+    for row in rows if not as_json else []:
+        print(f"{row['key']}: {row['question']}\n  about: {row['title']}, asked {text.ago(text.parse_time(row['asked_at']))}"
+              f"\n  answer: agentops todo answer {row['key']} \"...\"")
+    return 0
+
+
+def main(argv: list[str] | None = None, *, store: Store | None = None, library: Library | None = None) -> int:
+    args = _parser().parse_args(argv)
+    owner: Owner | None = None
+    try:
+        if args.command == "check-actions":
+            found = actions.parse(Path(args.file).read_text(encoding="utf-8"))
+            print(f"ok: {len(found)} actions: {', '.join(sorted(found)) or 'none'}")
+            return 0
+        library = library or Library(Config.load())
+        if store is None:
+            owner = Owner(library.config.store_repo, library.config.profile)
+            store = Store(owner, library.config.store_repo, _session())
+        if args.command == "add":
+            return add(store, library, args)
+        if args.command == "show":
+            return show_one(store, args.key, args.json, args.number)
+        if args.command == "questions":
+            return questions(store, args.json)
+        if args.command == "answer":
+            reply = text.clean(args.text, multiline=True).strip()
+            if not reply or len(reply) > 1500:
+                raise EntryError(["an answer has 1 to 1500 characters"])
+            _check_content(reply)
+            store.answer(_open_entry(store, args.key), reply)
+            print("answered; the user sees it at the entry")
+            return 0
+        if args.command == "withdraw":
+            reason = text.clean(args.reason).strip()
+            if not reason:
+                raise EntryError(["say why it is no longer needed"])
+            store.withdraw(_open_entry(store, args.key), reason[:1500])
+            print("withdrawn")
+            return 0
+        if args.json or args.plain or args.others or not screen.is_terminal():
+            return show_list(store, args)
+        return interactive(store, library)
+    except EntryError as exc:
+        print("todo: not accepted:\n" + "\n".join(f"  - {p}" for p in exc.problems), file=sys.stderr)
+        return 2
+    except Unreachable as exc:
+        print(f"todo: the server cannot be reached ({exc}); nothing is known to be recorded", file=sys.stderr)
+        return 3
+    except (ActionError, RequestClientError, StoreError, OSError, UnicodeDecodeError) as exc:
+        print(f"todo: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if owner is not None:
+            owner.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

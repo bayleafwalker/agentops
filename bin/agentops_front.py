@@ -31,6 +31,7 @@ DESC_MAX = 110
 DANGLING = {"a", "an", "the", "in", "of", "and", "to", "for", "with", "on", "one", "by", "or", "that", "from", "as", "is"}
 
 START_HERE = [
+    ("todo", "the steps only you can do: act, skip or ask"),
     ("estate status", "what is deployed, running and usable, per environment"),
     ("handoff", "write and read session handoffs (writes a bundle)"),
     ("dispatch run", "run a native worker in a worktree (writes a result)"),
