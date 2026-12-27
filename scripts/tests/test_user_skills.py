@@ -67,7 +67,7 @@ def test_a_temporary_worktree_is_refused(world):
 def test_the_skill_is_short_and_what_it_names_exists():
     text = (REPO / "skills/before-asking-the-user/SKILL.md").read_text()
     head = re.match(r"---\nname: before-asking-the-user\ndescription: (.+)\n---\n", text)
-    assert head and len(head[1]) < 500 and len(text) < 4000
+    assert head and len(head[1]) < 500 and len(text) < 4500
     import todo
     commands = set(re.findall(r"agentops todo ([a-z][a-z-]+)", text))
     assert commands <= set(todo._parser()._subparsers._group_actions[0].choices)

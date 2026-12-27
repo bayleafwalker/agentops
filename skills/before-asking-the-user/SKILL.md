@@ -19,9 +19,14 @@ Raise it only if it is:
 - spending, or a lasting or public consequence they have not already approved,
 - a real conflict between things they asked for.
 
-Before you call something blocked, try the other permitted routes and check that the
-blocker is real. Never work around a refusal by a permission check: say plainly what
-was refused and what it stops.
+**Before you raise a step by hand**, read the scripts, timers and runbooks that touch the
+same thing. If a routine already gives the result, even in another way than the item
+says, there is nothing to raise: report that. Ask too what really happens if nobody
+does the step. If little, do not raise it. An open item in a tracker, or its wording,
+is not a reason by itself.
+
+Before you call something blocked, try the other permitted routes. Never work around a
+refusal by a permission check: say plainly what was refused and what it stops.
 
 ## 2. Which way?
 
@@ -32,9 +37,9 @@ was refused and what it stops.
   `friction` skill, or without it:
   `auditctl add --type workflow.friction --source friction-skill --actor "$USER" --summary "What cost time"`
 
-If `agentops` is missing (some sandboxes hide it) or the server cannot be reached
-(exit code 3), put the same content in your final message and say that it is not on
-the list. If only your sandbox blocks the network, ask for access the normal way first.
+If `agentops` is missing (some sandboxes hide it) or cannot reach its server (exit code
+3), put the same content in your final message and say that it is not on the list. If
+only your sandbox blocks the network, first ask for access the normal way.
 
 ## 3. A good entry
 
@@ -46,7 +51,8 @@ agentops todo add entry.json --dry-run
 ```
 
 - **Title**: makes sense to someone who has seen nothing else.
-- **Why and waiting**: why it needs them, and what stands still until then. Honest minutes.
+- **Why, waiting, minutes**: why it needs them, what stands still until then, honest time.
+  For a step by hand, name the routine you looked at and why it is not enough.
 - **Step**: one command or one reviewed action, not several steps. Put a sequence in one
   script. It runs as it is: no placeholder, and no variable or value the user must work
   out. Every file, folder, mount point and program it names exists or is made by it.
@@ -68,8 +74,7 @@ what is settled. "You decide" covers that one entry, nothing else.
 An answer (`agentops todo answer KEY "..."`, or in the conversation) starts with the
 action: "Do this: ..." with one command or step, or "Nothing for you to do." Then what
 they should see, then what to do if it looks different. Background comes last, in a
-sentence or two, or not at all. If the steps of the entry were wrong, do not explain
-around them: correct the entry, add it again with the same key, and say that its steps
-have changed.
+sentence or two, if at all. If the entry's steps were wrong, correct the entry, add it
+again with the same key and say that its steps have changed.
 
 `agentops todo --help` has the commands; the guide is `docs/runbooks/todo.md` in agentops.
