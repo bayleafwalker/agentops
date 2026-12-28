@@ -1,0 +1,7 @@
+{"session_id": "4a1936bb-6853-43b9-9e6e-4a7a449d08f2", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "4a1936bb-6853-43b9-9e6e-4a7a449d08f2", "prompt_id": "74dbfefc-17c3-4546-aa2d-621d8a37cd88", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "4a1936bb-6853-43b9-9e6e-4a7a449d08f2", "prompt_id": "74dbfefc-17c3-4546-aa2d-621d8a37cd88", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 6; echo two > garden/notes.txt", "description": "x", "run_in_background": true}}
+{"session_id": "4a1936bb-6853-43b9-9e6e-4a7a449d08f2", "prompt_id": "74dbfefc-17c3-4546-aa2d-621d8a37cd88", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": [{"id": "b8odg65ym", "type": "shell", "status": "running", "description": "x", "command": "sleep 6; echo two > garden/notes.txt"}]}
+{"session_id": "4a1936bb-6853-43b9-9e6e-4a7a449d08f2", "prompt_id": "23c9b8ba-92e2-4f8b-b550-d76bc5fd271a", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "4a1936bb-6853-43b9-9e6e-4a7a449d08f2", "prompt_id": "23c9b8ba-92e2-4f8b-b550-d76bc5fd271a", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": []}
+{"session_id": "4a1936bb-6853-43b9-9e6e-4a7a449d08f2", "prompt_id": "23c9b8ba-92e2-4f8b-b550-d76bc5fd271a", "hook_event_name": "SessionEnd", "reason": "other"}
