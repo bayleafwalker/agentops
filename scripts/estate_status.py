@@ -1924,7 +1924,9 @@ def collect_vuoro_cloud(probe: Probe, *, fetch: bool,
             if watched else unknown(f"no local remote tracks the Flux GitRepository url {url}", "artifact",
                                     f"git -C {repo} remote -v"))
         if fetch and watched:
-            git(probe, "vuoro-cloud.fetch", repo, "fetch", "--quiet", "--tags", watched, timeout=90)
+            # --no-prune-tags: with fetch.pruneTags the fetch would delete local-only tags.
+            git(probe, "vuoro-cloud.fetch", repo, "fetch", "--quiet", "--tags", "--no-prune-tags", watched,
+                timeout=90)
         desired["deploying_repo_main_sha"] = ls_remote_head(probe, "vuoro-cloud.ls-remote", url)
         if watched and watched != canonical:
             # The constraint Flux applies is the one on the remote it watches.

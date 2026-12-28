@@ -260,3 +260,21 @@ def test_strict_fails_when_status_cannot_be_read(estate, capsys):
     (clone / ".git" / "index").write_bytes(b"junk")
     assert fresh.main([str(clone), "--strict"]) == 1
     assert "Dirtiness unknown: repo." in capsys.readouterr().out
+
+
+def test_strict_fails_when_the_fetch_failed(estate, capsys):
+    base, clone = estate
+    (base.parent / "remote.git").rename(base.parent / "gone.git")
+    assert fresh.main([str(clone), "--strict"]) == 0  # nothing was asked of the remote
+    assert fresh.main([str(clone), "--strict", "--fetch"]) == 1
+
+
+@pytest.mark.parametrize("break_it", [
+    ("update-ref", "-d", "refs/remotes/origin/main"),
+    ("config", "branch.main.merge", "refs/heads/gone"),
+], ids=["no-ref-at-all", "configured-branch-gone"])
+def test_strict_fails_when_the_upstream_cannot_be_read(estate, capsys, break_it):
+    _, clone = estate
+    sh(*break_it, cwd=clone)
+    assert fresh.main([str(clone), "--strict"]) == 1
+    assert "Upstream unknown: repo." in capsys.readouterr().out

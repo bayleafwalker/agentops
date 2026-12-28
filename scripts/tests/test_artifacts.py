@@ -595,3 +595,29 @@ def test_a_file_name_that_is_not_utf8_does_not_stop_the_report(dev: Path):
     proc = run(dev, "report", "--no-exclusive", "--unmanaged-list-mib", "0", check=True)
     assert "_artifacts/caf?" in proc.stdout
     assert report(dev, "--unmanaged-list-mib", "0")["unmanaged"]
+
+
+def _cited_release_input(dev: Path, text: str) -> Path:
+    run(dev, "new", "demo", "dot", "--class", "release-input", "--outcome", "T1", check=True)
+    (dev / "demo" / "dot" / "data").write_text("x")
+    repo = dev.parent / "demo"
+    (repo / "release.md").write_text(text)
+    git(repo, "add", "release.md")
+    git(repo, "commit", "-qm", "cite")
+    return repo
+
+
+def test_a_citation_that_ends_a_sentence_still_counts(dev: Path):
+    _cited_release_input(dev, "The release reads _artifacts/demo/dot.\n")
+    proc = run(dev, "retire", "_artifacts/demo/dot", "--delete", "--apply")
+    assert proc.returncode == 1 and "release.md" in proc.stderr
+    assert (dev / "demo" / "dot" / "data").exists()
+
+
+def test_a_failing_git_grep_does_not_allow_deletion(dev: Path, tmp_path: Path):
+    repo = _cited_release_input(dev, "The release reads _artifacts/demo/dot/data\n")
+    (repo / ".git" / "index").write_bytes(b"junk")
+    proc = run(dev, "retire", "_artifacts/demo/dot", "--delete", "--apply")
+    assert proc.returncode == 1 and "git grep failed in demo" in proc.stderr
+    assert (dev / "demo" / "dot" / "data").exists()
+    run(dev, "retire", "_artifacts/demo/dot", "--archive-to", str(tmp_path / "keep"), "--apply", check=True)

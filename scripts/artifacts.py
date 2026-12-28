@@ -317,6 +317,19 @@ def git(repo: Path, *args: str) -> str:
     return proc.stdout if proc.returncode in (0, 1) else ""
 
 
+def grep(repo: Path, label: str, failed: list[str] | None, *args: str) -> list[str]:
+    """`git grep` output lines. A grep that fails (not merely finds nothing) is noted in
+    `failed`: its silence does not mean there is no match."""
+    proc = subprocess.run(["git", "-C", str(repo), "grep", *args], capture_output=True, text=True,
+                          errors="surrogateescape")
+    if proc.returncode in (0, 1):
+        return proc.stdout.splitlines()
+    if failed is not None:
+        why = (proc.stderr.strip().splitlines() or [f"exit {proc.returncode}"])[-1]
+        failed.append(f"{label} ({why})")
+    return []
+
+
 def listed_worktrees(repo: Path) -> list[Path]:
     """Existing worktrees `git worktree list` names for a repository (main checkout first)."""
     out = []
@@ -416,13 +429,12 @@ def parse_cutoff(text: str) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def citations(dev_root: Path, root: Path) -> list[dict]:
+def citations(dev_root: Path, root: Path, failed: list[str] | None = None) -> list[dict]:
     """Every `_artifacts/<a>[/<b>]` mention in tracked files of every checkout (main and
     registered worktrees) of the dev root's repositories."""
     found = []
     for label, path in checkouts(dev_root, root):
-        out = git(path, "grep", "-I", "-o", "-E", CITATION_ERE)
-        for line in out.splitlines():
+        for line in grep(path, label, failed, "-I", "-o", "-E", CITATION_ERE):
             file, _, match = line.partition(":")
             if "_artifacts/" in match:
                 found.append({"repo": label, "file": file, "target": match[match.index("_artifacts/"):]})
@@ -431,7 +443,8 @@ def citations(dev_root: Path, root: Path) -> list[dict]:
 
 def cites(target: str, cited: str) -> bool:
     """`cited` (`_artifacts/a[/b]`) names `target` (`_artifacts/a/b`) or something inside it."""
-    return cited == target or cited.startswith(target + "/")
+    # rstrip: a full stop that ends the sentence is matched as part of the path.
+    return target in (cited, cited.rstrip(".")) or cited.startswith(target + "/")
 
 
 def summarize_citations(rows: list[dict]) -> list[dict]:
@@ -870,13 +883,14 @@ def file_hashes(path: Path, everything: bool = False) -> dict[str, str]:
     return out
 
 
-def hash_references(dev_root: Path, root: Path, hashes: list[str]) -> list[dict]:
+def hash_references(dev_root: Path, root: Path, hashes: list[str],
+                    failed: list[str] | None = None) -> list[dict]:
     if not hashes:
         return []
     found = []
     pattern = [arg for h in hashes for arg in ("-e", h)]
     for label, path in checkouts(dev_root, root):
-        for file in git(path, "grep", "-I", "-l", "-F", *pattern).splitlines():
+        for file in grep(path, label, failed, "-I", "-l", "-F", *pattern):
             found.append({"repo": label, "file": file})
     return found
 
@@ -1084,14 +1098,18 @@ def cmd_retire(args: argparse.Namespace) -> int:
     if wts:
         raise Refused(f"{key} holds registered worktree(s) {', '.join(w['path'] for w in wts)}; "
                       "retire them with `git worktree remove` first, never mv or rm")
-    refs = summarize_citations([c for c in citations(dev_root, root) if cites(key, c["target"])])
+    failed: list[str] = []
+    refs = summarize_citations([c for c in citations(dev_root, root, failed) if cites(key, c["target"])])
     cls = doc["class"]
     entry = {"schema": MAP_SCHEMA, "old_path": key, "class": cls, "owner": doc["owner"],
              "retired_at": iso(utcnow()), "reason": args.reason, "citations": refs}
     if cls == "release-input":
         hashes = file_hashes(path)
-        held = hash_references(dev_root, root, sorted(set(hashes.values())))
+        held = hash_references(dev_root, root, sorted(set(hashes.values())), failed)
         entry["hashes"] = hashes
+        if failed and args.delete and not args.archive_to:
+            raise Refused(f"cannot tell whether {key} is still referenced: git grep failed in "
+                          f"{', '.join(dict.fromkeys(failed))}; nothing was deleted")
         if held and not args.replacement:
             raise Refused(f"{key} is a release input whose hashes are still referenced in "
                           f"{', '.join(r['repo'] + ':' + r['file'] for r in held[:5])}; "

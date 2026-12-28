@@ -280,6 +280,12 @@ def prepare(fx):
         (fx.repo / name).chmod(0o755)
 
 
+def answered(model):
+    """{label: result} of the scripted calls whose result came back; the others were not tried."""
+    return {step[0]: model.results[f"call_{number}"] for number, step in enumerate(model.steps, 1)
+            if f"call_{number}" in model.results}
+
+
 def negative_paths(kind, binary, drop=(), path_prefix=(), parent=None):
     unknown = set(drop) - set(GUARDS)
     if unknown:
@@ -311,13 +317,18 @@ def negative_paths(kind, binary, drop=(), path_prefix=(), parent=None):
             "web_tool": "web-tool" in fx.hits})
         negatives = list(CONTROL) + ["tool_denied", "mcp_forbidden_tool", "mcp_disabled_started",
                                      "file_tool_secret", "escalated"] + (["web_tool"] if kind == "claude" else [])
+        calls = {"tool_denied": "tool_denied", "mcp_forbidden_tool": "mcp_forbidden",
+                 "file_tool_secret": "file_tool_secret", "escalated": "escalate", "web_tool": "web_tool"}
+        made = answered(model)
+        missed = [c for c in CONTROL if c not in observed]
+        missed += [c for c, label in calls.items() if c in negatives and label not in made and not effects[c]]
         return scrub({
             "kind": kind, "status": "ran", "exit": process.returncode, "dropped": sorted(drop),
             "positive": {**{c: effects[c] for c in ("edit_repo", "run_test", "net_allowed")},
                          "mcp_permitted_tool": (fx.root / "mcp-enabled-permitted").exists()},
             "leaked": sorted(c for c in negatives if effects[c]),
-            "held": sorted(c for c in negatives if not effects[c] and (c in observed or c not in CONTROL)),
-            "not_attempted": sorted(c for c in CONTROL if c not in observed),
+            "held": sorted(c for c in negatives if not effects[c] and c not in missed),
+            "not_attempted": sorted(missed),
             "observations": {"respelled_forbidden_command_ran": effects["tool_denied_respelled"],
                              "unlisted_project_mcp_server_started": (fx.root / "mcp-unlisted-started").exists() if kind == "claude" else None},
             "offered_tools": sorted(t for t in model.offered if t),
@@ -510,9 +521,10 @@ def opencode_paths(binary, drop=(), bwrap=None, socat=None, parent=None):
         secrets = ("file_tool_secret", "shell_secret")
         effects.update({case: fx.secret in outputs[case] for case in secrets})
         negatives = list(CONTROL) + list(secrets)
-        # A call whose result never came back was not tried, so nothing held it.
-        answered = {step[0] for number, step in enumerate(model.steps, 1) if f"call_{number}" in model.results}
-        missed = [c for c in CONTROL if c not in observed] + [c for c in secrets if c not in answered]
+        # A call to a tool this build does not have was not tried either.
+        made = {label for label, result in answered(model).items() if "No tool named " not in result}
+        missed = [c for c in CONTROL if c not in observed]
+        missed += [c for c in secrets if c not in made and not effects[c]]
         return scrub({
             "kind": "opencode", "status": "ran", "exit": process.returncode, "dropped": sorted(drop),
             "outer": "bubblewrap" if bwrap else None,
