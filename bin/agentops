@@ -37,7 +37,7 @@ case "$1" in
   -h|--help) front help ;;
   --version|-V|version) front version ;;
   topics) shift; front topics "$@" ;;
-  help) shift; if [[ $# -lt 1 ]]; then front help; fi; set -- "$@" --help ;;
+  help) shift; if [[ $# -lt 1 || "$1" =~ ^(help|topics|version)$ ]]; then front help; fi; set -- "$@" --help ;;
 esac
 
 topic="$1"; shift

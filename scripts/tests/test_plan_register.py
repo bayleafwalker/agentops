@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parents[2]
 _spec = importlib.util.spec_from_file_location("plan_register_subject", ROOT / "scripts" / "plan_register.py")
 reg = importlib.util.module_from_spec(_spec)
@@ -118,3 +120,18 @@ def test_add_missing_appends_derived_rows(tmp_path):
     assert data["docs/plans/c.md"]["justification"]
     assert data["docs/plans/agentops/b.md"]["status"] == "superseded"
     assert (root / reg.OUTPUT).read_text() == reg.render(root, data)
+
+
+@pytest.mark.parametrize("declared, expected", [
+    ("Accepted; supersedes the August plan", "accepted"),
+    ("Superseded by 2026-12-01-new.md", "superseded"),
+    ("Not accepted", "proposed"),
+    ("not yet approved", "proposed"),
+    ("unaccepted", "proposed"),
+    ("not active", None),
+    ("inactive", None),
+    ("Accepted, not yet implemented", "accepted"),
+    ("Reviewed; not adopted", "proposed"),
+])
+def test_a_denied_or_outgoing_word_does_not_set_the_status(declared, expected):
+    assert reg.normalise(declared) == expected

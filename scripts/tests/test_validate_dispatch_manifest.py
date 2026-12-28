@@ -81,6 +81,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).parents[2]
@@ -745,3 +747,20 @@ class DigestCurrencyTests(_ValidatorCase):
         code, _, combined = self.run_main("--digests-warn", path)
         self.assertNotEqual(code, 0, combined)
         self.assertIn("does not exist", combined)
+
+
+class TestWrongTypesAreViolationsNotCrashes:
+    @pytest.mark.parametrize("break_it", [
+        lambda m: m["instruction_set"].update(sources=5),
+        lambda m: m["skills"].update(template_root=5),
+    ], ids=["sources", "template_root"])
+    def test_the_violation_is_reported_and_later_manifests_are_checked(self, tmp_path, capsys, break_it):
+        document = json.loads((ROOT / "agentops.dispatch.json").read_text(encoding="utf-8"))
+        break_it(document)
+        bad = tmp_path / "bad.dispatch.json"
+        bad.write_text(json.dumps(document), encoding="utf-8")
+        missing = tmp_path / "next.dispatch.json"
+        module = _load("validator_wrong_types", ROOT / "scripts" / "validate_dispatch_manifest.py")
+        assert module.main([str(bad), str(missing)]) == 1
+        out = capsys.readouterr().out
+        assert str(bad) in out and str(missing) in out

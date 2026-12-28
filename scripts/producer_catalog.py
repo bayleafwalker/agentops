@@ -426,7 +426,9 @@ def collect_json_files(roots):
             if _skipped(path) or path.name.endswith(".schema.json"):
                 continue
             resolved = path.resolve()
-            if resolved in seen or path.is_dir():  # a directory can be named *.json
+            # os.path.isdir, not path.is_dir(): before Python 3.14 that raises in a
+            # directory that cannot be searched; the read below reports it instead.
+            if resolved in seen or os.path.isdir(path):  # a directory can be named *.json
                 continue
             seen.add(resolved)
             yield path
@@ -622,7 +624,9 @@ def vocabulary_hits(strings, members):
 
 
 def default_catalog():
-    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    state = os.environ.get("XDG_STATE_HOME", "")
+    if not os.path.isabs(state):  # the XDG spec says to ignore a relative value
+        state = Path.home() / ".local" / "state"
     return Path(state) / "agentops" / "producer-catalog.sqlite"
 
 

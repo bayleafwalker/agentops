@@ -53,7 +53,7 @@ def run(argv: list[str], env: dict[str, str], timeout: float) -> Run:
     try:
         proc = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            env=env, timeout=timeout,
+            errors="replace", env=env, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return Run(124, "", f"timed out after {timeout:g}s", time.monotonic() - start)
@@ -110,10 +110,11 @@ def evaluate(cmd: list[str], args: argparse.Namespace) -> list[Check]:
     add("bare.helpful", bare.code == 0 and bool(bare.out.strip()),
         f"exit {bare.code}; stdout {len(bare.out)} bytes; {excerpt(bare.out or bare.err)}")
 
-    if args.command:
-        sub_help = run(cmd + [args.command, "--help"], env, args.timeout)
+    words = (args.command or "").split()  # `estate status` is two arguments, not one
+    if words:
+        sub_help = run(cmd + [*words, "--help"], env, args.timeout)
         # The command's own help: not a crash, and not the root map reprinted.
-        word = re.compile(rf"(?<![\w-]){re.escape(args.command)}(?![\w-])")
+        word = re.compile(rf"(?<![\w-]){r"\s+".join(map(re.escape, words))}(?![\w-])")
         first = next((ln for ln in sub_help.out.splitlines() if ln.strip()), "")
         usage = [ln for ln in sub_help.out.splitlines() if re.match(r"(?i)\s*usage:", ln)]
         own = (sub_help.out.strip() != help_text.strip()
@@ -123,12 +124,12 @@ def evaluate(cmd: list[str], args: argparse.Namespace) -> list[Check]:
             f"`{args.command} --help` -> exit {sub_help.code}; "
             + ("same text as root --help; " if sub_help.out.strip() == help_text.strip() else "")
             + excerpt(sub_help.err or sub_help.out))
-        bad = typo_of(args.command)
-        assert bad != args.command
-        typo = run(cmd + [bad], env, args.timeout)
+        bad = typo_of(words[-1])
+        assert bad != words[-1]
+        typo = run(cmd + words[:-1] + [bad], env, args.timeout)
         said = (typo.out + typo.err).lower()
-        add("typo.suggests", typo.code == 2 and "did you mean" in said and args.command in said,
-            f"`{bad}` -> exit {typo.code}; {excerpt(typo.err or typo.out)}")
+        add("typo.suggests", typo.code == 2 and "did you mean" in said and words[-1].lower() in said,
+            f"`{' '.join(words[:-1] + [bad])}` -> exit {typo.code}; {excerpt(typo.err or typo.out)}")
     else:
         add("help.subcommand", None, "pass --command <real subcommand> to check")
         add("typo.suggests", None, "pass --command <real subcommand> to check")
@@ -148,7 +149,7 @@ def evaluate(cmd: list[str], args: argparse.Namespace) -> list[Check]:
         raw = [ln for ln in lines if ln.lstrip().startswith(("{", "[", '"'))]
         add("status.human_text", status.code == 0 and not raw and len(lines) <= args.status_lines,
             f"{len(lines)} lines (max {args.status_lines}); {len(raw)} raw-JSON line(s)")
-        has_next = bool(re.search(r"(?im)^\s*(next:|→|->)", status.out))
+        has_next = bool(re.search(r"(?im)^\s*next:", status.out))
         add("status.next_step", has_next, "names a next command" if has_next else "no 'next:' line")
         add("status.no_color", not ANSI.search(status.out), "no ANSI in non-TTY status"
             if not ANSI.search(status.out) else "ANSI escapes in non-TTY status")

@@ -90,3 +90,15 @@ def test_subcommand_help_must_not_be_the_root_map(tmp_path, capsys):
     code, results = _run(capsys, _tool(tmp_path, body))
     assert code == 1
     assert results["help.subcommand"] == "fail"
+
+
+def test_output_that_is_not_utf8_is_judged_not_crashed_on(tmp_path, capsys):
+    body = "import sys\nsys.stdout.buffer.write(b'\\xff\\n')\n"
+    assert cli_contract.main(["--", *_tool(tmp_path, body)]) == 1
+    assert "help.exit_zero" in capsys.readouterr().out
+
+
+def test_an_arrow_is_not_a_next_line(tmp_path, capsys):
+    body = GOOD.replace("next: demo status --json", "  -> depends on job b")
+    _, results = _run(capsys, _tool(tmp_path, body))
+    assert results["status.next_step"] == "fail"

@@ -16,6 +16,7 @@ of the file (no imports, no ast), so help stays inside the 300 ms budget.
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import subprocess
 import sys
@@ -150,8 +151,13 @@ def show_topics(argv: list[str]) -> int:
     found = topics()
     want = [a for a in argv if not a.startswith("-")]
     groups = [(g, n) for g, n in grouped(found) if not want or g in want]
-    if not groups:
-        return unknown(want)
+    if not groups:  # not a family: a topic itself, such as `topics cli-contract`
+        spelled = {n.replace(" ", "-"): n for n in found}
+        if any(w not in spelled for w in want):
+            return unknown([w for w in want if w not in spelled])
+        print("\n".join(_rows([spelled[w] for w in want], found)))
+        print("\nnext: agentops <topic> --help")
+        return 0
     out = []
     if not want:
         out += ["Start here:"] + _rows([n for n, _ in START_HERE], found, curated=True) + [""]
@@ -218,4 +224,10 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    try:
+        code = main(sys.argv[1:])
+        sys.stdout.flush()
+    except BrokenPipeError:  # `agentops topics | head`: the reader has what it wanted
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        code = 0
+    raise SystemExit(code)
