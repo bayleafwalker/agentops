@@ -35,7 +35,8 @@ or a long command), ``idle`` the agent ended its turn, ``interrupted``, ``failed
 waiter will wake. Subagent, child and non-interactive threads are hidden unless
 ``--hidden``; archived ones unless ``--archived``.
 
-Windows, workspaces, launching, resume, new and wrap live in workbench_desk.py and need
+Windows, workspaces, launching, resume, new and wrap live in workbench_desk.py and
+workbench_day.py, the matching of Codex windows in workbench_codex.py. They need
 Hyprland; without it the list still works and ``open`` starts kitty directly.
 
 Exit status: 0 ok, 1 nothing chosen or nothing to do, 2 usage error or thread not found.
@@ -77,6 +78,7 @@ TAIL_GROWTH = (TAIL_BYTES, 2 << 20, 16 << 20)  # one record can be larger than a
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 COMMAND_NAME = re.compile(r"<command-name>\s*([^<]{1,80}?)\s*</command-name>")
 LOCAL_COMMAND = re.compile(r"\s*<(?:local-command-[a-z]+|command-name|command-message|command-args)>")
+CODEX_SIDE_CHAT = "tui_side_chat"  # its thread_source; it belongs to the thread it was opened from
 MENU = ["rofi", "-dmenu", "-i", "-p", "thread", "-no-custom"]
 
 
@@ -96,6 +98,7 @@ class Thread:
     window: str | None = None  # Hyprland address of the window it is open in
     says: str | None = None  # what the agent reported there: working, need, done, parked
     reason: str | None = None  # and why, in its words
+    maybe: bool = False  # a window shows this thread or another one like it
 
     @property
     def key(self) -> str:
@@ -236,17 +239,20 @@ def turn_state(open_turn: bool | str | None, updated: float, now: float) -> str:
 # threads (for open), whatever their age; `since` is an epoch lower bound otherwise.
 # ---------------------------------------------------------------------------
 
+def codex_db(home: Path, warn: Callable[[str], None]) -> sqlite3.Connection:
+    dbs = sorted(home.glob("state_*.sqlite"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
+    if not dbs:
+        raise StoreMissing(str(home))
+    return open_sqlite(dbs[-1], warn)
+
+
 def codex_threads(stores: Stores, since: float, ids: set[str] | None, now: float,
                   warn: Callable[[str], None]) -> list[Thread]:
-    dbs = sorted(stores.codex.glob("state_*.sqlite"),
-                 key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
-    if not dbs:
-        raise StoreMissing(str(stores.codex))
-    conn = open_sqlite(dbs[-1], warn)
+    conn = codex_db(stores.codex, warn)
     try:
         have = columns(conn, "threads")
         want = ["id", "rollout_path", "updated_at", "source", "cwd", "title", "archived",
-                "git_branch", "first_user_message"]
+                "git_branch", "first_user_message", "name", "originator", "thread_source"]
         select = ", ".join(c if c in have else f"NULL AS {c}" for c in want)
         if ids is not None:
             marks = ",".join("?" * len(ids))
@@ -258,15 +264,15 @@ def codex_threads(stores: Stores, since: float, ids: set[str] | None, now: float
     finally:
         conn.close()
     threads = []
-    for tid, rollout, updated, source, cwd, title, archived, branch, first in rows:
+    for tid, rollout, updated, source, cwd, title, archived, branch, first, name, originator, kind in rows:
         if not SAFE_ID.match(str(tid)):
             continue  # an id we could never pass to a resume command
-        if not (title or first) and ids is None:
+        if not (name or title or first) and ids is None:
             continue  # no conversation: opened and left, or still being created
-        entry = codex_entry(source)
+        entry = codex_entry(source, originator, kind)
         thread = Thread(
             tool="codex", id=tid, folder=cwd or None,
-            title=clean(title or first or ""), updated=float(updated or 0),
+            title=clean(name or title or first or ""), updated=float(updated or 0),
             branch=branch or None, entry=entry,
             hidden=entry not in ("cli", "app"), archived=bool(archived),
         )
@@ -275,11 +281,15 @@ def codex_threads(stores: Stores, since: float, ids: set[str] | None, now: float
     return threads
 
 
-def codex_entry(source: str | None) -> str:
+def codex_entry(source: str | None, originator: str | None = None, kind: str | None = None) -> str:
+    if kind == CODEX_SIDE_CHAT:
+        return "side"
     if not source:
         return "cli"  # a schema without the column: treat as interactive rather than hide it
     if source.startswith("{"):
         return "subagent"  # {"subagent": {...}}: guardian reviews, spawned agents
+    if source == "vscode" and originator == "codex-tui":
+        return "cli"  # a terminal whose thread runs in the shared daemon
     return {"vscode": "app"}.get(source, clean(source, 24))
 
 
@@ -781,6 +791,9 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
                       now=now)
     if desk:
         desk.mark(threads)
+        if command == "list":
+            for note in desk.notes():
+                print(f"workbench: {note}", file=sys.stderr)
     if getattr(args, "limit", 0):
         threads = threads[: args.limit]
     if command == "pick":

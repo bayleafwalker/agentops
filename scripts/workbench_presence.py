@@ -67,7 +67,7 @@ def snapshot(threads, coverage: dict, request: dict, now: float, *, windows_obse
         state = {'need': 'needs-attention'}.get(thread.says, thread.says) or thread.state
         rows.append({'key': key, 'updated_at': thread.updated,
                      'state': state if state in STATES else 'unknown',
-                     'window_open': bool(thread.window) if windows_observed else None,
+                     'window_open': bool(thread.window) if windows_observed and not thread.maybe else None,
                      'waiting_for_ci': True if thread.ci else False if coverage['ci-wake'] == 'observed' else None})
     rows.sort(key=lambda row: (-row['updated_at'], row['key']))
     return {'schema': SCHEMA, 'observed_at': now, 'query': dict(request),
