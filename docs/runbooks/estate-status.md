@@ -295,12 +295,13 @@ agentops branches --apply          # remove what is removable
 agentops branches timer install    # do that every Monday; way back: agentops branches timer remove
 ```
 
-It looks at every repository directly under the dev root and at its remote `origin`. `agentops branches --help` says when work counts as in main, what is never removed, and how to get something back from the safety copy.
+It looks at every repository directly under the dev root and at its remote `origin`. `agentops branches --help` says when work counts as in main, and what is never removed.
 
 - **Report.** It changes no branch, worktree or file. It runs `git fetch --prune`, so remote-tracking refs move.
 - **Removed.** Only what is proven to be in main, is not in use, has not changed for 3 days, and holds no uncommitted file. Ignored caches and build folders go with a worktree without a copy; the report names the build folders. Other ignored files, a repository inside a build folder, and submodules keep it. Branches on the server go only where we administer the repository, and only if they are still at the commit that was judged.
 - **Needs a decision.** Branches and worktrees older than two weeks without an open pull request, finished worktrees that still hold files, all stashes, and main checkouts that are dirty or on another branch. Land it, finish it or drop it. Agents read this list; nothing goes to `agentops todo`. Keep a long-lived branch off it with `git config --add agentops.keep 'PATTERN'` in that repository.
 - **Not read.** A repository or forge that does not answer is listed under `COULD NOT BE READ OR DONE`, and the exit status is 1. Nothing is concluded from the silence.
-- **Files.** `~/.local/state/agentops/branches/`: `last.json`, and `safety/<time>/<repository>/` with `tips.json` and `commits.bundle`. A safety copy is deleted when it is older than 30 days and six newer ones exist.
+- **Way back.** `restore.sh` in the safety copy: run the lines you need from the top down, or the whole file with `sh`.
+- **Files.** `~/.local/state/agentops/branches/`: `last.json`, and `safety/<time>/<repository>/` with `restore.sh`, one ready command for each thing that was removed, and `commits.bundle` when some commit is not in main. A safety copy is deleted when it is older than 30 days and six newer ones exist.
 
 Limits: other remotes than `origin` and repositories in deeper folders are not covered. A program of another user that works in a worktree is seen only through its command line or a container mount.

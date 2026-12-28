@@ -423,14 +423,31 @@ def test_everything_removed_comes_back_from_the_safety_copy(world, capsys):
     assert not path.exists() and not git(world.server, "branch", "--list", "squashed")
     assert not git(world.repo, "for-each-ref", "refs/safety")
 
+    # nothing but the safety copy knows the commits any more
+    git(world.repo, "reflog", "expire", "--all", "--expire=now")
+    git(world.repo, "gc", "-q", "--prune=now")
+    git(world.server, "update-ref", "-d", "refs/pull/5/head")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(world.repo, "cat-file", "-e", tip)
+    subprocess.run(["sh", Path(report["doc"]["safety_copy"]) / "demo/restore.sh"], check=True)
+    assert git(world.repo, "rev-parse", "squashed") == git(world.server, "rev-parse", "squashed") == tip
+    assert git(path, "branch", "--show-current") == "squashed" and (path / "a").read_text() == "second try\n"
+    assert git(world.repo, "cat-file", "-t", amended) == "commit"  # the first try, which only the reflog knew
+
+
+def test_the_way_back_when_main_has_every_commit(world, capsys):
+    path = finished_tree(world)
+    loose = world.dev / "demo.worktrees/it's loose"
+    git(world.repo, "worktree", "add", "-q", "--detach", str(loose), "done")
+    world.age(loose)
+    git(world.repo, "push", "-q", "origin", "done")
+    report = world.report("--apply", capsys=capsys)
+    assert len(report["demo"]["removable"]) == 4 and not path.exists() and not loose.exists()
     safe = Path(report["doc"]["safety_copy"]) / "demo"
-    fresh = world.base / "fresh"  # a clone without the old objects
-    git(world.base, "clone", "-q", "--no-local", "--single-branch", str(world.server), str(fresh))
-    git(fresh, "fetch", "-q", str(safe / "commits.bundle"), "refs/safety/*:refs/safety/*")
-    commit = next(t["commit"] for t in json.loads((safe / "tips.json").read_text()) if t["kind"] == "local")
-    git(fresh, "branch", "squashed", commit)
-    assert git(fresh, "show", "squashed:a") == "second try"
-    assert git(fresh, "cat-file", "-t", amended) == "commit"  # the first try, which only the reflog knew
+    assert [p.name for p in safe.iterdir()] == ["restore.sh"]
+    subprocess.run(["sh", safe / "restore.sh"], check=True)
+    assert git(path, "branch", "--show-current") == "done" and git(loose, "branch", "--show-current") == ""
+    assert git(world.repo, "rev-parse", "done") == git(world.server, "rev-parse", "done") == git(loose, "rev-parse", "HEAD")
 
 
 def test_nothing_goes_without_a_safety_copy(world, look, monkeypatch):

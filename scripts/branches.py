@@ -17,11 +17,9 @@ It covers every repository directly under the dev root and its remote `origin`. 
                  folders (build, dist, bin, ...); those go without a copy, and the report names them.
 
 --apply first writes the commits that main does not have to a Git bundle, then checks every item
-again; a branch that moved stays. Way back, with SAFE the folder that --apply prints:
-
-  cat SAFE/REPO/tips.json              which commit each removed branch and worktree had
-  git -C REPO fetch SAFE/REPO/commits.bundle 'refs/safety/*:refs/safety/*'
-  git -C REPO branch NAME COMMIT       (or: worktree add PATH COMMIT)
+again; a branch that moved stays. Way back: REPO/restore.sh in the folder that --apply prints has one
+ready command for each branch, worktree and server branch. Run the lines you need, from the top down,
+or the whole file with `sh`: a line for something that is still there fails and changes nothing.
 
 A branch that should stay for good: git -C REPO config --add agentops.keep 'NAME-OR-PATTERN'
 
@@ -35,6 +33,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -283,6 +282,7 @@ class Item:
     tip: str
     why: str
     log: str  # the reflog that goes with it
+    branch: str = ""  # that a worktree was on
     drops: list[str] = field(default_factory=list)  # ignored build folders that go with a worktree
     result: str = ""
 
@@ -518,7 +518,7 @@ def look(repo: Path, around: Around) -> Report:
         if reason:
             report.kept[reason] += 1
         elif not exists and (done or tree.branch):  # the branch keeps its commits
-            report.removable.append(Item("registration", tree.path, tree.tip, "its folder is gone", log))
+            report.removable.append(Item("registration", tree.path, tree.tip, "its folder is gone", log, branch=tree.branch))
             leaving.add(tree.path)
         else:
             try:
@@ -530,7 +530,7 @@ def look(repo: Path, around: Around) -> Report:
             when = max(when, newest(tree.path, changed))
             if done and not changed and not kept_files:
                 report.removable.append(Item("worktree", tree.path, tree.tip, proof[tree.tip], log,
-                                             [f for f in ignored if BUILDS.search(f)]))
+                                             branch=tree.branch, drops=[f for f in ignored if BUILDS.search(f)]))
                 leaving.add(tree.path)
             elif done:
                 undecided(what, tree.path, when, ["finished, but holds " + " and ".join(files_text(changed, kept_files))],
@@ -573,20 +573,34 @@ def look(repo: Path, around: Around) -> Report:
 
 # ------------------------------------------------------------------------------------ removing
 
+def restore_lines(report: Report, bundle: str) -> str:
+    """A command for each item. Worktrees come after the branches they were on."""
+    def line(*words: str) -> str:
+        return shlex.join(["git", "-C", report.path, *words])
+    lines = ["# Puts back what `agentops branches --apply` removed. A worktree line needs its branch to exist."]
+    if bundle:
+        lines += ["# First the commits that main does not have:", line("fetch", bundle, "refs/safety/*:refs/safety/*")]
+    lines += [line("branch", i.name, i.tip) for i in report.removable if i.kind == "local"]
+    lines += [line("worktree", "add", i.name, i.branch) if i.branch else line("worktree", "add", "--detach", i.name, i.tip)
+              for i in report.removable if i.kind in ("worktree", "registration")]
+    lines += [line("push", "origin", f"{i.tip}:refs/heads/{i.name}") for i in report.removable if i.kind == "server"]
+    return "\n".join(lines) + "\n"
+
+
 def save(report: Report, folder: Path) -> None:
     """The commits of the removable items, and of their reflogs, that main does not have. Verified."""
     repo = Path(report.path)
     folder.mkdir(parents=True, mode=0o700)
-    (folder / "tips.json").write_text(json.dumps(
-        [{"kind": i.kind, "name": i.name, "commit": i.tip} for i in report.removable], indent=1) + "\n")
     tips = {i.tip for i in report.removable if i.tip.strip("0")}
     there = present(repo, tips.union(*(log_of(i.log)[1] for i in report.removable)))
     if tips - there:
         raise Problem("nothing removed: a commit to be saved is not there")
     wanted = sorted(there & outside(repo, report.main, there))
+    bundle, refs = str(folder / "commits.bundle"), [f"refs/safety/{sha}" for sha in wanted]
+    (folder / "restore.sh").write_text(restore_lines(report, bundle if wanted else ""), encoding="utf-8",
+                                       errors="surrogateescape")
     if not wanted:
         return
-    bundle, refs = str(folder / "commits.bundle"), [f"refs/safety/{sha}" for sha in wanted]
     git(repo, "update-ref", "--stdin", stdin="".join(f"update {r} {sha}\n" for r, sha in zip(refs, wanted)))
     try:
         git(repo, "bundle", "create", "--quiet", bundle, "--stdin", stdin="\n".join([*refs, f"^{report.main}"]) + "\n",
@@ -700,7 +714,7 @@ def render(doc: dict) -> str:
         lines.append("Removed: " + count([i for _, i in items if i["result"] == "removed"]))
         lines += [f"  {repo}  {i['name']}  {i['result'] or 'not removed'}" for repo, i in items if i["result"] != "removed"]
         if doc["safety_copy"]:
-            lines.append(f"Safety copy: {doc['safety_copy']} (way back: agentops branches --help)")
+            lines.append(f"Safety copy: {doc['safety_copy']} (way back: restore.sh in the folder of each repository)")
     else:
         lines.append("Removable: " + count([i for _, i in items]))
         lines += [f"  {r['repo']}  {count(r['removable'])}" for r in repos if r["removable"]]
