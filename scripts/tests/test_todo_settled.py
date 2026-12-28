@@ -417,15 +417,15 @@ def test_the_timer_is_installed_and_removed_without_a_trace(tmp_path, monkeypatc
     monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     program = Path("/srv/garden/agentops/bin/agentops")
-    assert "timer remove" in settled.timer("install", program)[1]
+    assert "timer remove" in settled.TIMER.act("install", program)[1]
     units = sorted(p.name for p in (tmp_path / "config" / "systemd" / "user").iterdir())
-    assert units == [f"{settled.UNIT}.service", f"{settled.UNIT}.timer"]
+    assert units == [f"{settled.TIMER.unit}.service", f"{settled.TIMER.unit}.timer"]
     assert f'"{program}" todo sweep' in (tmp_path / "config" / "systemd" / "user" / units[0]).read_text()
-    settled.timer("remove", program)
+    settled.TIMER.act("remove", program)
     assert list((tmp_path / "config" / "systemd" / "user").iterdir()) == []
     assert "enable --now" in log.read_text() and "disable --now" in log.read_text()
     with pytest.raises(OSError, match="worktree"):
-        settled.timer("install", Path("/srv/agentops.worktrees/x/bin/agentops"))
+        settled.TIMER.act("install", Path("/srv/agentops.worktrees/x/bin/agentops"))
 
 
 def test_the_sweep_command_tells_and_fails_honestly(world, capsys, monkeypatch):  # noqa: F811

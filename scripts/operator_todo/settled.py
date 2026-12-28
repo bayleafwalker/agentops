@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import shell, text
+from .user_timer import UserTimer
 
 if TYPE_CHECKING:
     from .actions import Library
@@ -464,55 +465,8 @@ def _missing(entry: Entry) -> list[str]:
 
 # The timer
 
-UNIT = "agentops-todo-sweep"
-
-
-def timer(what: str, program: Path) -> list[str]:
-    """Install, remove or show the user timer. Returns what to tell the user."""
-    folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
-    files = {folder / f"{UNIT}.service": f"""[Unit]
-Description=Look which entries of agentops todo are settled
-
-[Service]
-Type=oneshot
-ExecStart="{program}" todo sweep
-Environment="PATH={':'.join(p for p in os.environ.get('PATH', '').split(':') if p.startswith('/') and not p.startswith('/nix/store/'))}"
-TimeoutStartSec=600
-Nice=10
-""", folder / f"{UNIT}.timer": """[Unit]
-Description=Look every hour which entries of agentops todo are settled
-
-[Timer]
-OnCalendar=hourly
-RandomizedDelaySec=5min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-"""}
-
-    def systemctl(*words: str, check: bool = True) -> str:
-        done = subprocess.run(["systemctl", "--user", *words], capture_output=True, text=True, check=False, timeout=30)
-        if check and done.returncode:
-            raise OSError(f"systemctl --user {words[0]} failed: {text.clean(done.stderr).strip()[:300]}")
-        return done.stdout.strip()
-
-    if what == "install":
-        if any(part.endswith(".worktrees") for part in program.parts):
-            raise OSError("this is a worktree, which will go away; install the timer from the main checkout")
-        folder.mkdir(parents=True, exist_ok=True)
-        for path, body in files.items():
-            path.write_text(body, encoding="utf-8")
-        systemctl("daemon-reload")
-        systemctl("enable", "--now", f"{UNIT}.timer")
-        return ["The list is now looked through every hour.", "Way back: agentops todo timer remove"]
-    if what == "remove":
-        systemctl("disable", "--now", f"{UNIT}.timer", check=False)
-        for path in files:
-            path.unlink(missing_ok=True)
-        systemctl("daemon-reload")
-        return ["The timer is removed. The list and its entries stay as they are."]
-    state = systemctl("is-active", f"{UNIT}.timer", check=False) or "unknown"
-    return [f"Timer: {state}" if any(p.exists() for p in files) else "Timer: not installed",
-            *(["Install it with: agentops todo timer install"] if state != "active" else
-              [systemctl("list-timers", f"{UNIT}.timer", "--no-pager", check=False)])]
+TIMER = UserTimer(
+    unit="agentops-todo-sweep", command="todo sweep", calendar="hourly", delay="5min", timeout=600,
+    purpose="Look which entries of agentops todo are settled",
+    installed="The list is now looked through every hour.",
+    removed="The timer is removed. The list and its entries stay as they are.")

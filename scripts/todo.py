@@ -379,7 +379,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             _print_json(entries.example(args.example))
             return 0
         if args.command == "timer":
-            print("\n".join(settled.timer(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
+            print("\n".join(settled.TIMER.act(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
             return 0
         library = library or Library(Config.load())
         if args.command == "practice":

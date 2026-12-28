@@ -98,7 +98,8 @@ work there.
   citing them (`Artifact` list with scope `all` finds ones a disk search misses).
 - Every branch lands on `main` or is retired; checkouts and worktrees track the remote. Finish
   work by landing it and removing its worktree. Retire a stale branch whose content is already
-  on main, rather than routing around it.
+  on main, rather than routing around it. `agentops branches --last --repo NAME` lists what
+  still needs that decision.
 
 ## Knowledge workspace
 
