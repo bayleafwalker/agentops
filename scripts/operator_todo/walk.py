@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from . import shell, text
 from .entry import Entry
 from .screen import bold, command_rows, dim, foreign_rows
-from .store import follow
+from .store import NOTES_ROOM, follow
 from .text import quote
 
 if TYPE_CHECKING:
@@ -104,10 +104,8 @@ class Walk:
         self.term.say(*self.bar(self.total))
         skipped = [str(n) for n in left if str(n) not in failed]
         passed = [f"{self.named(int(n))} ({how})" for n, how in sorted(failed.items(), key=lambda f: int(f[0]))]
-        noted = [f"step {n}: {note}" for n, note in sorted(self.state.get("notes", {}).items(), key=lambda f: int(f[0]))]
         app.skipped = (f" Steps skipped: {', '.join(skipped)}." if skipped else "") + (
-            f" Steps that failed and were passed over: {'; '.join(passed)}." if passed else "") + (
-            f"\nThe user's notes: {'; '.join(noted)}" if noted else "")
+            f" Steps that failed and were passed over: {'; '.join(passed)}." if passed else "")
         app.facts = {"steps": self.total, **{name: numbers for name, numbers in (
             ("ran", self.state.get("ran", [])), ("skipped", [int(n) for n in skipped]),
             ("failed", sorted(map(int, failed)))) if numbers}}
@@ -249,10 +247,16 @@ class Walk:
                 if self.report(at, None, "", command):
                     return "changed"
             elif key == "e" and not command:
+                others = {n: note for n, note in self.state.get("notes", {}).items() if n != str(at + 1)}
+                room = NOTES_ROOM - sum(len(note) + 12 for note in others.values()) - len(self.state.get("earlier", "")) - 12
+                if room < 40:
+                    notice = "There is no room for another note. Ask with a instead: its author gets that at once."
+                    continue
                 app.page(entry)
-                note = app.typed("Your note for its author, q goes back > ", 300)
+                note = app.typed("Your note for its author, q goes back > ", min(room, 300))
                 if note:
-                    self.state["notes"] = {**self.state.get("notes", {}), str(at + 1): " ".join(note.split())}
+                    self.state["notes"] = {**others, str(at + 1): " ".join(note.split())}
+                    self.save()
                     if self.take(at, None):
                         return self.next(at, done=True)
             elif key == "w" and not command:

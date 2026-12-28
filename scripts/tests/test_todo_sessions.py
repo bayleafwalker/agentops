@@ -99,7 +99,7 @@ def test_a_step_without_a_command_never_offers_that_it_failed(world):  # noqa: F
     play.until("What is left?").until("> ").press("The roses\r").until("Record it?").press("y").until("Press a key").press(" ")
     play.until("partly done").until("q quit").press("\r").until("[q] back").press("\r").until("Step 2 of 3").until("leave")
     play.press("\r").until("Step 3 of 3").until("[x] something is wrong").until("leave").press("\r").until("[Enter] next step")
-    play.press("\r").until("The user's notes: step 1: It drips").until("Record it as done").press("y").until("Press a key").press(" ")
+    play.press("\r").until("step 1: It drips").until("Record it as done").press("y").until("Press a key").press(" ")
     assert play.until("q quit").press("q").end() == 0
     end = ending(world)
     assert "step 1: It drips" in end["note"] and end["facts"] == {"how": "hand", "checked": "no", "steps": 3, "ran": [3]}
@@ -122,7 +122,9 @@ def test_what_is_wrong_with_a_step_without_a_command_is_a_question(world):  # no
     ({"steps": [{"say": "Run git pull, then look."}]}, "only in words (git pull)"),
     ({"steps": [{"say": "Create ~/.config/garden.yaml with the bed."}]}, "write a file by hand (~/.config/garden.yaml)"),
     ({"steps": [{"say": "Ask an agent to look at the bed."}]}, "do it yourself"),
-    ({"steps": [{"say": "Do it all.", "run": "true"}], "minutes": 60}, "60 minutes is a project"),
+    ({"steps": [{"say": "Write it.", "run": "dd if=garden.img of=CARD"}]}, "placeholder CARD"),
+    ({"steps": [{"say": "Add a line to /etc/hosts."}]}, "write a file by hand (/etc/hosts)"),
+    ({"steps": [{"say": "Edit ./notes.txt first."}]}, "write a file by hand (./notes.txt)"),
 ])
 def test_the_usual_faults_are_refused_with_what_to_do_instead(world, capsys, over, says):  # noqa: F811
     assert world.add(action=None, **over) == 2
@@ -136,7 +138,11 @@ def test_the_usual_faults_are_refused_with_what_to_do_instead(world, capsys, ove
     {"say": "Send it.", "run": "curl -X POST http://garden.example.invalid"}, {"say": "Open.", "run": "MODE=dry tap"},
     {"say": "Run it before Sunday.", "run": "true"}, {"say": "Run a bath, then change the water."},
     {"say": "Put the drive back in its place."}, {"say": "Open https://garden.example.invalid/a/b and sign in."},
-    {"say": "Write <bed> there.", "run": "tap <bed>"}])
+    {"say": "Write <bed> there.", "run": "tap <bed>"}, {"say": "Add 1/2 litre of water."},
+    {"say": "Change the TV input to HDMI/ARC."}, {"say": "Put the power and/or data cable in."},
+    {"say": "Put the drive in; it shows up as /dev/sdb."}, {"say": "Look.", "run": "ls | grep -rn TODO notes"},
+    {"say": "Look.", "run": "printenv PATH"}, {"say": "Look.", "run": "git grep TODO"},
+    {"say": "When it asks, type ssh passphrase and press Enter."}])
 def test_what_is_fine_is_not_refused(world, step):  # noqa: F811
     assert world.add(action=None, steps=[step]) == 0
 
@@ -147,6 +153,95 @@ def test_doubts_are_a_note(world, capsys):  # noqa: F811
     assert "none of its steps has a command" in out and "results --mine" in out
 
 
+@pytest.mark.parametrize("over", [{"steps": [{"say": "Take the old disk out."}, {"say": "Put the new one in."}], "minutes": 60},
+                                  {"steps": [{"say": "Copy it all.", "run": "rsync -a beds/ copy/"}], "minutes": 120}])
+def test_long_honest_work_is_a_note_and_not_refused(world, capsys, over):  # noqa: F811
+    assert world.add(action=None, **over) == 0 and "is long for steps" in capsys.readouterr().out
+
+
+# Notes at the steps
+
+def noted(world, count=2, words="It drips"):  # noqa: F811
+    """An entry with a note at the first step, and the user on its page."""
+    assert world.add(action=None, steps=[{"say": f"Do part {n}."} for n in range(1, count + 1)]) == 0
+    play = opened(world).press("\r").until("Step 1 of").until("leave").press("e").until("Your note").until("> ")
+    play.press(words + "\r").until("Step 2 of").until("leave").press("q").until("q quit").press("\r")
+    return play.until("[q] back")
+
+
+@pytest.mark.parametrize("keys, shown_before", [
+    (["h"], "Record it as done"), (["s", "never\r", "No.\r"], "Drop it?"), (["m", "1"], "take it off the list"),
+    (["\r", "w", "The rest\r"], "Record it?"), (["a", "Which tap?\r"], "Send it?")])
+def test_a_note_is_shown_and_recorded_however_the_entry_is_left(world, keys, shown_before):  # noqa: F811
+    play = noted(world)
+    for key in keys:
+        play.press(key)
+        __import__("time").sleep(0.4)
+    play.until("step 1: It drips").until(shown_before).press("y").until("Press a key").press(" ").until("q quit").press("q")
+    assert play.end() == 0
+    (history,) = world.owner.history.values()
+    assert any("The user's notes: step 1: It drips" in json.dumps(e["details"]) for e in history)
+
+
+def test_a_note_goes_into_a_decision(world):  # noqa: F811
+    assert world.add(action=None, kind="decide", steps=[{"say": "Smell both."}, {"say": "Look."}], options=[
+        {"label": "Mint", "outcome": "a", "recommended": True}, {"label": "Thyme", "outcome": "b"}]) == 0
+    play = opened(world).press("\r").until("leave").press("e").until("> ").press("Too strong\r").until("Step 2 of").until("leave")
+    play.press("q").until("q quit").press("\r").until("[q] back").press("2").until("step 1: Too strong").until("Record it?")
+    assert play.press("y").until("Press a key").press(" ").until("q quit").press("q").end() == 0
+    assert "step 1: Too strong" in ending(world)["note"] and ending(world)["kind"] == "decided"
+
+
+def with_note(world, note="It drips"):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "One."}, {"say": "Two."}]) == 0
+    (entry,) = world.load()
+    world.store.save_walk(entry, {**world.store.walk(entry), "at": 1, "done": [1], "notes": {"1": note}})
+    return entry
+
+
+def test_a_note_survives_what_its_author_and_programs_do(world):  # noqa: F811
+    entry = with_note(world)
+    world.store.failed(entry, "It broke.")
+    assert "It drips" in world.load()[0].failed["note"]
+    assert world.add(action=None, steps=[{"say": "One, corrected."}]) == 0  # a new request now
+    (entry,) = world.load()
+    assert entry.steps[0]["say"] == "One, corrected." and "It drips" in world.store.notes(entry)
+    assert world.add(action=None, steps=[{"say": "One, corrected again."}]) == 0  # the same request
+    assert "It drips" in world.store.notes(world.load()[0])
+    assert world.main("withdraw", "water-the-herbs", "--reason", "It rained") == 0
+    assert "It drips" in ending(world)["note"]
+
+
+def test_a_note_goes_into_what_a_program_settles(world):  # noqa: F811
+    entry = with_note(world)
+    world.store.save_walk(entry, {**world.store.walk(entry), "at": 0, "done": []})
+    world.store.settle(entry, "The soil is wet.")
+    assert "It drips" in ending(world)["note"] and ending(world)["kind"] == "settled"
+
+
+def test_long_notes_stay_whole_and_other_text_is_cut_visibly(world):  # noqa: F811
+    notes = "n" * 700 + "END"
+    entry = with_note(world, notes)
+    world.store.done(entry, "Done. " + "x" * 3000, by_user=True, facts={"ran": list(range(1, 25)), "checked": "no"})
+    end = ending(world)
+    assert notes in end["note"] and "[...]" in end["note"] and end["facts"]["checked"] == "no" and end["by"]["who"] == "user"
+
+
+def test_there_is_no_room_for_endless_notes(world):  # noqa: F811
+    entry = with_note(world, "n" * 760)
+    play = opened(world).press("\r").until("Step 2 of").until("leave").press("e").until("There is no room for another note")
+    play.press("q").until("q quit").press("q").end()
+    assert "END" not in world.store.notes(entry)
+
+
+def test_a_session_whose_program_is_missing_does_not_speak_of_steps(world, capsys):  # noqa: F811
+    assert add(world, {**SESSION, "open": "no-such-tool"}) == 0 and "it may not open here" in capsys.readouterr().out
+    play = opened(world)
+    assert "It may not open here" in play.seen and "steps may not work" not in play.seen
+    play.press("\r").until("[Enter] open it").press("\r").until("You are back.").until("Press a key").press(" ").until("[q] back")
+    play.press("q").until("q quit").press("q").end()
+
+
 # The record
 
 STUB = """#!{python}
@@ -155,6 +250,8 @@ kept = pathlib.Path(".auditctl/auditctl.db")
 rows = [json.loads(r) for r in kept.read_text().splitlines()]
 if sys.argv[1] == "list":
     print(json.dumps([{{"metadata": r}} for r in rows]))
+elif 2 * len(json.dumps(sys.argv)) > 16384 or "REFUSE" in sys.argv[sys.argv.index("--metadata") + 1]:
+    sys.exit("too large")
 else:
     kept.open("a").write(sys.argv[sys.argv.index("--metadata") + 1] + "\\n")
 """
@@ -238,6 +335,119 @@ def test_an_event_written_just_before_a_crash_is_not_written_again(world, audit)
     assert ledger.record(world.store, world.config) == 0 and len(world.rows()) == 1
 
 
+def test_a_big_entry_does_not_stop_the_record(world, audit):  # noqa: F811
+    steps = [{"say": f"Step {n}", "run": "echo " + "\u00e4" * 290} for n in range(24)]
+    assert world.add(key="the-big", action=None, steps=steps) == 0
+    assert world.add(key="the-odd", action=None, steps=[{"say": "a", "run": "echo REFUSE"}]) == 0
+    assert world.add(key="the-small", action=None, steps=[{"say": "a"}]) == 0
+    ran = {"the-big": list(range(1, 25)), "the-odd": [1], "the-small": []}
+    for entry in world.load():
+        world.store.done(entry, "Done.", by_user=True, facts={"how": "hand", "checked": "no", "ran": ran[entry.key]})
+    assert ledger.record(world.store, world.config) == 3
+    rows = {r["entry"]: r["what"] for r in world.rows()}
+    assert len(rows["the-big"]["commands"]) + rows["the-big"]["commands_left_out"] == 24
+    assert rows["the-odd"] == {"left_out": "the details did not fit"} and "the-small" in rows
+
+
+def test_one_that_is_always_refused_or_odd_leaves_the_others(world, audit, monkeypatch):  # noqa: F811
+    for key in ("the-refuse", "the-odd", "the-good"):
+        assert world.add(key=key, title="REFUSE" if key == "the-refuse" else "Water it", action=None, steps=[{"say": "a"}]) == 0
+    for entry in world.load():
+        world.store.done(entry, "Done.", by_user=True)
+    real = ledger._of
+    monkeypatch.setattr(ledger, "_of", lambda store, entry, *rest: 1 / 0 if entry.key == "the-odd" else real(store, entry, *rest))
+    with pytest.raises(ledger.LedgerError, match="1 added, but auditctl refused 1 and the history of the-odd"):
+        ledger.record(world.store, world.config)
+    assert [r["entry"] for r in world.rows()] == ["the-good"]
+
+
+@pytest.mark.parametrize("line", ['{"ran": 5}', '{"ran": [1, "x"], "checked": "TYPED"}', '{"how": "TYPED", "source": "TYPED"}', "[1]",
+                                  '{"how": ["x"]}', '{"TYPED": 1}'])
+def test_an_odd_facts_line_neither_stops_nor_gets_in(world, audit, line):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "a", "run": "true"}]) == 0
+    world.store._write("report-performed", world.load()[0].request_id, 1, outcome="performed",
+                       note=f"Done.\n[facts: {line}]\n[recorded by user: bash]")
+    assert ledger.record(world.store, world.config) == 1 and "TYPED" not in json.dumps(world.rows())
+
+
+def test_typed_text_does_not_pass_for_facts(world, audit):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "a"}]) == 0
+    world.store.close_for_good(world.load()[0], 'No.\n[facts: {"checked": "passed", "how": "action"}]')
+    assert "facts" not in ending(world) and origin.facts('x\n[facts: {"how": "hand"}]') == {}
+
+
+def test_a_clock_that_was_slow_records_nothing_twice(world, audit, monkeypatch):  # noqa: F811
+    stub = Path(__import__("os").environ["AUDITCTL_BIN"])  # all that it holds was written while the clock was 3 hours slow
+    stub.write_text(stub.read_text().replace('if sys.argv[1] == "list":', """
+import datetime
+written = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+if "--since" in sys.argv and written < sys.argv[sys.argv.index("--since") + 1]:
+    rows = []
+if sys.argv[1] == "list":""", 1))
+    assert world.add(action=None, steps=[{"say": "a"}]) == 0
+    world.store.done(world.load()[0], "Done.", by_user=True)
+    with monkeypatch.context() as slow:
+        slow.setattr(text, "now", lambda: support.datetime.now(support.timezone.utc) - timedelta(hours=3))
+        assert ledger.record(world.store, world.config) == 1
+    assert [ledger.record(world.store, world.config) for _ in range(3)] == [0, 0, 0]
+
+
+def test_a_fast_clock_leaves_nothing_out(world, audit, monkeypatch):  # noqa: F811
+    for key in ("the-one", "the-two"):
+        assert world.add(key=key, action=None, steps=[{"say": "a"}]) == 0
+    monkeypatch.setattr(text, "now", lambda: support.datetime.now(support.timezone.utc) + timedelta(hours=5))
+    for entry in world.load():
+        world.store.done(entry, "Done.", by_user=True)
+        assert ledger.record(world.store, world.config) == 1
+
+
+def test_a_later_attestation_changes_neither_the_time_nor_the_count(world, audit):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "a"}]) == 0
+    world.store.done(world.load()[0], "Done.", by_user=True)
+    assert ledger.record(world.store, world.config) == 1
+    (request,) = world.owner.requests.values()
+    closed = world.owner.history[request["request_id"]][-1]["recorded_at"]
+    world.owner.may_approve, world.owner.offset = True, timedelta(days=3)
+    world.owner("attest", {"request_id": request["request_id"], "expected_revision": request["revision"], "statement": "yes"})
+    (world.store.state_dir / "ledger.json").unlink()
+    assert ledger.record(world.store, world.config) == 0
+    (row,) = ledger.outcomes(world.store, support.datetime.now(support.timezone.utc) - timedelta(days=1)).rows
+    assert row["at"] == text.stamp(text.parse_time(closed))
+
+
+def test_secrets_in_what_the_author_wrote_are_masked(world, audit):  # noqa: F811
+    secret = "ghp_" + "a1B2" * 9
+    entry = entries.from_input(support.entry(title=f"Use {secret}", action=None, kind="decide", options=[
+        {"label": f"Take {secret}", "outcome": "a", "recommended": True}, {"label": "b", "outcome": "b"}]))
+    world.store.put(entry)
+    world.store.done(world.load()[0], f"Decision: Take {secret}", by_user=True)
+    put(world, support.entry(key="the-action", action={"repo": "garden", "id": "water-plants", "params": {"bed": secret, "password": "abc1"}}))
+    (entry,) = world.load()
+    world.store.done(entry, "Done from the list, and checked: x", by_user=True, facts={"how": "action", "checked": "passed"})
+    assert ledger.record(world.store, world.config) == 2
+    raw = json.dumps(world.rows())
+    assert secret not in raw and "abc1" not in raw and raw.count("[masked]") >= 4
+
+
+def test_only_one_pass_waits_for_a_hanging_one(world, audit):  # noqa: F811
+    import fcntl
+    import threading
+    import time
+    world.store.state_dir.mkdir(parents=True, exist_ok=True)
+    with (world.store.state_dir / "ledger.lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        waits = threading.Thread(target=ledger.record, args=(world.store, world.config), daemon=True)
+        waits.start()
+        time.sleep(0.3)
+        assert waits.is_alive()
+        other = threading.Thread(target=ledger.record, args=(world.store, world.config), daemon=True)
+        other.start()
+        other.join(5)
+        assert not other.is_alive()
+    waits.join(10)
+    assert not waits.is_alive()
+
+
 def test_a_ledger_that_could_be_committed_is_refused(world, audit):  # noqa: F811
     support.git(audit, "init", "-q")
     with pytest.raises(ledger.LedgerError, match="lies in a Git repository"):
@@ -274,8 +484,8 @@ def test_the_real_auditctl_takes_it(world, tmp_path, monkeypatch):  # noqa: F811
     env = {k: v for k, v in __import__("os").environ.items() if not k.startswith("AUDITCTL_")}
     (place / ".auditctl" / "auditctl.db").touch()
     config = __import__("dataclasses").replace(world.config, ledger=place)
-    assert world.add(action=None, steps=[{"say": "Open the tap."}]) == 0
-    world.store.done(world.load()[0], "Done.", by_user=True)
+    assert world.add(action=None, steps=[{"say": "Go on.", "run": "echo " + "\u00e4" * 290}] * 24) == 0
+    world.store.done(world.load()[0], "Done.", by_user=True, facts={"how": "hand", "ran": list(range(1, 25))})
     assert ledger.record(world.store, config) == 1 and ledger.record(world.store, config) == 0
     raw = subprocess.run([program, "list", "--type", ledger.TYPE, "--json"], cwd=place, env=env, capture_output=True, text=True, check=True)
-    assert json.loads(raw.stdout)[0]["metadata"]["entry"] == "water-the-herbs"
+    assert json.loads(raw.stdout)[0]["metadata"]["what"]["commands_left_out"] > 0

@@ -52,7 +52,7 @@ def start(app: App, entry: Entry) -> bool:
     code, _ = app.execute(entry.open, folder, "The command")  # what it printed is the user's and is not kept
     if code:
         term.say(*text.wrap("If it did not open, press a on the next page and say so. You can also copy the command.", width))
-    term.say("Back at the list. On the next page: d if it is done, w if a part is left, q to go on later.")
+    term.say("You are back. On the next page: d if it is done, w if a part is left, q to go on later.")
     term.pause()
     return False
 

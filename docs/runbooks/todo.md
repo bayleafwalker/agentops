@@ -111,7 +111,7 @@ to stop. A line of marks shows how far you are.
 | Key | What happens |
 | --- | --- |
 | Enter | Runs the command that is shown, in the entry's directory and in your terminal. When it looks right, Enter goes on. For a step without a command it means done. |
-| `e`, `w`, `s` | Only at a step without a command: done, with a note for its author; partly done, with what is left; not now. |
+| `e`, `w`, `s` | Only at a step without a command: done, with a note for its author; partly done, with what is left; not now. Your notes go into whatever is recorded next, however you leave the entry, and are shown before that. |
 | `c` | Copies the command and stays. Enter then means that it worked. |
 | `x` | At a command: something is wrong. The step, its command and the output are filled in, and you can add a sentence. You see exactly what is sent before it is sent. |
 | `n`, `p`, `a`, `q` | Skip, the step before, ask about this step, leave. |
@@ -365,9 +365,10 @@ passes. The same `key` always means the same entry. What the user closed comes
 back only with `--again "new reason"`, which the user sees.
 
 These faults are refused too, each with what to do instead: a placeholder such as `CARD` or
-`N` in a command; a command that a step only describes; a file to write by hand; a step that
-asks the user to pass work to an agent; and steps of 45 minutes or more. Other doubts, such as
-no command at all, are a note. Entries that are on the list already are not judged.
+`N` in a command; a command that a step only describes; a file to write by hand;
+and a step that asks the user to pass work to an agent. Other doubts are a note: no command at
+all, which is fine for steps by hand, or 45 minutes and more, which is fine if a command or the
+hands need that long. Entries that are on the list already are not judged.
 
 ## Reviewed actions
 

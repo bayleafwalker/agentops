@@ -254,7 +254,7 @@ def log(store: Store, config: Config, args: argparse.Namespace) -> int:
         if args.record:
             raise
         late = f"the newest may be missing: {exc}"
-    rows = [r for r in ledger.events(config, start) if text.parse_time(r["at"]) >= start and (not args.key or r["entry"] == args.key)
+    rows = [r for r in ledger.events(config) if text.parse_time(r["at"]) >= start and (not args.key or r["entry"] == args.key)
             and (not args.mine or r["raised_by"]["session"] == store.session[:64])]
     if late:
         print(f"todo: {late}", file=sys.stderr)
@@ -289,7 +289,8 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
             raise EntryError([f"this is already settled, so there is nothing to add: {answer.words}"])
         if answer.state != "open":
             notes.append(f"`done_when` cannot be answered now: {answer.words}")
-    notes += [f"the steps may not work here: {row}" for row in settled.dry_check(entry)]
+    what = "it may not open" if entry.kind == "session" else "the steps may not work"
+    notes += [f"{what} here: {row}" for row in settled.dry_check(entry)]
     note = "; ".join(notes)
     result = "valid" if args.dry_run else store.put(entry, text.clean(args.again).strip()[:300])
     if getattr(args, "json", False):

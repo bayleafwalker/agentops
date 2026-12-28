@@ -29,7 +29,7 @@ from typing import Any
 from . import actions, origin, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import NO_WAY_BACK, NOT_CHECKED, PARTLY, QUICK, Entry
-from .store import LIMIT, Store, StoreError, Unreachable
+from .store import LIMIT, QUESTION as NOTE, Store, StoreError, Unreachable
 from .text import quote
 
 KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in": "sign in", "look": "look",
@@ -37,7 +37,6 @@ KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in":
 _KEYS = {b"\x1b[A": "up", b"\x1b[B": "down", b"\x1bOA": "up", b"\x1bOB": "down", b"\x1b[D": "back",
          b"\x1b[5~": "page up", b"\x1b[6~": "page down", b" ": "page down", b"b": "page up",
          b"\x1b": "back", b"\x7f": "back", b"\r": "enter", b"\n": "enter", b"k": "up", b"j": "down"}
-NOTE = 1850  # characters of one question; the server keeps 2048, with the line that says who wrote it
 UNREVIEWED = "NOT REVIEWED: an agent wrote these steps. Read each command before you use it."
 UNREVIEWED_ONE = "NOT REVIEWED: an agent wrote the command. Read it before you use it."
 
@@ -490,6 +489,7 @@ class App:
             if verdict.settled:
                 self.term.say("This is settled already:")
                 self.term.quote(verdict.settled)
+                self.show_notes(entry)
                 if self.term.yes("Take it off the list?"):
                     self.store.done(entry, f"Already settled: {verdict.settled}", by_user=True,
                                     facts={"how": "nothing", "checked": "passed"})
@@ -666,7 +666,7 @@ class App:
                 *map(bold, text.beside(keys, width, "  "))]
         body = entry_lines(entry, width, ready=ready, problem=problem)
         if self.warnings:
-            body = ["Its steps may not work here", *(row for w in self.warnings for row in quote(w, width)), "", *body]
+            body = ["It may not open here" if entry.kind == "session" else "Its steps may not work here", *(row for w in self.warnings for row in quote(w, width)), "", *body]
         return self.draw(entry_head(entry, width), body, foot, top)
 
     def draw(self, head: list[str], body: list[str], foot: list[str], top: int) -> tuple[int, int, int]:
@@ -756,10 +756,14 @@ class App:
         """Mask, show, confirm and store a question. Of long output the end is kept, because it says most."""
         term = self.term
         words, output = shell.mask(head)[:1500], shell.mask(output)
+        most = NOTE - len(self.store.with_notes(entry, "", NOTE))
+        if len(words) > most - 250:
+            words = words[:most - 256] + " [...]"
         if output:
             words += "\nOutput:\n" if words else ""
-            room, start = NOTE - len(words), 0 if words else 600
+            room, start = most - len(words), 0 if words else 600
             words += output if len(output) <= room else f"{output[:start]}\n[...]\n{output[start + 7 - room:]}"
+        words = self.store.with_notes(entry, words, NOTE)
         self.page(entry)
         term.say("This will be sent to the server, where agents can read it:")
         term.quote(words)
@@ -799,6 +803,7 @@ class App:
         if outcome.state == "done":
             say("The check says it is already done:")
             term.quote(outcome.detail or "the check passes")
+            self.show_notes(entry)
             if entry.failed and not term.yes("The last try failed. Take it off the list as done?"):
                 say("Nothing was recorded.")
                 term.pause()
@@ -826,7 +831,7 @@ class App:
             say("Nothing was run.")
             term.pause()
             return False
-        plan = plan_lines(ready, width, outcome.detail)
+        plan = plan_lines(ready, width, outcome.detail) + self.note_rows(entry)
         plan += ["", bold("[Enter] run it   [any other key] do not run")]
         if not self.fits(entry, plan):
             say("This window is too small to show what will run. Make it taller and try again. Nothing was run.")
@@ -915,7 +920,10 @@ class App:
             if not answer:
                 return False
             if not (answer.isascii() and answer.isdigit()):
-                break
+                if len(answer) <= 600:
+                    break
+                say("It was not taken: it is longer than 600 characters. Type a shorter one, or q to go back.")
+                continue
             if 1 <= int(answer[:9]) <= len(entry.options):
                 chosen = int(answer[:9])
             else:
@@ -927,6 +935,7 @@ class App:
         if chosen:
             say("What its author says will follow:")
             term.quote(entry.options[chosen - 1]["outcome"])
+        self.show_notes(entry)
         if not term.yes("Record it?"):
             say("Nothing was recorded.")
             term.pause()
@@ -965,6 +974,7 @@ class App:
                 facts["checked"] = "failed" if self.own_status else "passed"
             say("You should now see:" if proof else "There is no automatic check for this one. You should now see:")
             term.quote(entry.expected)
+        self.show_notes(entry)
         if not proof or not entry.action:
             if not term.yes("Record it as done on your word?"):
                 say("Nothing was recorded.")
@@ -1016,11 +1026,12 @@ class App:
             if not answer:
                 return False
             if answer.casefold() == "never":
-                reason = self.term.line("Why not? The author will see this. q goes back. > ")
+                reason = self.typed("Why not? The author will see this. q goes back. > ", 600, paste=False)
                 if not reason:
                     return False
                 say("It leaves the list for good, with this reason:")
                 self.term.quote(reason)
+                self.show_notes(entry)
                 if not self.term.yes("Drop it?"):
                     say("Nothing was recorded.")
                     self.term.pause()
@@ -1063,9 +1074,19 @@ class App:
         term.pause()
         return True
 
-    def typed(self, prompt: str, most: int) -> str:
+    def note_rows(self, entry: Entry) -> list[str]:
+        """What the user noted at the steps: it goes into whatever is recorded next."""
+        notes = self.store.notes(entry)
+        return ["Your notes at the steps go with it:", *quote(notes, self.term.width)] if notes else []
+
+    def show_notes(self, entry: Entry) -> None:
+        rows = self.note_rows(entry)
+        if rows:
+            self.term.say(*rows)
+
+    def typed(self, prompt: str, most: int, *, paste: bool = True) -> str:
         """A few words of the user as they will be kept: without what looks like a secret. "" goes back."""
-        words = self.term.line(prompt, paste=True)
+        words = self.term.line(prompt, paste=paste)
         if len(words) > most:
             self.term.say(f"It was not taken: it is longer than {most} characters.")
             self.term.pause()
@@ -1081,6 +1102,7 @@ class App:
             if words:
                 term.say(f"Your {name}:")
                 term.quote(words)
+            self.show_notes(entry)
             term.say("", *map(bold, text.beside([f"[y] {yes}", f"[r] {'change the' if words else 'add a'} {name}", "[n] back"],
                                                 term.width, "  ")))
             answer = term.key(fresh=True)
@@ -1101,6 +1123,7 @@ class App:
             return False
         term.say("It stays on the list as partly done. Left to do:")
         term.quote(left)
+        self.show_notes(entry)
         if not term.yes("Record it?"):
             term.say("Nothing was recorded.")
             term.pause()
@@ -1122,7 +1145,7 @@ class App:
             return False
         if place is not None:
             question = f"About step {place + 1}: {question}"
-        if "\n" in question or shell.mask(question) != question or len(question) > NOTE:
+        if self.store.notes(entry) or "\n" in question or shell.mask(question) != question or len(question) > NOTE:
             return self.send(entry, "", question, "Asked. The entry stays on the list.")
         self.store.ask(entry, question)
         term.say("Asked. The entry stays on the list.")

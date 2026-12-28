@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -81,18 +82,38 @@ def signed(note: str, who: str, detail: str = "", room: int = 2048, facts: dict[
         above = agent_in(detail.split(" < ")) if who == USER else ""
         detail = detail[:100].rpartition(" < ")[0] + (f" < {above}" if above else "") + " < ..."
     line = f"\n[recorded by {who}" + (f": {detail}" if detail else "") + "]"
+    note = note.replace("\n[facts:", "\n(facts:")  # typed text must not pass for them
     if facts:
         line = f"\n[facts: {json.dumps(facts, sort_keys=True)}]" + line
     return note[:room - len(line)] + line
 
 
+def _numbers(value: Any) -> bool:
+    return isinstance(value, list) and len(value) <= 24 and all(type(n) is int and 1 <= n <= 24 for n in value)
+
+
+def _whole(value: Any) -> bool:
+    return type(value) is int and abs(value) < 1000
+
+
+# The only names that count, each with what its value must be.
+_KNOWN: dict[str, Callable[[Any], bool]] = {
+    "how": lambda v: v in ("nothing", "action", "decision", "hand", "session"),
+    "checked": lambda v: v in ("passed", "failed", "no", "no clear answer"),
+    "source": lambda v: isinstance(v, str) and bool(re.fullmatch(r"[\w.-]{1,64}, main at [0-9a-f]{1,40}", v)),
+    "at": lambda v: isinstance(v, str) and bool(re.fullmatch(r"step \d{1,2} of \d{1,2}", v)),
+    "note": lambda v: v is True, "status": _whole, "option": _whole, "steps": _whole,
+    "ran": _numbers, "skipped": _numbers, "failed": _numbers}
+
+
 def facts(note: str) -> dict[str, Any]:
-    """What `signed` was given for programs; empty for a note without it."""
+    """What `signed` was given for programs, as far as it is what that may be; empty for a note without it."""
     signature = _SIGNED.search(note)
-    found = _FACTS.search(note[:signature.start()] if signature else note)
+    found = _FACTS.search(note[:signature.start()]) if signature else None
     try:
-        return json.loads(found[1]) if found else {}
-    except ValueError:
+        given = json.loads(found[1]) if found else {}
+        return {name: value for name, value in given.items() if name in _KNOWN and _KNOWN[name](value)}
+    except (ValueError, TypeError, RecursionError):
         return {}
 
 

@@ -27,6 +27,9 @@ CHOICE = "The user leaves this choice to its author. "
 COULD_HAVE = "The author could have made it without asking. "
 ANOTHER_WAY = "The user has not done this. Find a way without the user, or explain why it needs the user. This approves nothing."
 _REMARK = "\nRemark: "
+NOTES = "\nThe user's notes: "
+NOTES_ROOM = 780  # characters that the notes at the steps may have together
+QUESTION = 1850  # characters of one question; the server keeps 2048, with the line that says who wrote it
 FOUND_BY_CHECK = "Already done, found by the check of:"
 Invoke = Callable[[str, dict[str, Any]], Any]
 
@@ -135,6 +138,15 @@ def delegation(event: dict[str, Any]) -> dict[str, Any] | None:
 def begun(walk: dict[str, Any]) -> bool:
     """The one rule for whether the user has begun with the steps, wherever in them the user is now."""
     return bool(walk["at"] or walk["done"] or walk["failed"] or walk["running"])
+
+
+def _nowhere() -> dict[str, Any]:
+    return {"at": 0, "done": [], "values": {}, "failed": {}, "running": None}
+
+
+def _all_notes(walk: dict[str, Any]) -> str:
+    told = [f"step {n}: {note}" for n, note in sorted((walk.get("notes") or {}).items(), key=lambda row: int(row[0]))]
+    return "; ".join([*([str(walk["earlier"])] if walk.get("earlier") else []), *told])
 
 
 def follow(entry: Entry, walk: dict[str, Any]) -> None:
@@ -316,19 +328,20 @@ class Store:
         if entry.do_status == "blocked" and not entry.started:
             self._freshen(entry)
             self._step(entry, "do", "in-progress", "The user went on with it.")
-        note = entries.PARTLY + entries.LEFT + left
+        note = self.with_notes(entry, entries.PARTLY + entries.LEFT + left, facts=facts)
         self._step(entry, "do", "blocked", origin.signed(note, origin.USER, facts=facts))
         entry.started, entry.do_status = "", "blocked"
         entry.left = {"note": note, "at": text.stamp(text.now()), "by": origin.unsign("")[1]}
         self.told()
 
     def failed(self, entry: Entry, note: str, facts: dict[str, Any] | None = None) -> None:
+        note = self.with_notes(entry, note, facts=facts)
         self._step(entry, "do", "blocked", origin.signed(note, origin.USER, facts=facts))
         entry.started = ""
         self.told()
 
     def done(self, entry: Entry, note: str, *, by_user: bool, facts: dict[str, Any] | None = None) -> None:
-        note = origin.signed(note, origin.USER if by_user else origin.PROGRAM, facts=facts)
+        note = origin.signed(self.with_notes(entry, note, facts=facts), origin.USER if by_user else origin.PROGRAM, facts=facts)
         entry.revision = self._write("report-performed", entry.request_id, entry.revision, outcome="performed",
                                      note=note)
         if by_user:
@@ -348,7 +361,7 @@ class Store:
         self.told()
 
     def close_for_good(self, entry: Entry, reason: str) -> None:
-        reason = origin.signed(reason, origin.USER)
+        reason = origin.signed(self.with_notes(entry, reason), origin.USER)
         try:
             entry.revision = self._write("decline", entry.request_id, entry.revision, reason=reason)
             self.told()
@@ -374,7 +387,8 @@ class Store:
         """
         note = ANOTHER_WAY if person else CHOICE + (COULD_HAVE if could_have else "") + LIMIT
         self._freshen(entry)
-        self._step(entry, "skip", "in-progress", origin.signed(note + (_REMARK + remark if remark else ""), origin.USER))
+        self._step(entry, "skip", "in-progress", origin.signed(
+            self.with_notes(entry, note + (_REMARK + remark if remark else "")), origin.USER))
         self.told()
 
     def take_back(self, entry: Entry) -> None:
@@ -396,7 +410,7 @@ class Store:
         if entry.questions:  # the step is still marked from the last question
             self._freshen(entry)
             self._step(entry, "ask", "in-progress", "Another question.")
-        self._step(entry, "ask", "blocked", origin.signed(question, origin.USER))
+        self._step(entry, "ask", "blocked", origin.signed(self.with_notes(entry, question, QUESTION), origin.USER))
         self.told()
 
     # For agents
@@ -418,7 +432,7 @@ class Store:
     def withdraw(self, entry: Entry, reason: str, how: str = "Withdrawn by its author: ") -> None:
         who = origin.me()
         self._step(entry, "skip", "completed", origin.signed(
-            how + reason, origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
+            self.with_notes(entry, how + reason), origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
         self._unlink(entry)
         self.told()
 
@@ -467,8 +481,12 @@ class Store:
             raise StoreError("question-open", "the user asked something about this entry; answer that first")
         # A changed task after a failed attempt or a question is a new request at the owner.
         entry.answers = []
+        notes = self.notes(old)
         self.withdraw(old, "replaced by a corrected version")
         self._publish(entry, len(history) + 1)
+        if notes:  # what the user noted goes along to the new request
+            entry.request_id = entries.request_id(self.repo, entry.key, len(history) + 1)
+            self.save_walk(entry, {**_nowhere(), "earlier": notes})
         return "replaced"
 
     def _publish(self, entry: Entry, generation: int, packet: dict[str, Any] | None = None) -> None:
@@ -490,9 +508,14 @@ class Store:
 
         `failed` has the steps that failed and were passed over, with how; `running` a step whose end was not seen.
         `ran` and `notes`, if any: the steps whose command ran from here, and what the user noted at a step.
+        `earlier`: the notes at steps that its author has changed since.
         """
+        earlier = ""
         try:
             doc = json.loads(self._walk_file(entry).read_text(encoding="utf-8"))
+            earlier = str(doc.get("earlier") or "")
+            if doc["steps"] != entries.steps_digest(entry):
+                earlier = _all_notes(doc)
             if (doc["steps"] == entries.steps_digest(entry) and type(doc["at"]) is int
                     and 0 <= doc["at"] <= len(entry.steps) and all(type(n) is int for n in doc["done"])
                     and all(isinstance(v, str) for v in doc["values"].values())):
@@ -502,15 +525,30 @@ class Store:
                     running = {"step": int(running["step"]), "at": text.stamp(text.parse_time(running["at"]))}
                 return {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
                         "running": running or None,
+                        **({"earlier": earlier} if earlier else {}),
                         **({"ran": sorted({int(n) for n in doc["ran"]})} if doc.get("ran") else {}),
                         **({"notes": {str(int(n)): str(note) for n, note in doc["notes"].items()}} if doc.get("notes") else {})}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
-        return {"at": 0, "done": [], "values": {}, "failed": {}, "running": None}
+        return {**_nowhere(), **({"earlier": earlier} if earlier else {})}
+
+    def notes(self, entry: Entry) -> str:
+        """What the user noted at the steps, in one line. It is only on this machine until something is recorded."""
+        return _all_notes(self.walk(entry))
+
+    def with_notes(self, entry: Entry, note: str, room: int = 0, facts: dict[str, Any] | None = None) -> str:
+        """The text of a record with those notes at its end. They stay whole; a longer text before them is cut visibly."""
+        notes = self.notes(entry)
+        end = NOTES + notes if notes else ""
+        if end and note.endswith(end):
+            return note
+        # Without a given room: what the server keeps, less who recorded it and the facts.
+        most = (room or 2048 - 170 - (len(json.dumps(facts)) if facts else 0)) - len(end)
+        return (note if len(note) <= most else note[:most - 6] + " [...]") + end
 
     def save_walk(self, entry: Entry, state: dict[str, Any]) -> None:
         # A value that looks like a secret is asked for again instead of being kept.
-        state = {k: v for k, v in state.items() if v or k not in ("ran", "notes")}
+        state = {k: v for k, v in state.items() if v or k not in ("ran", "notes", "earlier")}
         kept = {k: v for k, v in state["values"].items() if shell.mask(f"{k[1:]}={v}") == f"{k[1:]}={v}"}
         self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry)})
 

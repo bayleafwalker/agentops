@@ -39,7 +39,8 @@ network, first ask for access the normal way.
 | `session` | "Write the first scene together, 45 min": why them, what to have ready, a good end, the command that opens it | The same as steps with "approve what you see"; or a session because you did not prepare |
 
 - **Step**: one command or reviewed action that runs as it is: no placeholder, everything it
-  names exists. Put a sequence into one script. Never describe a command only in words.
+  names exists. Put a sequence into one script. Never describe a command only in words. A step for the hands, such as
+  swapping a disk, needs no command.
 - **Session**: for what they must sit down for, even if it is vague: creative work, a first
   try, a talk about direction. Do all the preparation first. It has no steps; `open`
   is the one command for the right place, such as `claude --resume ID`.
