@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -38,7 +39,11 @@ class LedgerError(RuntimeError):
 
 
 class Refused(LedgerError):
-    """auditctl works, but did not take this one."""
+    """auditctl did not take this one, for example because its database is locked."""
+
+
+class TooBig(Refused):
+    """It never will take this one, whole."""
 
 
 # Where it is kept
@@ -82,7 +87,8 @@ def _auditctl(place: Path, *args: str) -> str:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise LedgerError(f"auditctl did not answer ({type(exc).__name__})") from None
     if done.returncode:
-        raise Refused(f"auditctl refused: {text.clip(text.clean(done.stderr.strip()), 200)}")
+        said = text.clean(done.stderr.strip())
+        raise (TooBig if re.search(r"exceeds the \d+-byte .*limit", said) else Refused)(f"auditctl refused: {text.clip(said, 200)}")
     return done.stdout
 
 
@@ -306,20 +312,21 @@ def record(store: Store, config: Config) -> int:
             for row in rows:
                 if row["record"] in known:
                     continue
+                known.add(row["record"])  # an entry that closes during the reading is read twice, open and closed
                 try:
                     try:
                         _add(place, row if _size(row) <= MOST else _reduced(row))
-                    except Refused:
+                    except TooBig:
                         _add(place, _reduced(row))
                     added += 1
-                except Refused:  # the others can still be recorded
+                except Refused:  # it is left for the next pass, and the others can still be recorded
                     refused += 1
         if refused or unread:
             raise LedgerError(f"{added} added, but " + " and ".join(filter(None, [
                 f"auditctl refused {refused}" if refused else "",
                 f"the history of {', '.join(unread[:5])} cannot be read" if unread else ""])))
-        if seen:  # by the server's clock, so that a wrong one here leaves nothing out
-            store._save(kept, {"ledger": str(place), "complete_until": text.stamp(seen)})
+        if seen:  # the earlier of the two clocks, so that a wrong one leaves nothing out; reading more again does no harm
+            store._save(kept, {"ledger": str(place), "complete_until": text.stamp(min(seen, text.now()))})
         return added
 
 

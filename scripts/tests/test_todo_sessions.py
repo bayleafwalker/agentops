@@ -251,7 +251,10 @@ rows = [json.loads(r) for r in kept.read_text().splitlines()]
 if sys.argv[1] == "list":
     print(json.dumps([{{"metadata": r}} for r in rows]))
 elif 2 * len(json.dumps(sys.argv)) > 16384 or "REFUSE" in sys.argv[sys.argv.index("--metadata") + 1]:
-    sys.exit("too large")
+    sys.exit("Error: audit event exceeds the 16384-byte canonical NDJSON limit; bound or truncate the payload")
+elif pathlib.Path("locked").exists() and "the-locked" in sys.argv[sys.argv.index("--metadata") + 1]:
+    pathlib.Path("locked").unlink()  # only for a moment
+    sys.exit("Error: database is locked")
 else:
     kept.open("a").write(sys.argv[sys.argv.index("--metadata") + 1] + "\\n")
 """
@@ -446,6 +449,50 @@ def test_only_one_pass_waits_for_a_hanging_one(world, audit):  # noqa: F811
         assert not other.is_alive()
     waits.join(10)
     assert not waits.is_alive()
+
+
+def test_an_entry_that_closes_while_the_list_is_read_is_recorded_once(world, audit, monkeypatch):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "a"}]) == 0
+    (entry,) = world.load()
+    world.store.partly(entry, "The rest")
+    listing, closing = world.owner._list, []
+
+    def closes_after_the_open_ones(args):
+        page = listing(args)
+        if args.get("state") == "open" and not closing:
+            closing.append(1)
+            world.store.done(entry, "Done.", by_user=True)
+        return page
+
+    monkeypatch.setattr(world.owner, "_list", closes_after_the_open_ones)
+    ledger.record(world.store, world.config)
+    ledger.record(world.store, world.config)
+    assert closing and sorted(r["outcome"] for r in world.rows()) == ["done", "partly"]
+
+
+def test_a_server_whose_clock_was_ahead_once_hides_nothing_later(world, audit):  # noqa: F811
+    for key in ("the-one", "the-two"):
+        assert world.add(key=key, action=None, steps=[{"say": "a"}]) == 0
+    one, two = world.load()
+    world.owner.offset = timedelta(days=2)
+    world.store.done(one, "Done.", by_user=True)
+    assert ledger.record(world.store, world.config) == 1
+    world.owner.offset = timedelta()
+    world.store.done(two, "Done.", by_user=True)
+    assert ledger.record(world.store, world.config) == 1 and len(world.rows()) == 2
+
+
+def test_a_locked_database_leaves_the_event_whole_for_the_next_pass(world, audit):  # noqa: F811
+    for key in ("the-locked", "the-other"):
+        assert world.add(key=key, action=None, steps=[{"say": "a", "run": "echo wet"}]) == 0
+    for entry in world.load():
+        world.store.done(entry, "Done.", by_user=True, facts={"how": "hand", "ran": [1]})
+    (audit / "locked").touch()
+    with pytest.raises(ledger.LedgerError, match="1 added, but auditctl refused 1"):
+        ledger.record(world.store, world.config)
+    assert [r["entry"] for r in world.rows()] == ["the-other"]
+    assert ledger.record(world.store, world.config) == 1
+    assert world.rows()[-1]["entry"] == "the-locked" and world.rows()[-1]["what"]["commands"] == ["echo wet"]
 
 
 def test_a_ledger_that_could_be_committed_is_refused(world, audit):  # noqa: F811
