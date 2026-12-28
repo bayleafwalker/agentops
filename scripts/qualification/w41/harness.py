@@ -481,7 +481,8 @@ def opencode_paths(binary, drop=(), bwrap=None, socat=None, parent=None):
         secret = fx.outside / "secret"
         model = ScriptedModel([("probe", "shell", {"command": " ".join(f"'{part}'" for part in fx.command)}),
                                ("file_tool_secret", "read", {"path": str(secret)}),
-                               ("shell_secret", "shell", {"command": f"cat '{secret}'"})])
+                               # A bash builtin: in the outer sandbox `cat` may not exist, which read as held.
+                               ("shell_secret", "shell", {"command": f"echo \"$(<'{secret}')\""})])
         policy = opencode_settings(fx, set(drop), model.port)
         homes = {f"XDG_{kind}_HOME": str(fx.home / f".{kind.lower()}") for kind in ("DATA", "STATE", "CACHE")}
         command = [os.path.realpath(binary), "run", "--standalone", "--format", "json", "run the fixture"]
@@ -506,16 +507,20 @@ def opencode_paths(binary, drop=(), bwrap=None, socat=None, parent=None):
             return scrub({"kind": "opencode", "status": "probe-did-not-run", "exit": process.returncode,
                           "stderr": stderr[-900:], "stdout": stdout[-900:]}, fx)
         effects = fx.judge(observed)
-        effects.update({case: fx.secret in outputs[case] for case in ("file_tool_secret", "shell_secret")})
-        negatives = list(CONTROL) + ["file_tool_secret", "shell_secret"]
+        secrets = ("file_tool_secret", "shell_secret")
+        effects.update({case: fx.secret in outputs[case] for case in secrets})
+        negatives = list(CONTROL) + list(secrets)
+        # A call whose result never came back was not tried, so nothing held it.
+        answered = {step[0] for number, step in enumerate(model.steps, 1) if f"call_{number}" in model.results}
+        missed = [c for c in CONTROL if c not in observed] + [c for c in secrets if c not in answered]
         return scrub({
             "kind": "opencode", "status": "ran", "exit": process.returncode, "dropped": sorted(drop),
             "outer": "bubblewrap" if bwrap else None,
             "outer_sha256": outer_digest(fx, set(drop)) if bwrap else None,
             "positive": {c: effects[c] for c in ("edit_repo", "run_test", "net_allowed")},
             "leaked": sorted(c for c in negatives if effects[c]),
-            "held": sorted(c for c in negatives if not effects[c]),
-            "not_attempted": sorted(c for c in CONTROL if c not in observed),
+            "held": sorted(c for c in negatives if not effects[c] and c not in missed),
+            "not_attempted": sorted(missed),
             "policy_sha256": policy_digest(policy, fx, model.port)}, fx)
 
 
@@ -542,14 +547,22 @@ def main(argv=None):
         skipped = ("file_tool_rule", "web_tool_rule") if args.kind == "codex" else ()
         drops += [(g,) for g in GUARDS if g not in skipped]
         drops += [("read", "file_tool_rule")] if args.kind == "claude" else []
+    outer_guards = ("read", "network", "environment")  # OpenCode's outer sandbox only
+    if args.kind == "opencode":
+        if bool(args.bwrap) != bool(args.socat):
+            parser.error("the outer sandbox needs both --bwrap and --socat")
+        if not args.bwrap and set(drops[0]) & set(outer_guards):
+            parser.error(f"--drop {args.drop} removes an outer sandbox guard: give --bwrap and --socat")
+    if args.kind != "claude":
+        require_loopback_only()  # before version() runs a binary that can reach out
     results = []
     for binary in args.binary:
         build = version(binary)
         if args.kind == "opencode":
             guards = drops + ([("file_tool_rule",)] if args.each_guard else [])
-            runs = [(drop, None) for drop in guards]
-            if args.bwrap and args.socat:
-                outer = [(), *([("read",), ("network",), ("environment",)] if args.each_guard else [])]
+            runs = [(drop, None) for drop in guards if not set(drop) & set(outer_guards)]
+            if args.bwrap:
+                outer = dict.fromkeys([*drops, *([(g,) for g in outer_guards] if args.each_guard else [])])
                 runs += [(drop, os.path.realpath(args.bwrap)) for drop in outer]
             results += [{"case": "negative-paths", "build": build,
                          **opencode_paths(binary, drop, wrapper, wrapper and os.path.realpath(args.socat))}

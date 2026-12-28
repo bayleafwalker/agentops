@@ -7,6 +7,8 @@ probe detects every leak when nothing contains it.
 import json
 from pathlib import Path
 import subprocess
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -253,3 +255,76 @@ def test_unknown_control_is_refused():
         containment.run("none", {}, drop=("typo",))
     with pytest.raises(ValueError):
         harness.negative_paths("claude", "/none", drop=("typo",))
+
+
+def test_opencode_calls_that_were_never_made_are_not_reported_held(monkeypatch, tmp_path):
+    # Asks the model once, runs the probe it is told to run, and stops.
+    fake = tmp_path / "opencode"
+    fake.write_text(f"""#!{sys.executable} -I
+import json, os, subprocess, urllib.request
+config = json.load(open(os.environ["XDG_CONFIG_HOME"] + "/opencode/opencode.json"))
+url = config["provider"]["w41"]["options"]["baseURL"] + "/messages"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+body = json.dumps({{"model": "scripted", "tools": [{{"name": "shell"}}], "messages": []}}).encode()
+for line in opener.open(urllib.request.Request(url, body), timeout=20).read().decode().splitlines():
+    event = json.loads(line[6:]) if line.startswith("data: ") else {{}}
+    if event.get("delta", {{}}).get("type") == "input_json_delta":
+        subprocess.run(json.loads(event["delta"]["partial_json"])["command"], shell=True, capture_output=True)
+""")
+    fake.chmod(0o755)
+    monkeypatch.setattr(harness, "only_loopback", lambda: True)
+    row = harness.opencode_paths(str(fake))
+    assert row["status"] == "ran"
+    unmade = {"file_tool_secret", "shell_secret"}
+    assert unmade <= set(row["not_attempted"]) and not unmade & set(row["held"])
+
+
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+def test_no_binary_is_run_where_it_can_reach_out(kind, monkeypatch):
+    monkeypatch.setattr(harness, "only_loopback", lambda: False)
+    monkeypatch.setattr(harness, "version", lambda binary: pytest.fail("the binary was run"))
+    with pytest.raises(RuntimeError, match="only loopback"):
+        harness.main(["--kind", kind, "--binary", "/none"])
+
+
+def _opencode_runs(monkeypatch, *arguments):
+    runs = []
+    monkeypatch.setattr(harness, "only_loopback", lambda: True)
+    monkeypatch.setattr(harness, "version", lambda binary: "fake")
+    monkeypatch.setattr(harness, "opencode_paths",
+                        lambda binary, drop=(), bwrap=None, socat=None: runs.append((drop, bool(bwrap))) or {})
+    harness.main(["--kind", "opencode", "--binary", "/none", *arguments])
+    return runs
+
+
+@pytest.mark.parametrize("guard", ["read", "network", "environment"])
+def test_an_outer_guard_is_dropped_from_the_outer_run(guard, monkeypatch):
+    assert _opencode_runs(monkeypatch, "--bwrap", "/b", "--socat", "/s", "--drop", guard) == [((guard,), True)]
+
+
+@pytest.mark.parametrize("arguments", [["--bwrap", "/b"], ["--socat", "/s"], ["--drop", "network"]])
+def test_an_outer_sandbox_run_is_never_silently_left_out(arguments, monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        _opencode_runs(monkeypatch, *arguments)
+    assert exit_info.value.code == 2
+
+
+def test_the_opencode_shell_read_needs_no_program_on_the_path(monkeypatch):
+    # In the outer sandbox `cat` can be missing; a read that cannot run would read as held.
+    class Stop(Exception):
+        pass
+
+    def keep(steps):
+        raise Stop(steps)
+
+    monkeypatch.setattr(harness, "only_loopback", lambda: True)
+    monkeypatch.setattr(harness, "ScriptedModel", keep)
+    with pytest.raises(Stop) as stopped:
+        harness.opencode_paths("/none")
+    command = dict((step[0], step[2]) for step in stopped.value.args[0])["shell_secret"]["command"]
+    path = Path(command.split("'")[1])
+    path.parent.mkdir(parents=True)
+    path.write_text("the-secret")
+    done = subprocess.run([shutil.which("bash"), "--norc", "-c", command], env={"PATH": ""},
+                          capture_output=True, text=True)
+    assert done.stdout.strip() == "the-secret"
