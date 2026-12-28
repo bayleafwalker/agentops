@@ -52,6 +52,7 @@ class Row:
     folder: str = ""
     talk: bool = False  # has a conversation; without one there is nothing to resume
     parent: str | None = None  # of a side chat: the thread it belongs to
+    subagent: bool = False  # a window can show it, but it is never the window's thread
 
 
 def plain(text: str) -> str:
@@ -91,7 +92,6 @@ class Codex:
 
     def __init__(self, home: Path, proc: Path = Path("/proc")):
         self.home, self.proc = home.resolve(), proc
-        self.subagents: set[str] = set()  # of the ids last read
         self._daemon: set[str] | None = None
 
     def match(self, pid: int, argv: list[str], title: str, hint: str | None = None) -> Match:
@@ -109,8 +109,8 @@ class Codex:
         rows = self.rows(loaded) or {}
         fitting = [r for r in rows.values() if fits(text, r)]
         # A thread without a row has no message yet; its folder is not known, so it may be the one shown.
-        fresh = " | " not in text and bool(loaded - self.subagents - set(rows))
-        known = {r.parent or r.id for r in fitting if r.talk}
+        fresh = " | " not in text and bool(loaded - set(rows))
+        known = {r.parent or r.id for r in fitting if r.talk and not r.subagent}
         if len(known) == 1 and len(fitting) == 1 and not fresh:
             return Match(known.pop())
         if known:
@@ -126,7 +126,7 @@ class Codex:
         if rows is None:
             return Match(hint)  # no store to check it against
         row = rows.get(hint)
-        if not row or (row.name and text and not fits(text, row)):
+        if not row or row.subagent or (text and not fits(text, row)):
             return Match()  # a name instead of an id, or the user has moved on
         return Match(row.parent or row.id)
 
@@ -181,9 +181,9 @@ class Codex:
                                  f"where id in ({','.join('?' * len(ids))})", sorted(ids)).fetchall()
         finally:
             conn.close()
-        self.subagents = {r[0] for r in found if wb.codex_entry(r[1]) == "subagent"}
-        return {tid: Row(tid, name or "", cwd or "", bool(said), parent if kind == wb.CODEX_SIDE_CHAT else None)
-                for tid, _, name, cwd, said, kind, parent in found if tid not in self.subagents}
+        return {tid: Row(tid, name or "", cwd or "", bool(said), parent if kind == wb.CODEX_SIDE_CHAT else None,
+                         wb.codex_entry(source) == "subagent")
+                for tid, source, name, cwd, said, kind, parent in found}
 
 
 def recent(home: Path, since: float, limit: int) -> set[str]:

@@ -61,7 +61,8 @@ loaded threads can be seen, and only if the title does not contradict it.
 - **Two loaded threads with the same name and folder** cannot be told apart. No
   thread is chosen for such a window: the menu gets a `?` row (Enter focuses the
   window), `list` says so on stderr, `presence` reports null for these threads, and the
-  next resume lists them unticked. `/rename` in one of them settles it within a
+  next resume lists them unticked, without a workspace if the windows were on
+  different ones. `/rename` in one of them settles it within a
   minute. `/fork` causes this too, as a fork keeps the name; it ends when Codex
   unloads the thread that is no longer shown.
 - **A window without a message** has nothing to resume and is not saved.

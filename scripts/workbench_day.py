@@ -73,10 +73,14 @@ class Day:
         data = self.load(path)
         for w in self.desk.windows():
             data["threads"][w.key] = {"seen": self.now, "workspace": w.workspace}
+        maybe: dict[str, set[str]] = {}
         for u in self.desk.unsure:  # it is one of these, so none gets ticked
             for key in u.candidates:
-                if data["threads"].get(key, {"unsure": True}).get("unsure"):
-                    data["threads"][key] = {"seen": self.now, "workspace": u.workspace, "unsure": True}
+                maybe.setdefault(key, set()).add(u.workspace)
+        for key, at in maybe.items():
+            if data["threads"].get(key, {"unsure": True}).get("unsure"):
+                # Windows on several workspaces: no telling which one was this thread's.
+                data["threads"][key] = {"seen": self.now, "workspace": at.pop() if len(at) == 1 else "", "unsure": True}
         for key in wrapped:
             data["threads"].setdefault(key, {"seen": self.now})["wrapped"] = True
         return self.store(path, data)
@@ -191,13 +195,14 @@ class Day:
         loose = 0 if asked else sum(bool(r.get("more") or r.get("unsure")) for _, r, _ in rows)
         if ready or loose:
             counts = [f"{ready} thread{'s' * (ready != 1)}"] if ready else []
-            counts += [f"{loose} more from Codex to pick from"] if loose else []
+            counts += [f"{loose}{' more' * bool(ready)} from Codex to pick from"] if loose else []
             out[f"▶  Resume where you left off  ·  {', '.join(counts)}"] = self.resume
         out["＋  New agent in a project folder"] = lambda: self.new(None, None)
         if self.desk.windows():
             out["■  Wrap up  ·  close what is done"] = self.wrap
         for u in self.desk.unsure:
-            out[f"?  Codex window without a known thread  ·  workspace {u.workspace or '?'}  ·  {u.why}  ·  "
+            todo = "Enter shows it, then /rename in Codex" if u.candidates else "Enter shows it"
+            out[f"?  Unknown Codex window: {todo}  ·  workspace {u.workspace or '?'}  ·  {u.why}  ·  "
                 f"{u.address[-6:]}"] = lambda address=u.address: self.look(address)
         return out
 
@@ -221,6 +226,8 @@ class Day:
                                     lambda n: f"▶  Open {n} thread{'s' * (n != 1)}", "resume")
             if chosen is None:
                 return 1
+            if not chosen and not picked:
+                return 1  # Enter on a list without ticks: nothing was decided
             picked = chosen
         started = []
         for i in picked:
@@ -237,7 +244,7 @@ class Day:
         if record.get("more"):
             where = "no window on record"
         elif record.get("unsure"):
-            where += ", or another of the same name"
+            where += (", " if where else "") + "or another of the same name"
         parts = [wb.clean(t.title, 60) or "-", t.tool, wb.short_folder(t.folder, self.home), where,
                  "wrapped up" if record.get("wrapped") else wb.state_label(t), t.id[-8:]]
         return "  ·  ".join(p for p in parts if p)

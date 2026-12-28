@@ -97,7 +97,6 @@ def test_only_loaded_threads_count(codex, look):
     codex.thread("c-open", "Same")
     codex.thread("c-last-week", "Same", loaded=False)
     codex.thread("c-desktop", "Same", loaded=False, origin="Codex Desktop")  # its own server has it
-    codex.thread("c-sub", "Same", source='{"subagent":{}}')
     a = codex.window("Same | alpha")
     assert look() == ({a: "c-open"}, [])
 
@@ -211,7 +210,8 @@ def test_save_and_resume_with_a_window_that_is_not_certain(codex, fake, stores, 
     codex.window("Same | alpha", workspace="3")
     today = day(fake, stores, home, now=NOW - 600)
     today.save()
-    assert [k for k in today.actions() if k.startswith("?")][0].split("  ·  ")[1] == "workspace 3"
+    [row] = [k for k in today.actions() if k.startswith("?")]
+    assert row.startswith("?  Unknown Codex window: Enter shows it, then /rename in Codex  ·  workspace 3")
     fake.clients.clear()
 
     tomorrow = day(fake, stores, home, now=NOW + DAY, instance="two", dry_run=True)
@@ -261,3 +261,83 @@ def test_open_and_presence_see_the_window(codex, fake, stores, home, capsys):  #
     request = {"days": 7, "limit": 100, "hidden": False, "archived": False}
     rows = presence.snapshot(threads, {"ci-wake": "observed"}, request, NOW, windows_observed=True)["sessions"]
     assert {r["key"]: r["window_open"] for r in rows} == {"codex:c-1": True, "codex:c-2": None, "codex:c-3": None}
+
+
+def test_the_command_line_never_beats_the_title(codex, look):
+    codex.thread("c-old", None, loaded=False)
+    codex.window("Other work | beta", ["codex", "--remote", "unix://x", "resume", "c-old"])
+    codex.window("Other work | beta", ["codex", "resume", "c-old"])
+    a = codex.window("alpha", ["codex", "resume", "c-old"])
+    assert look() == ({a: "c-old"}, [])
+
+
+def test_an_unnamed_thread_of_another_folder_is_not_it(codex, look):
+    codex.thread("c-1", None, codex.beta)
+    codex.window("alpha")
+    assert look() == ({}, [])
+
+
+@pytest.mark.parametrize("name, title", [(None, "alpha"), ("Same", "Same | alpha")])
+def test_a_subagent_that_fits_too_is_a_tie(codex, look, name, title):
+    codex.thread("c-1", name)
+    codex.thread("c-sub", name, source='{"subagent":{}}')
+    codex.window(title)
+    found, unsure = look()
+    assert found == {} and [u.candidates for u in unsure] == [("codex:c-1",)]
+
+
+@pytest.mark.parametrize("shown", ["Fix", "Fix test"])
+def test_a_shorter_name_is_not_a_shortened_one(codex, look, shown):
+    codex.thread("c-1", "Fix tests")
+    codex.window(f"{shown} | alpha")
+    found, unsure = look()
+    assert found == {} and [u.candidates for u in unsure] == [()]
+
+
+def test_locks_of_another_home_do_not_count(codex, look, tmp_path):
+    codex.thread("c-other", "Else")
+    codex.thread("c-1", "Main", loaded=False)
+    codex.hold(codex.daemon, tmp_path / "other/thread-writer-locks/c-1.lock")
+    codex.window("Main | alpha")
+    assert look()[0] == {}
+
+
+@pytest.mark.parametrize("remote", [["--remote", "unix://x"], ["--remote=unix://x"]])
+def test_a_remote_client_does_not_show_the_local_daemons_threads(codex, look, remote):
+    codex.thread("c-1", "Main")
+    codex.window("Main | alpha", ["codex", *remote])
+    assert look() == ({}, [])
+
+
+def test_an_uncertain_look_keeps_what_was_certain(codex, fake, stores, home):  # noqa: F811
+    codex.thread("c-1", "Same")
+    codex.window("Same | alpha", workspace="2")
+    d = day(fake, stores, home)
+    d.save()
+    before = d.load(d.record_path())["threads"]["codex:c-1"]
+    codex.thread("c-2", "Same")
+    day(fake, stores, home, now=NOW + 60).save()
+    saved = d.load(d.record_path())["threads"]
+    assert saved["codex:c-1"] == before and saved["codex:c-2"]["unsure"]
+
+
+def test_uncertain_windows_on_two_workspaces_claim_neither(codex, fake, stores, home):  # noqa: F811
+    codex.thread("c-1", "Same")
+    codex.thread("c-2", "Same")
+    codex.window("Same | alpha", workspace="3")
+    codex.window("Same | alpha", workspace="4")
+    d = day(fake, stores, home, now=NOW - 600)
+    d.save()
+    assert [r["workspace"] for r in d.load(d.record_path())["threads"].values()] == ["", ""]
+
+
+def test_enter_without_ticks_leaves_the_resume_row(codex, fake, stores, home):  # noqa: F811
+    codex.thread("c-1", "Same")
+    codex.thread("c-2", "Same")
+    codex.window("Same | alpha")
+    day(fake, stores, home, now=NOW - 600).save()
+    fake.clients.clear()
+    today = day(fake, stores, home, instance="two")
+    fake.answers = ["Open 0 threads"]
+    assert today.resume() == 1 and fake.evals == []
+    assert next(iter(today.actions())) == "▶  Resume where you left off  ·  2 from Codex to pick from"
