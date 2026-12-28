@@ -901,7 +901,8 @@ def test_session_lock_that_is_held(yard):
 
 
 @pytest.mark.parametrize("command", ["ls /nix/store/*/*/*/zzz* /usr/*/*/*/*/zzz* /proc/*/*/*/zzz*; make", "rm x " * 40_000,
-                                     "$A" * 90_000, "a=b " * 45_000, "'" * 199_999, "rm " + "*/" * 60_000])
+                                     "$A" * 90_000, "a=b " * 45_000, "'" * 199_999, "rm " + "*/" * 60_000],
+                         ids=["patterns", "words", "variables", "settings", "quotes", "stars"])
 def test_a_long_search_is_cut_off_and_said(garden, command):
     garden.hook("UserPromptSubmit")
     cut_off(garden.tool, command)
