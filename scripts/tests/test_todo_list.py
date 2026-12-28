@@ -71,7 +71,7 @@ def three(world):  # noqa: F811
     """In this order: 1 water-the-herbs, 2 sign-letter, 3 paint-fence."""
     world.add(items=[1, 2, 3])
     world.add(key="sign-letter", title="Sign the spring letter", items=[1, 2], minutes=2, **BY_HAND)
-    world.add(key="paint-fence", title="Paint the garden fence", items=[1], minutes=90, **BY_HAND)
+    world.add(key="paint-fence", title="Paint the garden fence", items=[1], minutes=40, **BY_HAND)
 
 
 def test_numbers_stay_when_one_is_done_and_new_ones_follow(world):  # noqa: F811

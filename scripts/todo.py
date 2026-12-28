@@ -9,8 +9,9 @@
 For agents:
   agentops todo view [NAME]         what the user sees: the list or one entry, with its keys
   agentops todo results             what became of the entries: done, decided, put off, failed (--since 3d, --mine)
+  agentops todo log [KEY]           the durable record: what was run or decided, by whom, checked or not (--since 30d)
   agentops todo practice [FILE]     try the real pages on a throwaway list
-  agentops todo add --example       print an entry to fill in (or: --example decide, --example action)
+  agentops todo add --example       print an entry to fill in (or: --example session, decide, action)
   agentops todo add FILE            add or update an entry by its key (- reads stdin)
   agentops todo withdraw KEY --reason TEXT
   agentops todo take KEY TEXT       take what the user left to you, with what you do about it
@@ -35,7 +36,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from operator_requests import RequestClientError, _check_content  # noqa: E402
-from operator_todo import actions, entry as entries, lane, origin, practice, screen, settled, text  # noqa: E402
+from operator_todo import actions, entry as entries, faults, lane, ledger, origin, practice, screen, settled, text  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.entry import EntryError  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
@@ -55,8 +56,9 @@ def _parser() -> argparse.ArgumentParser:
     show.add_argument("--commands", action="store_true", help="print only the commands, one per line, unreviewed")
     add = commands.add_parser("add", help="add or update an entry by its key")
     add.add_argument("file", nargs="?", help="JSON file with one entry, or - for stdin")
-    add.add_argument("--example", nargs="?", const="steps", choices=("steps", "decide", "action"),
-                     help="print an entry to fill in and stop: steps by hand, a decision, or a reviewed action")
+    add.add_argument("--example", nargs="?", const="steps", choices=("steps", "session", "decide", "action"),
+                     help="print an entry to fill in and stop: steps by hand, something to sit down for, a decision, or a "
+                          "reviewed action")
     add.add_argument("--again", default="", metavar="REASON", help="why a closed entry is needed again")
     add.add_argument("--dry-run", action="store_true", help="check everything, record nothing")
     withdraw = commands.add_parser("withdraw", help="take back an entry that is no longer needed")
@@ -68,6 +70,11 @@ def _parser() -> argparse.ArgumentParser:
     told = commands.add_parser("results", help="what became of the entries")
     told.add_argument("--since", default="7d", metavar="TIME", help="3d, 12h, 2026-05-01 or a full time (default 7d)")
     told.add_argument("--mine", action="store_true", help="only entries that this session added or changed")
+    log = commands.add_parser("log", help="the durable record of what came of the entries")
+    log.add_argument("key", nargs="?")
+    log.add_argument("--since", default="30d", metavar="TIME", help="3d, 12h, 2026-05-01 or a full time (default 30d)")
+    log.add_argument("--mine", action="store_true", help="only entries that this session added")
+    log.add_argument("--record", action="store_true", help="only bring the record up to date")
     trial = commands.add_parser("practice", help="the real pages on a throwaway list")
     trial.add_argument("file", nargs="?", help="JSON file with one entry, or - for stdin; without it two invented ones")
     commands.add_parser("questions", help="open questions from the user")
@@ -83,7 +90,7 @@ def _parser() -> argparse.ArgumentParser:
     look.add_argument("--dry-run", action="store_true", help="only tell, record nothing")
     clock = commands.add_parser("timer", help="the hourly sweep: install, remove or show it")
     clock.add_argument("what", choices=("install", "remove", "status"))
-    for sub in (look, told, show, add, withdraw, answer, commands.choices["questions"]):
+    for sub in (look, told, log, show, add, withdraw, answer, commands.choices["questions"]):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
     return parser
 
@@ -169,7 +176,7 @@ def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
         raise StoreError("changed", "the stored entry cannot be read")
     entry = store.reload(entry)
     if number is not None:
-        commands = [s["run"] for s in entry.steps if s.get("run")]
+        commands = [command for _, command in entry.commands]
         if not 1 <= number <= len(commands):
             raise StoreError("not-found", f"this entry has {len(commands)} commands")
         odd = text.odd_characters(commands[number - 1])
@@ -181,13 +188,13 @@ def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
     if all_commands:
         print("todo: NOT REVIEWED, an agent wrote these commands", file=sys.stderr)
         code = 0
-        for count, step in enumerate((s for s in entry.steps if s.get("run")), 1):
-            odd = text.odd_characters(step["run"])
+        for count, (_, command) in enumerate(entry.commands, 1):
+            odd = text.odd_characters(command)
             if odd:
                 print(f"todo: command {count} is left out, it has {', '.join(odd)}", file=sys.stderr)
                 code = 2
             else:
-                print(step["run"])
+                print(command)
         return code
     if as_json:
         _print_json({**entries.as_json(entry), "ending": end})
@@ -209,7 +216,7 @@ def _read(file: str | None) -> entries.Entry:
     except (OSError, ValueError) as exc:
         raise EntryError([f"cannot read the entry: {exc}"]) from None
     entry = entries.from_input(doc)
-    problems = entries.step_problems(entry)
+    problems = entries.step_problems(entry) + faults.refused(entry)
     if problems:
         raise EntryError(problems)
     return entry
@@ -230,6 +237,34 @@ def results(store: Store, args: argparse.Namespace) -> int:
     return 0
 
 
+def log(store: Store, config: Config, args: argparse.Namespace) -> int:
+    """Read the record, after making up for what is missing in it. That it cannot be made up for now is only a remark."""
+    start = lane.since(args.since)
+    if start is None:
+        raise EntryError(["--since needs 3d, 12h, 2w, a day such as 2026-05-01, or a full time"])
+    if args.mine and store.session == "terminal":
+        raise EntryError(["--mine needs a session, and this terminal has none; leave it out"])
+    late = ""
+    try:
+        added = ledger.record(store, config)
+        if args.record:
+            print(f"{added} added")
+            return 0
+    except (ledger.LedgerError, StoreError, OSError) as exc:
+        if args.record:
+            raise
+        late = f"the newest may be missing: {exc}"
+    rows = [r for r in ledger.events(config) if text.parse_time(r["at"]) >= start and (not args.key or r["entry"] == args.key)
+            and (not args.mine or r["raised_by"]["session"] == store.session[:64])]
+    if late:
+        print(f"todo: {late}", file=sys.stderr)
+    if getattr(args, "json", False):
+        _print_json({"schema": "agentops-todo-log/v1", "since": text.stamp(start), "may_be_incomplete": late or None, "events": rows})
+    else:
+        print("\n".join(ledger.told(rows, 100)) or "Nothing is recorded for that.")
+    return 0
+
+
 def add(store: Store, library: Library, args: argparse.Namespace) -> int:
     entry = _read(args.file)
     _check_content([entries.to_packet(entry), entry.action["params"] if entry.action else {}])
@@ -238,8 +273,8 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
             raise EntryError(["`items` is missing: name the tracker item that waits "
                               f"(or set default_item in {Config.path()})"])
         entry.items = [library.config.default_item]
-    note = "" if entry.action or entry.kind == "decide" else "its steps are shown to the user as not reviewed"
-    note = "\nnote: ".join(filter(None, [note, *entries.step_hints(entry)]))
+    note = "its steps are shown to the user as not reviewed" if entry.steps and entry.kind != "decide" else ""
+    note = "\nnote: ".join(filter(None, [note, *entries.step_hints(entry), *faults.hints(entry)]))
     if entry.action:
         ready = library.prepare(entry.action, fresh=True)
         outcome = actions.check(ready)
@@ -254,7 +289,8 @@ def add(store: Store, library: Library, args: argparse.Namespace) -> int:
             raise EntryError([f"this is already settled, so there is nothing to add: {answer.words}"])
         if answer.state != "open":
             notes.append(f"`done_when` cannot be answered now: {answer.words}")
-    notes += [f"the steps may not work here: {row}" for row in settled.dry_check(entry)]
+    what = "it may not open" if entry.kind == "session" else "the steps may not work"
+    notes += [f"{what} here: {row}" for row in settled.dry_check(entry)]
     note = "; ".join(notes)
     result = "valid" if args.dry_run else store.put(entry, text.clean(args.again).strip()[:300])
     if getattr(args, "json", False):
@@ -288,6 +324,11 @@ def sweep(store: Store, library: Library, args: argparse.Namespace) -> int:
             print(f"{what}: {e.key}: {text.clean(words)}")
         print(f"{sum(w == 'settled' for w, *_ in rows)} settled, {sum(w == 'marked' for w, *_ in rows)} newly marked"
               + (", nothing recorded" if args.dry_run else ""))
+    if not args.dry_run:
+        try:  # what the lists of the last hour could not record themselves
+            ledger.record(store, library.config)
+        except (ledger.LedgerError, StoreError, OSError) as exc:
+            print(f"todo: the record is not up to date: {exc}", file=sys.stderr)
     return 1 if any(what == "failed" for what, *_ in rows) else 0
 
 
@@ -349,6 +390,8 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if store is None:
             owner = Owner(library.config.store_repo, library.config.profile)
             store = Store(owner, library.config.store_repo, origin.session())
+            if args.command != "sweep":  # that one records at its end
+                store.told = ledger.in_background(Path(__file__).resolve().parents[1] / "bin" / "agentops")
         if args.command == "add":
             return add(store, library, args)
         if args.command == "show":
@@ -362,6 +405,8 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             return 0
         if args.command == "results":
             return results(store, args)
+        if args.command == "log":
+            return log(store, library.config, args)
         if args.command == "questions":
             return questions(store, args.json)
         if args.command == "answer":
@@ -401,7 +446,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
     except Unreachable as exc:
         print(f"todo: the server cannot be reached ({exc}); nothing is known to be recorded", file=sys.stderr)
         return 3
-    except (ActionError, RequestClientError, StoreError, OSError, UnicodeDecodeError) as exc:
+    except (ActionError, RequestClientError, StoreError, ledger.LedgerError, OSError, UnicodeDecodeError) as exc:
         print(f"todo: {exc}", file=sys.stderr)
         return 2
     finally:

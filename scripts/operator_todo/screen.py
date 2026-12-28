@@ -28,16 +28,17 @@ from typing import Any
 
 from . import actions, origin, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
-from .entry import QUICK, Entry
-from .store import LIMIT, Store, StoreError, Unreachable
+from .entry import NO_WAY_BACK, NOT_CHECKED, PARTLY, QUICK, Entry
+from .store import LIMIT, QUESTION as NOTE, Store, StoreError, Unreachable
 from .text import quote
 
-KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in": "sign in", "look": "look"}
+KIND_WORDS = {"hands": "by hand", "sign": "sign", "decide": "decide", "sign-in": "sign in", "look": "look",
+              "session": "sit down"}
 _KEYS = {b"\x1b[A": "up", b"\x1b[B": "down", b"\x1bOA": "up", b"\x1bOB": "down", b"\x1b[D": "back",
          b"\x1b[5~": "page up", b"\x1b[6~": "page down", b" ": "page down", b"b": "page up",
          b"\x1b": "back", b"\x7f": "back", b"\r": "enter", b"\n": "enter", b"k": "up", b"j": "down"}
-NOTE = 1850  # characters of one question; the server keeps 2048, with the line that says who wrote it
 UNREVIEWED = "NOT REVIEWED: an agent wrote these steps. Read each command before you use it."
+UNREVIEWED_ONE = "NOT REVIEWED: an agent wrote the command. Read it before you use it."
 
 
 def agent_session() -> str:
@@ -187,10 +188,11 @@ class Terminal:
             return "quit"
         return _KEYS.get(raw, raw.decode(errors="replace") if raw[:1] != b"\x1b" else "")
 
-    def line(self, prompt: str, *, paste: bool = False) -> str:
+    def line(self, prompt: str, *, paste: bool = False, start: str = "") -> str:
         """Typed text. Only q, Esc, Ctrl-C or Ctrl-D go back, as ""; an empty line asks again.
 
         Enter ends it. With `paste`, a paste may have several lines; Enter after it ends it.
+        `start` is there as if it was just typed.
         """
         fd = sys.stdin.fileno()
         before = termios.tcgetattr(fd)
@@ -199,7 +201,7 @@ class Terminal:
             sys.stdout.write("" if self.simple else "\x1b[?2004h")
             while True:
                 try:
-                    raw = self._typed(fd, prompt, paste)
+                    raw = self._typed(fd, prompt, paste, start)
                 except KeyboardInterrupt:
                     raw = None
                 answer = text.clean(raw or "", multiline=paste).strip()
@@ -215,9 +217,9 @@ class Terminal:
             sys.stdout.flush()
             termios.tcsetattr(fd, termios.TCSANOW, before)
 
-    def _typed(self, fd: int, prompt: str, paste: bool) -> str | None:
+    def _typed(self, fd: int, prompt: str, paste: bool, start: str = "") -> str | None:
         """Read up to Enter and show it; None means go back."""
-        typed, shown = "", codecs.getincrementaldecoder("utf-8")("replace")
+        typed, shown = start, codecs.getincrementaldecoder("utf-8")("replace")
         pasting = False
 
         def write(value: str) -> None:
@@ -233,7 +235,7 @@ class Terminal:
             one, self.ahead = self.ahead[:1], self.ahead[1:]
             return one
 
-        write(prompt)
+        write(prompt + text.clean(start, multiline=True))
         while True:
             one = byte()
             if one in (b"", b"\x04") and not pasting:
@@ -287,10 +289,13 @@ def reach(entry: Entry) -> str:
 
 
 def running(entry: Entry) -> str:
+    if entry.kind == "session":
+        return f"you started it {text.ago(text.parse_time(entry.started))}"
     return f"started {text.ago(text.parse_time(entry.started))}, may still be running"
 
 
 FAILED_STEP = re.compile(r"Step (\d{1,2}) of \d{1,2} failed")
+STATUS = re.compile(r"exit status (\d{1,3})")
 
 
 def walk_label(entry: Entry) -> str:
@@ -303,7 +308,7 @@ def walk_label(entry: Entry) -> str:
 
 def badge(entry: Entry) -> str:
     if entry.started:
-        return "started, no result yet"
+        return "you started it" if entry.kind == "session" else "started, no result yet"
     if entry.open_question:
         step = FAILED_STEP.match(entry.open_question["question"])
         if step:
@@ -311,6 +316,8 @@ def badge(entry: Entry) -> str:
         return "you asked, no answer yet"
     if entry.failed:
         return "last try failed"
+    if entry.left:
+        return "partly done"
     if entry.blanks:
         return "incomplete"
     if entry.doubt:
@@ -338,7 +345,9 @@ class App:
         self.notice = ""  # why the last key did nothing, shown once
         self.on_screen = range(0)
         self.skipped = ""  # which steps a finished walk left out, for the record
+        self.own_status = 0  # how the check of the author ended
         self.passed_over = False  # whether one of them failed
+        self.facts: dict[str, Any] = {}  # what the finished walk ran, skipped and saw fail, for programs
         self.warnings: list[str] = []  # what the steps of the open entry need and is not here
 
     # The list
@@ -481,8 +490,10 @@ class App:
             if verdict.settled:
                 self.term.say("This is settled already:")
                 self.term.quote(verdict.settled)
+                self.show_notes(entry)
                 if self.term.yes("Take it off the list?"):
-                    self.store.done(entry, f"Already settled: {verdict.settled}", by_user=True)
+                    self.store.done(entry, f"Already settled: {verdict.settled}", by_user=True,
+                                    facts={"how": "nothing", "checked": "passed"})
                     return True
         self.warnings = settled.dry_check(entry)
         return False
@@ -606,9 +617,15 @@ class App:
                 moved_from = top
                 top += {"up": -1, "down": 1, "page up": -up, "page down": down}[key]
                 continue
-            step = {"d": self.do, "h": self.by_hand, "s": self.skip, "a": self.ask, "c": self.copy,
-                    "m": partial(self.not_mine, ready=ready),
-                    "enter": self.walk}.get(key)
+            if entry.kind == "session":
+                from . import sitting
+                own = sitting.KEYS.get(key)
+                step = partial(own, self) if own else {"s": self.skip, "a": self.ask, "c": self.copy,
+                                                       "m": self.not_mine}.get(key)
+            else:
+                step = {"d": self.do, "h": self.by_hand, "s": self.skip, "a": self.ask, "c": self.copy,
+                        "m": partial(self.not_mine, ready=ready),
+                        "enter": self.walk}.get(key)
             if entry.kind == "decide" and key.isascii() and key.isdigit() and 1 <= int(key) <= len(entry.options):
                 step = partial(self.decide, chosen=int(key))
             elif step is None or not any(k.casefold().startswith(f"[{key}]") for k in keys):
@@ -632,7 +649,7 @@ class App:
                 leave = changed
             if leave:
                 self.refresh(keep=True)
-            if leave or key == "enter":  # the walk has its own way to come back here later
+            if leave or key == "enter" and entry.kind != "session":  # the walk has its own way to come back here later
                 return
 
     def fits(self, entry: Entry, rows: list[str]) -> bool:
@@ -650,7 +667,7 @@ class App:
                 *map(bold, text.beside(keys, width, "  "))]
         body = entry_lines(entry, width, ready=ready, problem=problem)
         if self.warnings:
-            body = ["Its steps may not work here", *(row for w in self.warnings for row in quote(w, width)), "", *body]
+            body = ["It may not open here" if entry.kind == "session" else "Its steps may not work here", *(row for w in self.warnings for row in quote(w, width)), "", *body]
         return self.draw(entry_head(entry, width), body, foot, top)
 
     def draw(self, head: list[str], body: list[str], foot: list[str], top: int) -> tuple[int, int, int]:
@@ -684,7 +701,7 @@ class App:
         return top, max(fits(tall[:top][::-1]) - 1, 1), max(end - top - 1, 1)
 
     def copy(self, entry: Entry) -> bool:
-        term, found = self.term, commands(entry)
+        term, found = self.term, entry.commands
         number = "1"
         if len(found) > 1:
             for count, (_, command) in enumerate(found, 1):
@@ -740,10 +757,14 @@ class App:
         """Mask, show, confirm and store a question. Of long output the end is kept, because it says most."""
         term = self.term
         words, output = shell.mask(head)[:1500], shell.mask(output)
+        most = NOTE - len(self.store.with_notes(entry, "", NOTE))
+        if len(words) > most - 250:
+            words = words[:most - 256] + " [...]"
         if output:
             words += "\nOutput:\n" if words else ""
-            room, start = NOTE - len(words), 0 if words else 600
+            room, start = most - len(words), 0 if words else 600
             words += output if len(output) <= room else f"{output[:start]}\n[...]\n{output[start + 7 - room:]}"
+        words = self.store.with_notes(entry, words, NOTE)
         self.page(entry)
         term.say("This will be sent to the server, where agents can read it:")
         term.quote(words)
@@ -783,12 +804,13 @@ class App:
         if outcome.state == "done":
             say("The check says it is already done:")
             term.quote(outcome.detail or "the check passes")
+            self.show_notes(entry)
             if entry.failed and not term.yes("The last try failed. Take it off the list as done?"):
                 say("Nothing was recorded.")
                 term.pause()
                 return False
             self.store.done(entry, f"Already done: {outcome.detail or 'the check passes'} ({ready.source()})",
-                            by_user=True)
+                            by_user=True, facts={"how": "nothing", "checked": "passed", "source": ready.source()})
             say("It is off the list.")
             term.pause()
             return True
@@ -810,7 +832,7 @@ class App:
             say("Nothing was run.")
             term.pause()
             return False
-        plan = plan_lines(ready, width, outcome.detail)
+        plan = plan_lines(ready, width, outcome.detail) + self.note_rows(entry)
         plan += ["", bold("[Enter] run it   [any other key] do not run")]
         if not self.fits(entry, plan):
             say("This window is too small to show what will run. Make it taller and try again. Nothing was run.")
@@ -850,9 +872,12 @@ class App:
         say(dim("-" * min(width, 60)), "Checking the result...")
         after = self._settled(ready) if code == 0 else actions.check(ready)
         detail = after.detail or "the check passes"
+        facts = {"how": "action", "status": code, "source": ready.source(),
+                 "checked": {"done": "passed", "not-done": "failed"}.get(after.state, "no clear answer")}
         if code == 0 and after.state == "done":
             try:
-                self.store.done(entry, f"Done from the list, and checked: {detail} ({ready.source()})", by_user=True)
+                self.store.done(entry, f"Done from the list, and checked: {detail} ({ready.source()})", by_user=True,
+                                facts=facts)
             except Unreachable:
                 say(bold("Done, but the server did not answer, so it is not recorded."),
                     "Do not run it again. It stays on the list as started. When the server is back, press [d]: "
@@ -874,7 +899,7 @@ class App:
         say("Way back:")
         term.quote(ready.action.way_back)
         say("It stays on the list. Next: read the output above, then try again or ask with [a].")
-        self.store.failed(entry, note)
+        self.store.failed(entry, note, facts)
         term.pause()
         return True
 
@@ -896,7 +921,10 @@ class App:
             if not answer:
                 return False
             if not (answer.isascii() and answer.isdigit()):
-                break
+                if len(answer) <= 600:
+                    break
+                say("It was not taken: it is longer than 600 characters. Type a shorter one, or q to go back.")
+                continue
             if 1 <= int(answer[:9]) <= len(entry.options):
                 chosen = int(answer[:9])
             else:
@@ -908,18 +936,20 @@ class App:
         if chosen:
             say("What its author says will follow:")
             term.quote(entry.options[chosen - 1]["outcome"])
+        self.show_notes(entry)
         if not term.yes("Record it?"):
             say("Nothing was recorded.")
             term.pause()
             return False
-        self.store.done(entry, f"Decision: {answer}" + (f"\n{self.skipped.strip()}" if self.skipped else ""), by_user=True)
+        self.store.done(entry, f"Decision: {answer}" + (f"\n{self.skipped.strip()}" if self.skipped else ""), by_user=True,
+                        facts={"how": "decision", "option": chosen, **self.facts})
         say("Recorded. Work that waited for it can go on.")
         term.pause()
         return True
 
     def by_hand(self, entry: Entry) -> bool:
         term, say = self.term, self.term.say
-        proof = ""
+        proof, facts = "", {"how": "hand", "checked": "no", **self.facts}
         if entry.action:
             say("Checking the result...")
             try:
@@ -935,13 +965,17 @@ class App:
                 return False
             if outcome.state == "done":
                 proof = f"Done by hand, and checked: {outcome.detail or 'the check passes'} ({ready.source()})"
+                facts |= {"checked": "passed", "source": ready.source()}
             else:
                 say("The check gave no clear answer:")
                 term.quote(outcome.detail)
         else:
             proof = self._own_check(entry)
+            if proof:
+                facts["checked"] = "failed" if self.own_status else "passed"
             say("You should now see:" if proof else "There is no automatic check for this one. You should now see:")
             term.quote(entry.expected)
+        self.show_notes(entry)
         if not proof or not entry.action:
             if not term.yes("Record it as done on your word?"):
                 say("Nothing was recorded.")
@@ -950,7 +984,7 @@ class App:
             proof = "Done by hand, on the user's word; " + (proof or "not checked.")
         if self.passed_over:
             proof = "Closed by the user although not every step worked. " + proof
-        self.store.done(entry, proof + self.skipped, by_user=True)
+        self.store.done(entry, proof + self.skipped, by_user=True, facts=facts)
         self.store.forget_walk(entry)
         say("Recorded as done.")
         term.pause()
@@ -981,6 +1015,7 @@ class App:
             return ""
         self.current(entry)
         code, _ = self.execute(entry.check, folder, "The check")
+        self.own_status = code
         term.say("")
         return f"its author's check ended with {'exit status' if code >= 0 else 'signal'} {abs(code)}."
 
@@ -992,11 +1027,12 @@ class App:
             if not answer:
                 return False
             if answer.casefold() == "never":
-                reason = self.term.line("Why not? The author will see this. q goes back. > ")
+                reason = self.typed("Why not? The author will see this. q goes back. > ", 600, paste=False)
                 if not reason:
                     return False
                 say("It leaves the list for good, with this reason:")
                 self.term.quote(reason)
+                self.show_notes(entry)
                 if not self.term.yes("Drop it?"):
                     say("Nothing was recorded.")
                     self.term.pause()
@@ -1028,34 +1064,73 @@ class App:
         key = term.key(fresh=True)
         if key not in (("2",) if person else ("1", "2")):
             return False
-        remark = ""
+        remark = self.agree(entry, [bold("Find a way without me, or explain why it needs me." if person else
+                                         "You could already decide this." if key == "2" else "You decide."),
+                                    *left_rows(entry, person, term.width)], "take it off the list", "remark")
+        if remark is None:
+            return False
+        self.store.delegate(entry, person=person, could_have=key == "2" and not person, remark=remark)
+        term.say("Recorded. It is off the list, and its author sees this.",
+                 "Until its author takes it, you can take it back: u on the list.")
+        term.pause()
+        return True
+
+    def note_rows(self, entry: Entry) -> list[str]:
+        """What the user noted at the steps: it goes into whatever is recorded next."""
+        notes = self.store.notes(entry)
+        return ["Your notes at the steps go with it:", *quote(notes, self.term.width)] if notes else []
+
+    def show_notes(self, entry: Entry) -> None:
+        rows = self.note_rows(entry)
+        if rows:
+            self.term.say(*rows)
+
+    def typed(self, prompt: str, most: int, *, paste: bool = True) -> str:
+        """A few words of the user as they will be kept: without what looks like a secret. "" goes back."""
+        words = self.term.line(prompt, paste=paste)
+        while len(words) > most:
+            self.term.say(f"It was not taken: it is {len(words) - most} characters too long, of at most {most}.",
+                          "Shorten it: Backspace takes off the end, Ctrl-U all of it. Esc goes back.")
+            words = self.term.line(prompt, paste=paste, start=words)
+        return shell.mask(words)
+
+    def agree(self, entry: Entry, rows: list[str], yes: str, name: str) -> str | None:
+        """Show what will be recorded and ask, with room for a few words. None: nothing is to be recorded."""
+        term, words = self.term, ""
         while True:
             self.page(entry)
-            term.say(bold("Find a way without me, or explain why it needs me." if person else
-                          "You could already decide this." if key == "2" else "You decide."),
-                     *left_rows(entry, person, term.width))
-            if remark:
-                term.say("Your remark:")
-                term.quote(remark)
-            term.say("", bold("[y] take it off the list   [r] " + ("change the remark" if remark else "add a remark")
-                              + "   [n] back"))
+            term.say(*rows)
+            if words:
+                term.say(f"Your {name}:")
+                term.quote(words)
+            self.show_notes(entry)
+            term.say("", *map(bold, text.beside([f"[y] {yes}", f"[r] {'change the' if words else 'add a'} {name}", "[n] back"],
+                                                term.width, "  ")))
             answer = term.key(fresh=True)
             if answer in ("n", "N", "q", "back", "quit"):
                 term.say("Nothing was recorded.")
                 term.pause()
-                return False
+                return None
             if answer == "r":
-                typed = term.line("Your remark, q goes back > ", paste=True)
-                if len(typed) > 600:
-                    term.say("It was not taken: it is longer than 600 characters.")
-                    term.pause()
-                else:  # the page shows it as it will be kept
-                    remark = shell.mask(typed) or remark
+                words = self.typed(f"Your {name}, q goes back > ", 600) or words
             elif answer in ("y", "Y"):
-                break
-        self.store.delegate(entry, person=person, could_have=key == "2" and not person, remark=remark)
-        term.say("Recorded. It is off the list, and its author sees this.",
-                 "Until its author takes it, you can take it back: u on the list.")
+                return words
+
+    def partly(self, entry: Entry, place: str = "") -> bool:
+        """A part is done: keep it on the list, with what is left."""
+        term = self.term
+        left = self.typed("What is left? Its author sees this. q goes back > ", 600)
+        if not left:
+            return False
+        term.say("It stays on the list as partly done. Left to do:")
+        term.quote(left)
+        self.show_notes(entry)
+        if not term.yes("Record it?"):
+            term.say("Nothing was recorded.")
+            term.pause()
+            return False
+        self.store.partly(entry, left + (f" (at {place})" if place else ""), {"at": place} if place else None)
+        term.say("Recorded.")
         term.pause()
         return True
 
@@ -1063,14 +1138,15 @@ class App:
         term = self.term
         if entry.open_question and not term.yes("Your last question has no answer yet. Ask another one?"):
             return False
-        term.say("What do you want to know? The answer will appear at this entry.",
+        term.say("What do you want to know" + (", or what is wrong with this step" if place is not None else "")
+                 + "? The answer will appear at this entry.",
                  "A paste may have several lines. Enter ends it, q goes back.")
         question = term.line("> ", paste=True)
         if not question:
             return False
         if place is not None:
             question = f"About step {place + 1}: {question}"
-        if "\n" in question or shell.mask(question) != question or len(question) > NOTE:
+        if self.store.notes(entry) or "\n" in question or shell.mask(question) != question or len(question) > NOTE:
             return self.send(entry, "", question, "Asked. The entry stays on the list.")
         self.store.ask(entry, question)
         term.say("Asked. The entry stays on the list.")
@@ -1078,19 +1154,18 @@ class App:
         return True
 
 
-def commands(entry: Entry) -> list[tuple[int, str]]:
-    """The commands to use, each with the number of its step."""
-    return [(number, step["run"]) for number, step in enumerate(entry.steps, 1) if step.get("run")]
-
-
 # Drawing
 
 def entry_keys(entry: Entry, can_run: bool) -> list[str]:
     """The keys that the page of this entry offers. `can_run`: it has a reviewed action to run."""
+    if entry.kind == "session":
+        start = "go on" if entry.started or entry.left else "start it"
+        return [f"[Enter] {start}", *(["[c] copy"] if entry.open else []), "[d] done", "[w] partly done", "[s] not now",
+                "[m] not mine", "[a] ask", "[q] back"]
     keys = [f"[Enter] {walk_label(entry)}"] if entry.steps else []
     if entry.kind == "decide" or can_run:
         keys.append("[d] decide" if entry.kind == "decide" else "[d] do it now")
-    if any(s.get("run") for s in entry.steps):
+    if entry.commands:
         keys.append("[c] copy")
     if entry.kind != "decide":
         keys.append("[h] done by hand")
@@ -1107,6 +1182,8 @@ def needs_person(entry: Entry, ready: Ready | None = None) -> bool:
     if entry.kind == "decide":
         return False
     if entry.kind in ("sign", "sign-in") or entry.action and (ready is None or ready.action.needs_key):
+        return True
+    if entry.kind == "session" and _PERSON.search(entry.ready):
         return True
     steps = (part for step in entry.steps for part in (step["say"], step.get("run", "")))
     return any(_PERSON.search(part) for part in (entry.title, entry.why, entry.expected, *steps))
@@ -1137,6 +1214,8 @@ def question_rows(entry: Entry, width: int) -> list[str]:
 
 def why_not(entry: Entry, key: str) -> str:
     """Why a key does nothing on the page of this entry."""
+    if entry.kind == "session" and key in ("h", "x", "r"):
+        return "Something to sit down for: Enter starts it, d is done, w partly done, s not now, a asks."
     if entry.kind == "decide":
         if key.isdigit():
             return f"There is no option {key}."
@@ -1260,8 +1339,8 @@ def entry_head(entry: Entry, width: int) -> list[str]:
              + (f", since {text.ago(entry.created)}" if entry.created else "")
              + (f", needed by {text.day(text.parse_time(entry.by + 'T12:00:00Z'))}" if entry.by else ""))
     rows: list[str] = [*map(bold, quote(entry.title, width)), *map(dim, text.wrap(facts, width))]
-    if entry.steps:
-        rows += map(bold, text.wrap(UNREVIEWED, width))
+    if entry.steps or entry.open:
+        rows += map(bold, text.wrap(UNREVIEWED if entry.steps else UNREVIEWED_ONE, width))
     if entry.started:
         rows += map(bold, text.wrap(running(entry).capitalize() + ".", width))
     return [*rows, ""]
@@ -1290,7 +1369,10 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
         part("Look again before you start", entry.doubt["reason"])
     if entry.again:
         part("Back on the list because", entry.again)
-    part("Why", entry.why)
+    if entry.left:
+        part(f"You did a part of it ({text.ago(text.parse_time(entry.left['at']))})",
+             entry.left["note"].removeprefix(PARTLY))
+    part("Why it needs you" if entry.kind == "session" else "Why", entry.why)
     part("What waits for it", reach(entry))
     for asked in entry.questions[-3:]:
         reply = next((a for a in entry.answers if a["to"] == asked["revision"]), None)
@@ -1313,15 +1395,24 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
                 count += 1
                 lines += command_rows(step["run"], width, f"Command {count}, NOT REVIEWED")
         lines.append("")
-    part("When it worked", entry.expected)
-    part("Way back", entry.way_back)
+    if entry.kind == "session":
+        part("Have ready", entry.ready)
+        part("A good end", entry.expected)
+        if entry.open:
+            lines += [*command_rows(entry.open, width, "Enter opens it with this command, NOT REVIEWED"),
+                      "on", *foreign_rows(where, width, entry.where["directory"]), ""]
+    else:
+        part("When it worked", entry.expected)
+    if entry.way_back != NO_WAY_BACK:
+        part("Way back", entry.way_back)
     if entry.done_when and "cannot_check" not in entry.done_when[0]:
         part("Settled when", "; ".join(map(settled.describe, entry.done_when)))
     lines += author_rows(entry, width)
     checked = text.parse_time(entry.precondition["checked_at"])
-    lines.append(f"Checked by its author {text.ago(checked)}" + (", may be out of date" if entry.stale else ""))
-    lines += foreign_rows(f"{entry.precondition['check']}: {entry.precondition['result']}", width,
-                          entry.precondition["check"], entry.precondition["result"])
+    if entry.precondition["check"] != NOT_CHECKED:
+        lines.append(f"Checked by its author {text.ago(checked)}" + (", may be out of date" if entry.stale else ""))
+        lines += foreign_rows(f"{entry.precondition['check']}: {entry.precondition['result']}", width,
+                              entry.precondition["check"], entry.precondition["result"])
     if entry.no_routine:
         lines += foreign_rows(f"No routine does it: {entry.no_routine}", width, entry.no_routine)
     if entry.check:

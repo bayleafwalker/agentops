@@ -111,7 +111,12 @@ def examples() -> list[Entry]:
             **common, "key": "choose-a-herb", "title": "Choose what grows beside the basil", "why": "One pot is free.",
             "kind": "decide", "waiting": "Buying the seeds.", "expected": "One herb is chosen.",
             "options": [{"label": "Mint", "outcome": "It grows fast and needs its own pot.", "recommended": True},
-                        {"label": "Thyme", "outcome": "It stays small."}]})]
+                        {"label": "Thyme", "outcome": "It stays small."}]}),
+        from_input({
+            "key": "plan-the-garden", "title": "Decide together what the garden is for", "kind": "session", "minutes": 45,
+            "why": "It is about what you like, which nobody else can say.", "waiting": "The plan for the spring.",
+            "ready": "The drawing of the beds.", "expected": "Two or three sentences that a plan can start from.",
+            "open": "echo the garden session opens", "items": [1]})]
 
 
 def practice(found: list[Entry], library: Library, session: str, width: int) -> int:

@@ -89,6 +89,20 @@ check runs and nothing changes. If the server cannot be reached, the last copy i
 shown with its age and can only be read (exit code 3). Without a copy it says that
 what waits is unknown, which is not the same as an empty list.
 
+### Something to sit down for
+
+Some entries have no steps, such as "Decide together what the garden is for". The page says
+why it needs you, what to have ready and what a good end looks like.
+
+| Key | What happens |
+| --- | --- |
+| Enter | Starts it. If its author named a command that opens the right place, you see it and Enter runs it. |
+| `d` | Done. With `r` you can add a short note for its author. |
+| `w` | Partly done: you type what is left. It stays on the list and shows that. |
+| `s` | Not now: until a day, or never. |
+
+`m`, `a`, `c` and `q` work as everywhere. No program takes such an entry off the list.
+
 ### Step by step
 
 Each step is one screen: what to do, the whole command, what you should see, and when
@@ -97,8 +111,9 @@ to stop. A line of marks shows how far you are.
 | Key | What happens |
 | --- | --- |
 | Enter | Runs the command that is shown, in the entry's directory and in your terminal. When it looks right, Enter goes on. For a step without a command it means done. |
+| `e`, `w`, `s` | Only at a step without a command: done, with a note for its author; partly done, with what is left; not now. Your notes go into whatever is recorded next, however you leave the entry, and are shown before that. |
 | `c` | Copies the command and stays. Enter then means that it worked. |
-| `x` | Something is wrong: the step, its command and the output are filled in, and you can add a sentence. You see exactly what is sent before it is sent. |
+| `x` | At a command: something is wrong. The step, its command and the output are filled in, and you can add a sentence. You see exactly what is sent before it is sent. |
 | `n`, `p`, `a`, `q` | Skip, the step before, ask about this step, leave. |
 
 - A step stops at an exit status other than 0, or if the text that its author expects
@@ -155,6 +170,28 @@ agentops todo timer install   # a systemd user timer; way back: agentops todo ti
 agentops todo timer status
 ```
 
+## The record
+
+What came of each entry is kept for good in your audit ledger, as events of the type
+`todo.outcome`: done, decided, partly done, failed, put off, dropped, left to its author,
+withdrawn, or settled by a program. Each names the entry, who settled it, what was run or
+decided, whether it was checked and with what result, when, and which session raised it.
+
+```sh
+agentops todo log                    # the last 30 days, newest first; --since, --mine, --json
+agentops todo log water-the-herbs    # one entry
+```
+
+- What a command printed, what you typed and values that were filled in are never in it. A
+  decision in your own words is recorded as such, without the words.
+  `agentops todo show NAME` has them, from the server.
+- It is written in the background after your key. If auditctl or the server is away, nothing
+  is lost and you see nothing of it: the next action, `agentops todo log` or the hourly sweep
+  adds what is missing, each thing once.
+- The ledger is the one in `workspace` (see the settings). It must lie outside every Git
+  repository, because entries may be about private projects; another one is refused.
+- It is auditctl and not kctl: these are events, and kctl held reviewed knowledge and is retired.
+
 ## Settings, once
 
 `~/.config/agentops/todo.json`:
@@ -165,7 +202,8 @@ agentops todo timer status
   "remotes": ["https://github.com/example/"],
   "workspace": "~/src",
   "profile": "~/.config/example/profile.json",
-  "default_item": 12
+  "default_item": 12,
+  "ledger": "~/src"
 }
 ```
 
@@ -175,11 +213,13 @@ agentops todo timer status
 - `profile`: the Vuoro client profile, if `AGENTOPS_VUORO_PROFILE` is not set.
 - `default_item`: the tracker item for entries that name none. The owner links every
   request to a work item.
+- `ledger`: the folder with `.auditctl` and `.auditctl-id` for [the record](#the-record).
+  Without it, `workspace`.
 
 ## For agents
 
 ```sh
-agentops todo add --example > entry.json   # to fill in; also: --example decide, --example action
+agentops todo add --example > entry.json   # to fill in; also: --example session, decide, action
 agentops todo add entry.json            # add, or update by key; - reads stdin
 agentops todo add entry.json --dry-run  # check it, record nothing
 agentops todo withdraw KEY --reason "It rained"
@@ -194,7 +234,8 @@ To see what the user sees, and what became of your entries:
 ```sh
 agentops todo view                      # the user's list; --width 60 for a narrow window
 agentops todo view KEY                  # the page of one entry, its keys, and why a key is missing
-agentops todo results --since 3d --mine # done, decided, put off, dropped, failed, open questions; also --json
+agentops todo results --since 3d --mine # what came back and what to do next; also --json
+agentops todo log KEY                   # the lasting record of what was run or decided
 agentops todo practice entry.json       # press the keys yourself on a throwaway list
 ```
 
@@ -206,6 +247,7 @@ agentops todo practice entry.json       # press the keys yourself on a throwaway
   action it reads the definition from `main`, as the real page does.
 - `results` says who recorded each thing: the user at the terminal, a program, or an agent.
   A question, a wait and a doubt are told for as long as they stand, whatever `--since` says.
+- `partly done` stays on the list. Do what you can of what is left; do not add it again.
 - `left to you` (`"kind": "delegated"`) hands you the choice, not the permission: whatever
   needed the user's approval before still does. It stays open until you end it with
   `agentops todo take KEY "what you do"`; until then the user can take it back. If it needs the
@@ -249,7 +291,7 @@ Add only what needs the person. An entry looks like this:
 `where` names the machine and the directory. Write `-` for both if the step is on a
 website or on no particular machine; never guess a host.
 
-`kind` is `hands`, `sign`, `decide`, `sign-in` or `look`. Instead of `action`, give
+`kind` is `hands`, `sign`, `decide`, `sign-in`, `look` or `session`. Instead of `action`, give
 `steps`, where only `say` is required:
 
 ```json
@@ -269,6 +311,28 @@ website or on no particular machine; never guess a host.
   descriptor: write a space before `<` or `>`. Let the value be plain: see above. A
   variable that no earlier step gives and the command does not set is refused. Write `<bed>` for what only the user can fill in.
 - More than four commands are hard to follow. Make them one script or a reviewed action.
+
+Something to sit down for is a `session`. It may be vague, and needs no more than this:
+
+```json
+{
+  "key": "plan-the-garden",
+  "title": "Decide together what the garden is for",
+  "kind": "session",
+  "minutes": 45,
+  "why": "It is about what you like, which nobody else can say.",
+  "waiting": "The plan for the spring.",
+  "ready": "The drawing of the beds.",
+  "expected": "Two or three sentences that a plan can start from.",
+  "open": "claude --resume 0a1b2c3d",
+  "where": {"host": "workstation", "directory": "~/garden"}
+}
+```
+
+- `expected` is what a good end looks like. `ready` may be `Nothing`.
+- `open` is the one command that opens the right agent session or place, in `where`. Leave it
+  and `where` out if there is none. It works as it is, with nothing to fill in.
+- `precondition`, `way_back` and `done_when` may be given. It has no steps, action or options.
 
 A decision has `options`, each with `label` and `outcome`, one of them
 `recommended`. Optional: `by` (a real deadline), `check` (a command shown as text)
@@ -299,6 +363,12 @@ An entry is refused without a reason, a precondition checked in the last seven
 days, an expected result and a way back. It is also refused if its check already
 passes. The same `key` always means the same entry. What the user closed comes
 back only with `--again "new reason"`, which the user sees.
+
+These faults are refused too, each with what to do instead: a placeholder such as `CARD` or
+`N` in a command; a command that a step only describes; a file to write by hand;
+and a step that asks the user to pass work to an agent. Other doubts are a note: no command at
+all, which is fine for steps by hand, or 45 minutes and more, which is fine if a command or the
+hands need that long. Entries that are on the list already are not judged.
 
 ## Reviewed actions
 
@@ -384,7 +454,8 @@ max = 10
 
 An entry is an `operator-request/v1` packet with procedure version
 `agentops-todo/1`. Its request ID is derived from the key. Attempts, questions and
-"not doing it" are progress events on the steps `do`, `ask` and `skip`. Done is
+"not doing it" are progress events on the steps `do`, `ask` and `skip`; "partly done" is one on
+`do`. A note may end with a row `[facts: ...]` for programs, which the pages leave out. Done is
 `report-performed`, followed by an attestation if the profile has that right.
 An entry that you left to its author stays open there, as progress on `skip`, until the author
 takes it: a resolved request would tell waiting sessions that a person had approved it.
