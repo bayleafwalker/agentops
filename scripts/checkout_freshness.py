@@ -312,6 +312,18 @@ def resolve_repos(values: list[str] | None, base: Path) -> list[tuple[str, Path]
     return repos
 
 
+def undecided_work(names: set[str]) -> str:
+    """One line on stale branches and worktrees from the last `agentops branches`, if there is any."""
+    import branches
+    report = branches.last_report()
+    count = {r["repo"]: len(r["decide"]) for r in (report or {}).get("repositories", [])
+             if r["repo"] in names and r["decide"]}
+    if not count:
+        return ""
+    return ("\nNeeds a decision (land, finish or drop; `agentops branches --last --repo NAME`): "
+            + ", ".join(f"{name} {n}" for name, n in count.items()) + ".\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agentops checkout-freshness",
@@ -336,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump({"schema": SCHEMA, "repos": reports}, sys.stdout, indent=2, sort_keys=True)
         sys.stdout.write("\n")
     else:
-        sys.stdout.write(render_markdown(reports))
+        sys.stdout.write(render_markdown(reports) + undecided_work({r["repo"] for r in reports}))
     return 1 if args.strict and any(stale(r) for r in reports) else 0
 
 
