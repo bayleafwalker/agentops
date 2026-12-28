@@ -47,6 +47,7 @@ PIECE = re.compile(r"""([A-Za-z0-9._/:=@,+-]+)|'([^'\x00-\x1f]*)'|( +)|(&&|;|\|)
 SILENCED = re.compile(r" 2>/dev/null(?=[ ;|]|$)")
 RANGE = re.compile(r"\d+(,(\d+|\$))?p")
 MAX_EDIT = 2 * 1024 * 1024
+EXITS = {"other", "prompt_input_exit"}  # Claude Code ends, and its background work with it; after /clear that goes on
 FINISHED = {"completed", "failed", "killed", "stopped"}
 
 
@@ -258,7 +259,7 @@ def helper(data: dict, name: str, agent: str) -> None:
 def watch(data: dict, event: dict) -> bool:
     """Take in what an event says about work beside the turn, and tell whether any may still be running."""
     name, given, listed = event.get("hook_event_name"), event.get("tool_input"), event.get("background_tasks")
-    if isinstance(listed, list) or name == "SessionEnd":  # which has no list, and ends what the session started
+    if isinstance(listed, list) or name == "SessionEnd" and event.get("reason") in EXITS:
         going = [t if isinstance(t, dict) else {} for t in listed or []]
         going = [t for t in going if t.get("status") not in FINISHED and not only_reads(str(t.get("command", "")))]
         data["tasks"] = any(t.get("type") != "subagent" for t in going)
@@ -313,26 +314,33 @@ def edit_of(event: dict):
         after = [blob(result) for result in results(tool, given, data)]
     except (OSError, ValueError, AttributeError, TypeError):
         return None
-    return {"top": top, "path": os.path.relpath(path, top), "before": blob(data), "after": after} if top else None
+    known = top and event.get("tool_use_id")
+    return {"id": known, "top": top, "path": os.path.relpath(path, top), "before": blob(data), "after": after} if known else None
 
 
-def note_edit(session: str, turn, edit) -> None:
-    """One line per edit, without a lock. A missing one breaks the chain, so that nothing is proven."""
-    if turn and edit:
-        with contextlib.suppress(OSError), open(session_path(session) + ".edits", "a") as handle:
-            handle.write(json.dumps({"n": turn["n"], **edit}) + "\n")
+def note_edit(session: str, line: dict) -> None:
+    """Without a lock. A missing line leaves a gap, so that nothing is proven."""
+    with contextlib.suppress(OSError), open(session_path(session) + ".edits", "a") as handle:
+        handle.write(json.dumps(line) + "\n")
 
 
 def edits(session: str, top: str, number: int) -> dict:
-    """The session's own edits in the turn that began with this save point: path -> [(before, possible results)]."""
+    """The session's own edits in the turn that began with this save point: path -> [(when done, before, possible results)].
+
+    Only those that the tool reported as done: a call that is refused or fails has the same event before it.
+    """
     turns = [n for t in load(session_path(session))["turns"] if t["folders"].get(top) == number for n in (t["n"], *t.get("also", []))]
-    found: dict = {}
+    begun, found = {}, {}
     with contextlib.suppress(OSError), open(session_path(session) + ".edits") as handle:
         for line in handle:
             with contextlib.suppress(ValueError, KeyError):
-                edit = json.loads(line)
+                entry = json.loads(line)
+                if "done" not in entry:
+                    begun[entry["id"]] = entry
+                    continue
+                edit = begun.pop(entry["done"])
                 if edit["n"] in turns and edit["top"] == top:
-                    found.setdefault(edit["path"], []).append((edit["before"], edit["after"]))
+                    found.setdefault(edit["path"], []).append((entry["time"], edit["before"], edit["after"]))
     return found
 
 
@@ -393,6 +401,10 @@ def add_turn(data: dict, **more) -> dict:
 def handle(event: dict, tell) -> str:
     """Do what an event asks for. `tell` passes on what is known about the call, in case it is cut off."""
     name, session = str(event.get("hook_event_name", "")), str(event["session_id"])
+    if name == "PostToolUse":  # sent only when the call succeeded
+        if event.get("tool_name") in FILE_TOOLS and event.get("tool_use_id"):
+            note_edit(session, {"done": event["tool_use_id"], "time": time.time()})
+        return ""
     if name not in HELPERS and name != "PreToolUse" and (event.get("agent_id") or name not in {"UserPromptSubmit", *ENDS}):
         return ""
     path, key = session_path(session), str(event.get("prompt_id") or event.get("turn_id") or "")
@@ -407,7 +419,8 @@ def handle(event: dict, tell) -> str:
             miss(session, turn and turn["n"], unchecked=1)
         if not news and (turn and not tops - set(turn["folders"]) and (not outside or "outside" in data["told"])
                          or not (tops or outside)):
-            note_edit(session, turn, edit)
+            if turn and edit:
+                note_edit(session, {"n": turn["n"], **edit})
             return ""
         tell({"number": turn and turn["n"], "folders": sorted(tops - set(turn["folders"] if turn else ()))})
     elif turn and name not in HELPERS:
@@ -484,7 +497,8 @@ def handle(event: dict, tell) -> str:
         fresh = [(tag, text) for tag, text in problems if tag not in data["told"]]
         data["told"] += [tag for tag, _ in fresh]
         write(path, data)
-    note_edit(session, turn, edit)
+    if turn and edit:
+        note_edit(session, {"n": turn["n"], **edit})
     if work:
         undo.prune_soon()
     return "; ".join(([unsaved] if unsaved else []) + [text for _, text in fresh])

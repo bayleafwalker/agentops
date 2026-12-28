@@ -1,0 +1,9 @@
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "YARD/garden/plan.py"}, "tool_use_id": "toolu_2"}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "YARD/garden/plan.py"}, "tool_use_id": "toolu_2"}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": "YARD/garden/plan.py", "old_string": "plan 1", "new_string": "plan 2", "replace_all": false}, "tool_use_id": "toolu_4"}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 9; ls garden", "description": "w"}, "tool_use_id": "toolu_6"}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 9; ls garden", "description": "w"}, "tool_use_id": "toolu_6"}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": []}
+{"session_id": "c3f5d711-925e-4bd8-ac9f-850b34501225", "prompt_id": "78fb05ef-452c-425f-a1a9-d01dc09ab4db", "hook_event_name": "SessionEnd", "reason": "other"}

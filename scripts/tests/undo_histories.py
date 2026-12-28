@@ -22,12 +22,13 @@ FILES, SLOW = ["plan.py", "notes.txt", "a.txt", "b.txt"], "sleep 25; echo x > no
 READS = ["git status && cat plan.py", "git log --oneline -5 | head -3", "rg -n 'plan 1' lib", "ls lib 2>/dev/null", "sed -n 1,40p plan.py"]
 
 
-def history(seed: int, base: Path, sick: bool, edits: float = 0):
+def history(seed: int, base: Path, sick: bool, edits: float = 0, names=("ann", "ben", "cat")):
     dice, g, count, wrote, turns = random.Random(seed), Folder(base).start(), 0, [], {}
     good = g.env["PATH"]
     hanging_git(g, base, g)
     bad = g.env["PATH"]
-    who = {n: dict(k=0, open=False, work=[], stuck=False, busy=False) for n in ("ann", "ben", "cat")}
+    who = {n: dict(k=0, open=False, work=[], stuck=False, gone=False) for n in names}
+    denied, last = {}, {}  # path -> who was refused which text; path -> who wrote it last
     marks = []  # (time, session, what it has going on)
 
     def listed(me):
@@ -36,16 +37,27 @@ def history(seed: int, base: Path, sick: bool, edits: float = 0):
     def write(name, key="", me=None, tool=None):
         nonlocal count
         count += 1
-        path, text = dice.choice(FILES), f"{name} {count}\n"
-        if me and random.Random(count).random() < edits:
-            file, began = g.top / path, time.time()
+        path, text, luck = dice.choice(FILES), f"{name} {count}\n", random.Random(count)
+        if path in denied and denied[path][0] != name and luck.random() < .5:
+            text = denied.pop(path)[1]  # makes the very change that another session was refused
+        began, refused = time.time(), bool(edits and me and luck.random() < .2)
+        if me and (refused or luck.random() < edits):
+            file = g.top / path
             there = file.exists() and count % 2
             given = {"old_string": g.read(path), "new_string": text} if there else {"content": text}
-            g.hook("PreToolUse", name, key, tool_name="Edit" if there else "Write", tool_input={"file_path": str(file), **given})
+            call = dict(tool_name="Edit" if there else "Write", tool_input={"file_path": str(file), **given}, tool_use_id=f"t{count}")
+            g.hook("PreToolUse", name, key, **call)
             turns.setdefault((name, me["k"]), [began, None])
-        elif me:
-            tool()
-        g.write(path, text)
+            if refused:  # nothing more is reported then
+                denied[path] = name, text
+                return
+            g.write(path, text)
+            g.hook("PostToolUse", name, key, **call)
+        else:
+            if me:
+                tool()
+            g.write(path, text)
+        last[path] = name
         wrote.append((time.time(), name, path))
 
     for _ in range(dice.randint(10, 26)):
@@ -53,6 +65,11 @@ def history(seed: int, base: Path, sick: bool, edits: float = 0):
             write("person")
             continue
         name = dice.choice(list(who))
+        if who[name]["gone"]:  # after /clear only its background work goes on
+            if who[name]["work"]:
+                who[name]["work"].pop()
+                write(name)
+            continue
         me, key = who[name], f"p{who[name]['k']}"
         g.env["PATH"] = bad if sick and dice.random() < .06 else good
 
@@ -61,7 +78,11 @@ def history(seed: int, base: Path, sick: bool, edits: float = 0):
             g.hook("PreToolUse", name, key, tool_name="Bash", tool_input={"command": command, **more})
             turns.setdefault((name, me["k"]), [began, None])
 
-        if not me["open"]:
+        if not me["open"] and me["k"] and dice.random() < .12:
+            g.hook("SessionEnd", name, key, reason="clear")
+            me["gone"] = True
+            who[name + "+"] = dict(k=0, open=False, work=[], stuck=False, gone=False)
+        elif not me["open"]:
             if me["work"] and dice.random() < .6:
                 task = me["work"][0]
                 write(name)
@@ -112,18 +133,19 @@ def history(seed: int, base: Path, sick: bool, edits: float = 0):
         s = json.loads(f.read_text())
         if s["kind"] == "turn":
             numbers.setdefault((s["session"], int(s["key"].strip("pn"))), s["id"])
-    result = []
+    ends, result = {}, []
     for turn, (began, ended) in turns.items():
         if turn not in numbers:
             continue
         done = g.run("turn", str(numbers[turn]), "--dry-run", "--json")
         if not done.stdout:
             continue
+        ends[turn[0]] = turn, done.stdout
         plan, ended = json.loads(done.stdout), ended or float("inf")
         stops = {e["path"]: e["reason"] for e in plan["stops"]}
         paths = {e["path"] for k in ("change_back", "bring_back", "remove") for e in plan[k]}
         wrong = [w for w in wrote if w[2] in paths - set(stops) and w[1] != turn[0]
-                 and (began < w[0] < ended and w[1] != "person" or w[0] > ended and g.read(w[2]).split()[0] == w[1]
+                 and (began < w[0] < ended and w[1] != "person" or w[0] > ended and last.get(w[2]) == w[1]
                       and not (w[1] == "person" and any("also by you" in x for x in plan["notes"])))]  # the preview says so
         others = [w for w in wrote if began < w[0] < ended and w[1] not in (turn[0], "person")]
         held = [r for r in stops.values() if "worked here" in r]
@@ -136,6 +158,15 @@ def history(seed: int, base: Path, sick: bool, edits: float = 0):
         going = set().union(*state.values()) if state else set()
         cause = next((c for c in ("turn open", "work running", "subagent was interrupted") if c in going), "nothing")
         result.append((turn, wrong, bool(paths), bool(others), bool(held), cause, held))
+    for turn, shown in ends.values():  # each session's last turn is really taken back, if nothing stops it
+        plan = json.loads(g.run("turn", str(numbers[turn]), "--dry-run", "--json").stdout or shown)
+        if plan["stops"] or not (paths := {e["path"] for k in ("change_back", "bring_back", "remove") for e in plan[k]}):
+            continue
+        was = {f: g.read(f) for f in FILES if (g.top / f).exists()}
+        g.run("turn", str(numbers[turn]), "--confirm", plan["confirm"], "--json")
+        now = {f: g.read(f) for f in FILES if (g.top / f).exists()}
+        assert {f for f in FILES if was.get(f) != now.get(f)} == paths, (seed, turn, was, now, paths)
+        break
     return result
 
 

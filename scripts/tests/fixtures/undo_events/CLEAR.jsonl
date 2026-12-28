@@ -1,0 +1,10 @@
+{"session_id": "252ded23-acb7-421a-b304-26a06276f223", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "252ded23-acb7-421a-b304-26a06276f223", "prompt_id": "a51012a3-e02f-4fd5-9788-f847b4060dce", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "252ded23-acb7-421a-b304-26a06276f223", "prompt_id": "a51012a3-e02f-4fd5-9788-f847b4060dce", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 20; echo two > garden/notes.txt", "description": "x", "run_in_background": true}, "tool_use_id": "toolu_2"}
+{"session_id": "252ded23-acb7-421a-b304-26a06276f223", "prompt_id": "a51012a3-e02f-4fd5-9788-f847b4060dce", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 20; echo two > garden/notes.txt", "description": "x", "run_in_background": true}, "tool_use_id": "toolu_2"}
+{"session_id": "252ded23-acb7-421a-b304-26a06276f223", "prompt_id": "a51012a3-e02f-4fd5-9788-f847b4060dce", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": [{"id": "bamjvwool", "type": "shell", "status": "running", "description": "x", "command": "sleep 20; echo two > garden/notes.txt"}]}
+{"session_id": "252ded23-acb7-421a-b304-26a06276f223", "prompt_id": "e8c7c927-c3a8-465c-9842-6d8b702c1ea3", "hook_event_name": "SessionEnd", "reason": "clear"}
+{"session_id": "ad715c9f-91f7-4b2f-90b7-6d8cced686c1", "hook_event_name": "SessionStart", "source": "clear"}
+{"session_id": "ad715c9f-91f7-4b2f-90b7-6d8cced686c1", "prompt_id": "b664d172-7538-44fa-9e06-2146964849f8", "hook_event_name": "UserPromptSubmit"}
+{"session_id": "ad715c9f-91f7-4b2f-90b7-6d8cced686c1", "prompt_id": "b664d172-7538-44fa-9e06-2146964849f8", "hook_event_name": "Stop", "stop_hook_active": false, "background_tasks": []}
+{"session_id": "ad715c9f-91f7-4b2f-90b7-6d8cced686c1", "prompt_id": "b664d172-7538-44fa-9e06-2146964849f8", "hook_event_name": "SessionEnd", "reason": "other"}

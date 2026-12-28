@@ -1058,12 +1058,18 @@ def test_every_word_of_a_long_command_is_looked_at(yard):
     assert garden.read("plan.py") == "plan 1\n"
 
 
-def edit(folder, name, text, session="one", key="p1", tool="Write", late=lambda: None, **given) -> None:
-    """A call of a file tool: the event, then what the tool does."""
-    folder.hook("PreToolUse", session, key, tool_name=tool,
-                tool_input={"file_path": str(folder.top / name), **(given or {"content": text})})
-    late()
-    folder.write(name, text)
+def edit(folder, name, text, session="one", key="p1", tool="Write", done=True, **given) -> None:
+    """A call of a file tool: the event, what the tool does, and the event after it, which only a call that worked has."""
+    edit.count += 1
+    call = {"tool_name": tool, "tool_use_id": f"toolu_{edit.count}",
+            "tool_input": {"file_path": str(folder.top / name), **(given or {"content": text})}}
+    folder.hook("PreToolUse", session, key, **call)
+    if done:
+        folder.write(name, text)
+        folder.hook("PostToolUse", session, key, tool_response={}, **call)
+
+
+edit.count = 0
 
 
 @pytest.fixture
@@ -1086,11 +1092,70 @@ def test_own_edits_are_taken_back_whoever_else_is_there(busy):
     assert busy.picture()["files"] == before
 
 
-def test_edit_that_was_not_carried_out(busy):
-    busy.hook("PreToolUse", "one", tool_name="Write", tool_input={"file_path": str(busy.top / "plan.py"), "content": "denied"})
+def test_edit_that_was_refused_proves_nothing(busy):
+    """Claude Code reports nothing more about a refused call; here the other session makes the same change."""
+    given = {"old_string": "plan 1", "new_string": "plan 2"}
+    edit(busy, "plan.py", "plan 2\n", tool="Edit", done=False, **given)
+    edit(busy, "plan.py", "plan 2\n", "two", tool="Edit", **given)
+    busy.hook("Stop", "one")
+    assert blocked(busy) == {"plan.py"}
+
+
+def test_refused_edit_does_not_spoil_the_others(busy):
+    edit(busy, "plan.py", "denied\n", done=False)
     edit(busy, "plan.py", "allowed\n")
+    edit(busy, "plan.py", "denied\n", done=False)
     busy.hook("Stop", "one")
     assert blocked(busy) == set()
+
+
+def test_only_the_last_edit_counts_as_the_end(busy):
+    edit(busy, "plan.py", "one\n")
+    edit(busy, "plan.py", "one again\n")
+    edit(busy, "plan.py", "one\n", "two")
+    busy.hook("Stop", "one")
+    assert blocked(busy) == {"plan.py"}
+
+
+def through_a_link(g):
+    (g.top / "way.py").symlink_to("plan.py")
+    edit(g, "way.py", "one\n", done=False)
+    (g.top / "way.py").unlink()  # a tool that puts a file in the place of the link
+    g.write("way.py", "one\n")
+
+
+@pytest.mark.parametrize("before, happens, held", [
+    ("x=1\n", lambda g: (edit(g, "m.py", "x=2\n"), g.write("m.py", "x = 2\n")), "m.py"),  # a formatter after the edit
+    ("a\r\nb\n", lambda g: (edit(g, "m.py", "c\r\nb\n", tool="Edit", old_string="a", new_string="c")), "m.py"),  # mixed line ends
+    ("caf\u00e9 1\n".encode("latin-1"),
+     lambda g: edit(g, "m.py", "caf\u00e9 2\n".encode("latin-1"), tool="Edit", old_string="1", new_string="2"), "m.py"),
+    ("a 1\n".encode("utf-16"), lambda g: edit(g, "m.py", "a 2\n".encode("utf-16"), tool="Edit", old_string="1", new_string="2"), "m.py"),
+    ("x\n", through_a_link, "way.py"),
+    ("x\n", lambda g: (edit(g, "m.py", "y\n"), g.sh("mv m.py n.py")), "n.py")],
+    ids=["formatter", "line ends", "latin-1", "utf-16", "link", "rename"])
+def test_a_wrong_guess_about_an_edit_holds_the_file_back(garden, before, happens, held):
+    garden.write("m.py", before)
+    garden.hook("UserPromptSubmit", "two")
+    garden.hook("UserPromptSubmit", "one")
+    happens(garden)
+    garden.hook("Stop", "one")
+    assert held in blocked(garden)
+
+
+@pytest.mark.parametrize("mine", [True, False])
+def test_unsaved_turn_holds_back_what_changed_meanwhile(garden, mine):
+    """Of another session, or a later one of this session whose own end is missing."""
+    garden.hook("UserPromptSubmit", "one")
+    garden.write("plan.py", "one\n")
+    garden.hook("UserPromptSubmit", "three")  # a save point between
+    garden.hook("Stop", "three")
+    undo_store(garden, garden).joinpath("missed").mkdir()
+    (undo_store(garden, garden) / "missed/1.json").write_text(
+        json.dumps({"time": time.time(), "session": "one" if mine else "two", "kind": "blind"}))
+    garden.write("notes.txt", "?\n")
+    if not mine:
+        garden.hook("Stop", "one")
+    assert blocked(garden) == {"notes.txt"}
 
 
 @pytest.mark.parametrize("late, after", [
@@ -1116,13 +1181,39 @@ def test_edit_of_what_a_shell_command_wrote(busy):
     assert blocked(busy) == {"notes.txt"}
 
 
-def replay(folder, name: str, session: str) -> None:
-    """Events that Claude Code 2.1.358 sent, from a folder above the repository."""
-    for line in (Path(__file__).parent / f"fixtures/undo_events/{name}.jsonl").read_text().splitlines():
+def replay(folder, name: str, *sessions: str, first=0, last=None) -> None:
+    """Events that Claude Code 2.1.358 sent, from a folder above the repository. The recording's sessions get these names."""
+    names: dict[str, str] = {}
+    raw = (Path(__file__).parent / f"fixtures/undo_events/{name}.jsonl").read_text().replace("YARD", str(folder.top.parent))
+    for number, line in enumerate(raw.splitlines()):
         event = json.loads(line)
-        kind, key = event.pop("hook_event_name"), event.pop("prompt_id", "")
-        event.pop("session_id")
-        folder.hook(kind, session, key, folder.top.parent, **({"tool": 0} if kind == "UserPromptSubmit" else {}), **event)
+        kind, key, session = event.pop("hook_event_name"), event.pop("prompt_id", ""), event.pop("session_id")
+        session = names.setdefault(session, sessions[min(len(names), len(sessions) - 1)])
+        if number >= first and (last is None or number < last):
+            folder.hook(kind, session, key, folder.top.parent, **({"tool": 0} if kind == "UserPromptSubmit" else {}), **event)
+
+
+def test_recorded_edit_that_was_refused(garden):
+    replay(garden, "EDDENY", "one", last=5)
+    garden.hook("UserPromptSubmit", "two", tool=0)
+    edit(garden, "plan.py", "plan 2\n", "two", tool="Edit", old_string="plan 1", new_string="plan 2")
+    replay(garden, "EDDENY", "one", first=5)
+    assert blocked(garden) == {"plan.py"}
+
+
+def test_recorded_clear_does_not_end_background_work(garden):
+    replay(garden, "CLEAR", "two", "three")
+    garden.turn("echo two > notes.txt", "one")
+    assert blocked(garden) == {"notes.txt"}
+
+
+@pytest.mark.parametrize("reason, ended", [("other", True), ("prompt_input_exit", True), ("clear", False), ("resume", False),
+                                           ("logout", False), ("", False)])
+def test_reasons_that_end_background_work(garden, reason, ended):
+    replay(garden, "BGLONGterm", "two", last=4)
+    garden.hook("SessionEnd", "two", reason=reason)
+    garden.turn("echo two > notes.txt", "one")
+    assert blocked(garden) == (set() if ended else {"notes.txt"})
 
 
 @pytest.mark.parametrize("name, ended", [
@@ -1136,16 +1227,14 @@ def test_recorded_sessions_are_closed_when_they_end(garden, name, ended):
 
 @pytest.mark.parametrize("name, lines, busy", [("BGSH", 4, True), ("BGAG", 6, True), ("BGAG", 7, False), ("BGAG", 9, False),
                                                ("BGAGSLOWintnext", 7, True), ("BGAGSLOWintnext", 8, False)])
-def test_recorded_sessions_while_they_run(garden, tmp_path, monkeypatch, name, lines, busy):
-    real = Path.read_text
-    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: "\n".join(real(self, *a, **k).splitlines()[:lines]))
-    replay(garden, name, "two")
-    monkeypatch.undo()
+def test_recorded_sessions_while_they_run(garden, name, lines, busy):
+    replay(garden, name, "two", last=lines)
     garden.turn("echo one > plan.py", "one")
     assert blocked(garden) == ({"plan.py"} if busy else set())
 
 
-@pytest.mark.parametrize("seed", range(int(os.environ.get("UNDO_HISTORIES", "8"))))
+# 50 and 104 are histories in which a refused edit was once taken for the session's own.
+@pytest.mark.parametrize("seed", [*range(int(os.environ.get("UNDO_HISTORIES", "6"))), 50, 104])
 def test_random_histories(tmp_path, seed):
     """No undo takes back what another session wrote. `python undo_histories.py` runs more and counts what is held back."""
     from undo_histories import history
@@ -1221,7 +1310,7 @@ def test_switch_there_and_back_is_byte_exact(person, tmp_path, text):
         file.write_bytes(text.encode())
         file.chmod(0o640)
     assert undo.main(["switch", "on", "--checkout", person.lasting]) == 0
-    for file, count in zip(files, (8, 6)):
+    for file, count in zip(files, (9, 6)):
         after, before = json.loads(file.read_bytes()), json.loads(text)
         ours = {e: g[-1] for e, g in after["hooks"].items() if g and person.own(g[-1])}
         assert len(ours) == count and stat.S_IMODE(file.stat().st_mode) == 0o640
@@ -1263,7 +1352,7 @@ def test_switch_needs_a_person_and_a_dry_run_changes_nothing(tmp_path):
     (tmp_path / ".claude/settings.json").write_text('{"secret": "s3"}')
     checkout = str(SCRIPTS.parent)
     done = switch(tmp_path, "on", "--dry-run", "--checkout", checkout)
-    assert done.returncode == 0 and done.stdout.count("\n  + ") == 8 and "s3" not in done.stdout and "Codex: not set up here" in done.stdout
+    assert done.returncode == 0 and done.stdout.count("\n  + ") == 9 and "s3" not in done.stdout and "Codex: not set up here" in done.stdout
     said = switch(tmp_path, "on", "--checkout", checkout).stderr
     assert "terminal" in said or "the process" in said  # an agent may be running this test
     assert "marked as an agent's" in switch(tmp_path, "on", "--checkout", checkout, CLAUDECODE="1").stderr

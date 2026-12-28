@@ -22,6 +22,7 @@ OURS = re.compile(r"python3 -SE (?:'[^']*|[^\s';|&]*)/scripts/turn_undo/(?:hook|
 TOOLS = {
     "claude": ("Claude Code", "CLAUDE_CONFIG_DIR", ".claude", "settings.json",
                {"UserPromptSubmit": "", "PreToolUse": "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|mcp__.*",
+                "PostToolUse": "Edit|Write|MultiEdit",
                 "Stop": "", "StopFailure": "", "Interrupt": "", "SubagentStart": "", "SubagentStop": "",
                 "SessionEnd": ""}),
     "codex": ("Codex", "CODEX_HOME", ".codex", "hooks.json",
