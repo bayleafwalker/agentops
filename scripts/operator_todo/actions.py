@@ -206,6 +206,7 @@ class Config:
     store_repo: str = "agentops"
     default_item: int | None = None
     profile: str = ""
+    ledger: Path | None = None  # the folder of the audit ledger that keeps what came of the entries
 
     @staticmethod
     def path() -> Path:
@@ -222,17 +223,18 @@ class Config:
             return cls(remotes=_own_account(), workspace=_main_checkout().parent)
         except (OSError, ValueError):
             raise ActionError(f"the settings file {path} cannot be read as JSON") from None
-        fields = {"schema", "remotes", "workspace", "store_repo", "default_item", "profile"}
+        fields = {"schema", "remotes", "workspace", "store_repo", "default_item", "profile", "ledger"}
         if (not isinstance(doc, dict) or doc.get("schema") != CONFIG_SCHEMA or set(doc) - fields
                 or not isinstance(doc.get("remotes", []), list)
                 or any(not isinstance(r, str) or not re.fullmatch(r"\S+[/:]", r) for r in doc.get("remotes", []))
                 or type(doc.get("default_item", 1)) is not int
-                or any(not isinstance(doc.get(k, ""), str) for k in ("workspace", "store_repo", "profile"))):
+                or any(not isinstance(doc.get(k, ""), str) for k in ("workspace", "store_repo", "profile", "ledger"))):
             raise ActionError(f"the settings file {path} is not a valid {CONFIG_SCHEMA}; "
                               "each of remotes must end with / or :")
         return cls(remotes=doc.get("remotes", []), workspace=Path(doc.get("workspace") or ROOT.parent).expanduser(),
                    store_repo=doc.get("store_repo") or "agentops", default_item=doc.get("default_item"),
-                   profile=str(Path(doc["profile"]).expanduser()) if doc.get("profile") else "")
+                   profile=str(Path(doc["profile"]).expanduser()) if doc.get("profile") else "",
+                   ledger=Path(doc["ledger"]).expanduser() if doc.get("ledger") else None)
 
 
 def _git(*args: str, cwd: Path | None = None, timeout: int = 60) -> bytes:

@@ -3,7 +3,7 @@
 The owner (Sprintctl) keeps a closed `operator-request/v1` packet. An entry uses its
 fields as they are meant (reason, preconditions, verification, recovery) and keeps the
 few extra facts as JSON in the `do` step. Three kinds of step carry the history:
-`do` (attempts), `ask` (questions) and `skip` (not going to be done).
+`do` (attempts, and what is left when only a part was done), `ask` (questions) and `skip` (not going to be done).
 """
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ from typing import Any
 from . import origin, settled, shell, text
 
 VERSION = "agentops-todo/1"
-KINDS = {"hands": "perform", "sign": "authorize", "decide": "decide", "sign-in": "perform", "look": "perform"}
+KINDS = {"hands": "perform", "sign": "authorize", "decide": "decide", "sign-in": "perform", "look": "perform",
+         "session": "perform"}
 KEY = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,58})[a-z0-9]")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 ACTION_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -28,13 +29,17 @@ STEP_LIMITS = {"expect": 400, "expect_match": 200, "if_wrong": 400}
 _USUAL = dict.fromkeys(("USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "EDITOR", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR",
                         "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"), "")
 _NOTHING = "See step do."
+PARTLY = "Partly done. "
+LEFT = "Left to do: "
+NOT_CHECKED = "Its author raised it and checked nothing."
+NO_WAY_BACK = "The entry itself changes nothing."
 _RUN_MARK = "\n$ "
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 QUICK = 10  # minutes
 _PLACEHOLDER = re.compile(r"\s*<[^<>]+>\s*")
 _FIELDS = {
     "key", "title", "why", "kind", "minutes", "waiting", "items", "by", "where", "action", "steps", "options",
-    "precondition", "expected", "check", "way_back", "fresh_days", "done_when", "no_routine",
+    "precondition", "expected", "check", "way_back", "fresh_days", "done_when", "no_routine", "ready", "open",
     # Notes that a prepared file may carry; they are not sent.
     "action_hint", "source",
 }
@@ -42,6 +47,13 @@ _FIELDS = {
 
 def example(form: str = "steps") -> dict[str, Any]:
     """An entry to fill in. Every `<...>` is refused until its author has replaced it."""
+    if form == "session":
+        return {"key": "<a-short-name>", "title": "<the subject, in one line>", "kind": "session", "minutes": 45,
+                "why": "<why it needs the user and not an agent>", "waiting": "<what waits on this>",
+                "ready": "<what to have at hand or read before; or: Nothing>",
+                "expected": "<what a good end looks like>",
+                "open": "<one command that opens the right agent session or place; leave open out if there is none>",
+                "where": {"host": "-", "directory": "-"}}
     doc: dict[str, Any] = {
         "key": "<a-short-name>", "title": "<what to do, in one line>",
         "why": "<why only the user can do this, and what it is for>",
@@ -102,6 +114,8 @@ class Entry:
     fresh_days: int = 14
     done_when: list[dict[str, Any]] = field(default_factory=list)
     no_routine: str = ""
+    ready: str = ""  # for a session: what to have at hand
+    open: str = ""  # for a session: the command that opens the right place
     again: str = ""
     answers: list[dict[str, Any]] = field(default_factory=list)
     # From the owner's record, not from the author:
@@ -124,6 +138,14 @@ class Entry:
     begun: bool = False  # whether the user has begun with its steps; also true when back at the first one
     number: int = 0  # its place in the list on the screen, kept while that list is open
     started: str = ""  # when an attempt began that has no result yet
+    do_status: str = ""
+    left: dict[str, Any] | None = None  # what the user said is left, when only a part was done
+
+    @property
+    def commands(self) -> list[tuple[int, str]]:
+        """The commands to use, each with the number of its step; the one that opens a session has 0."""
+        return ([(0, self.open)] if self.open else []) + [
+            (number, step["run"]) for number, step in enumerate(self.steps, 1) if step.get("run")]
 
     @property
     def open_question(self) -> dict[str, Any] | None:
@@ -158,6 +180,11 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
     if not isinstance(doc, dict):
         raise EntryError(["the entry must be a JSON object"])
     blanks: list[str] = []
+    sitting = doc.get("kind") == "session"
+    if sitting and not stored:  # it may be vague, so only what the user needs to sit down is asked for
+        doc = {"where": {"host": "-", "directory": "-"}, "way_back": NO_WAY_BACK, "done_when": {
+                   "cannot_check": "Only the user can say when this is finished."},
+               "precondition": {"check": NOT_CHECKED, "result": "-", "checked_at": text.stamp(at)}, **doc}
     extra = sorted(str(k) for k in set(doc) - _FIELDS)
     if extra:
         problems.append("unknown fields: " + ", ".join(text.clean(e) + alike(e, _FIELDS) for e in extra))
@@ -185,7 +212,19 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
         problems.append("`title` must be one line")
     why = words(doc, "why", 300, "`why` is missing: say why only the user can do this and what it is for")
     waiting = words(doc, "waiting", 200, "`waiting` is missing: say what waits on this")
-    expected = words(doc, "expected", 1000, "`expected` is missing: say what the user sees when it worked")
+    expected = words(doc, "expected", 1000, "`expected` is missing: say " + (
+        "what a good end looks like" if sitting else "what the user sees when it worked"))
+    ready = words(doc, "ready", 600, "`ready` is missing: say what the user should have at hand, or: Nothing") if sitting else ""
+    opens = words(doc, "open", 1500) if sitting and doc.get("open") else ""
+    if sitting:
+        if "\n" in opens:
+            problems.append("`open` must be one command on one line")
+        held = [name for name in ("steps", "action", "options", "check") if doc.get(name)]
+        if held:
+            problems.append(f"a session has no {' or '.join(f'`{name}`' for name in held)}: put what to prepare in `ready`, and the "
+                            "one command that opens the right place in `open`")
+    elif doc.get("ready") or doc.get("open"):
+        problems.append('only an entry of the kind "session" has `ready` and `open`')
     way_back = words(doc, "way_back", 1000,
                      "`way_back` is missing: say how to undo it, or that it cannot be undone")
     kind = doc.get("kind")
@@ -259,8 +298,9 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
             problems.append("a decision cannot have an `action`")
     elif options:
         problems.append("only a decision has `options`")
-    elif not doc.get("action") and not doc.get("steps"):
-        problems.append("give a reviewed `action` or the `steps` to do by hand")
+    elif not doc.get("action") and not doc.get("steps") and not sitting:
+        problems.append("give a reviewed `action` or the `steps` to do by hand; something to sit down for without steps "
+                        "is an entry of the kind \"session\"")
     check = words(doc, "check", 1000) if doc.get("check") else ""
     done_when: list[dict[str, Any]] = []
     if "done_when" in doc:
@@ -272,7 +312,7 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
         problems.append("`done_when` is missing: say how a program can see that this is settled, so that the user does "
                         f"not get it when it is already done. Its forms, or a list of them that must all hold: {settled.FORMS}")
     no_routine = words(doc, "no_routine", 300) if doc.get("no_routine") else ""
-    if not no_routine and kind != "decide" and not stored:
+    if not no_routine and kind not in ("decide", "session") and not stored:
         problems.append("`no_routine` is missing: look for a timer, backup or other routine that already does this, and "
                         "write what you looked at, such as \"The nightly backup job copies only the photos.\"")
     if problems:
@@ -280,7 +320,7 @@ def from_input(doc: Any, *, at: datetime | None = None, stored: bool = False) ->
     return Entry(key=key, title=title, why=why, kind=kind, minutes=minutes, waiting=waiting, where=where,
                  precondition=precondition, expected=expected, way_back=way_back, items=items, by=by,
                  action=action, steps=steps, options=options, check=check, fresh_days=fresh_days,
-                 done_when=done_when, no_routine=no_routine, blanks=list(dict.fromkeys(blanks)))
+                 done_when=done_when, no_routine=no_routine, ready=ready, open=opens, blanks=list(dict.fromkeys(blanks)))
 
 
 def _rows(value: Any, name: str, required: set[str], optional: set[str], most: int,
@@ -377,7 +417,7 @@ def to_packet(entry: Entry) -> dict[str, Any]:
     meta = {"key": entry.key, "kind": entry.kind, "minutes": entry.minutes, "by": entry.by,
             "action": entry.action, "options": entry.options, "check": entry.check, "again": entry.again,
             "fresh_days": entry.fresh_days}
-    for name in ("done_when", "no_routine", "doubt", "kept", "author"):  # entries without them keep the packet they had
+    for name in ("done_when", "no_routine", "ready", "open", "doubt", "kept", "author"):  # entries without them keep the packet they had
         if getattr(entry, name):
             meta[name] = getattr(entry, name)
     if entry.action:
@@ -385,6 +425,8 @@ def to_packet(entry: Entry) -> dict[str, Any]:
         instruction = f"Reviewed action {entry.action['id']} of {entry.action['repo']}" + (f" with {params}" if params else "")
     elif entry.kind == "decide":
         instruction = "Choose one: " + " / ".join(o["label"] for o in entry.options)
+    elif entry.kind == "session":
+        instruction = "Sit down for this."
     else:
         instruction = "Do the listed steps by hand."
 
@@ -463,7 +505,7 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
                              "checked_at": packet["blocker"]["checked_at"]},
             "expected": do["expected_result"], "way_back": do["recovery"], "fresh_days": meta.get("fresh_days", 14),
             "items": sorted({d["work_item_id"] for d in links}),
-            **{k: meta[k] for k in ("done_when", "no_routine") if meta.get(k)},
+            **{k: meta[k] for k in ("done_when", "no_routine", "ready", "open") if meta.get(k)},
         }, at=checked, stored=True)
         if meta.get("doubt"):
             entry.doubt = {"reason": text.clean(meta["doubt"]["reason"])[:600],
@@ -506,9 +548,14 @@ def add_history(entry: Entry, events: list[dict[str, Any]], review: str, deferra
             entry.questions.append({"revision": event["revision"], "question": note, "at": event["recorded_at"], "by": by})
         elif details.get("step_id") == "do":
             text.parse_time(event["recorded_at"])
+            entry.do_status = str(details.get("status"))
             entry.started = event["recorded_at"] if details.get("status") == "in-progress" else ""
-            entry.failed = ({"note": note, "at": event["recorded_at"], "by": by}
-                            if details.get("status") in ("blocked", "uncertain") else None)
+            tried = ({"note": note, "at": event["recorded_at"], "by": by}
+                     if details.get("status") in ("blocked", "uncertain") else None)
+            partly = bool(tried) and note.startswith(PARTLY)
+            # What is left stays known while the user goes on with it.
+            entry.left = tried if partly else entry.left
+            entry.failed = None if partly else tried
     if review == "deferred":
         entry.later = str((deferral or {}).get("until", ""))
         text.parse_time(entry.later)
@@ -534,7 +581,8 @@ def as_json(entry: Entry) -> dict[str, Any]:
         "action": entry.action, "steps": entry.steps, "steps_reviewed": False if entry.steps else None,
         "options": entry.options, "precondition": entry.precondition, "expected": entry.expected,
         "way_back": entry.way_back, "again": entry.again or None, "done_when": entry.done_when or None,
-        "no_routine": entry.no_routine or None, "doubt": entry.doubt, "brought_back": entry.kept,
+        "no_routine": entry.no_routine or None, "ready": entry.ready or None, "open": entry.open or None,
+        "partly_done": entry.left and {k: entry.left[k] for k in ("note", "at")}, "doubt": entry.doubt, "brought_back": entry.kept,
         "left_blank": entry.blanks or None,
         "review_by": text.stamp(settled.review_by(entry)),
         "questions": [{"question": q["question"], "at": q["at"],

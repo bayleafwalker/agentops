@@ -104,8 +104,13 @@ class Walk:
         self.term.say(*self.bar(self.total))
         skipped = [str(n) for n in left if str(n) not in failed]
         passed = [f"{self.named(int(n))} ({how})" for n, how in sorted(failed.items(), key=lambda f: int(f[0]))]
+        noted = [f"step {n}: {note}" for n, note in sorted(self.state.get("notes", {}).items(), key=lambda f: int(f[0]))]
         app.skipped = (f" Steps skipped: {', '.join(skipped)}." if skipped else "") + (
-            f" Steps that failed and were passed over: {'; '.join(passed)}." if passed else "")
+            f" Steps that failed and were passed over: {'; '.join(passed)}." if passed else "") + (
+            f"\nThe user's notes: {'; '.join(noted)}" if noted else "")
+        app.facts = {"steps": self.total, **{name: numbers for name, numbers in (
+            ("ran", self.state.get("ran", [])), ("skipped", [int(n) for n in skipped]),
+            ("failed", sorted(map(int, failed)))) if numbers}}
         app.passed_over = bool(passed)
         if app.skipped:
             self.term.say("The record will say:")
@@ -113,7 +118,7 @@ class Walk:
         try:
             return app.decide(self.entry) if self.entry.kind == "decide" else app.by_hand(self.entry)
         finally:
-            app.skipped, app.passed_over = "", False
+            app.skipped, app.passed_over, app.facts = "", False, {}
 
     # One step
 
@@ -158,11 +163,15 @@ class Walk:
                 if why == UNSAFE:
                     rows += ["This was found, but not put in:", *quote(text.clip(self.values[name], 300), width)]
                 rows += text.wrap(f"{why} {YOURSELF}", width) if why else []
-        rows += ["", "You should see"]
-        rows += foreign_rows(step["expect"], width) if step.get("expect") else text.wrap(
-            "Its author did not say." + (" No error is a good sign, not a proof." if command else ""), width)
-        rows += ["Stop and report it if", *(foreign_rows(step["if_wrong"], width) if step.get("if_wrong")
-                                            else text.wrap(STOP, width))]
+        if command or step.get("expect"):
+            rows += ["", "You should see"]
+            rows += foreign_rows(step["expect"], width) if step.get("expect") else text.wrap(
+                "Its author did not say. No error is a good sign, not a proof.", width)
+        if command or step.get("if_wrong"):  # without a command there is no error to look for
+            rows += ["Stop and report it if" if command else "Stop and ask if", *(
+                foreign_rows(step["if_wrong"], width) if step.get("if_wrong") else text.wrap(STOP, width))]
+        note = self.state.get("notes", {}).get(str(at + 1))
+        rows += ["Your note", *quote(note, width)] if note else []
         return rows
 
     def step(self, at: int) -> str:
@@ -184,8 +193,10 @@ class Walk:
             enter = ("it worked, next step" if copied else "fill in the value" if can_run and missing
                      else "run it here" if can_run else "it worked, next step" if command else "done, next step")
             keys = [f"[Enter] {enter}", *(["[r] run it here"] if can_run and copied else []),
-                    *(["[c] copy it"] if command and not odd else []), "[x] something is wrong"]
-            more = ["n skip", *(["p step before"] if at else []), "a ask", "q leave, you go on here later"]
+                    *(["[c] copy it"] if command and not odd else []),
+                    *(["[x] something is wrong"] if command else ["[e] done, with a note", "[w] partly done", "[s] not now"])]
+            more = ["n skip", *(["p step before"] if at else []), "a ask" if command else "a ask, or say what is wrong",
+                    "q leave, you go on here later"]
             foot = ["", *(map(bold, text.wrap(notice, term.width)) if notice else []),
                     *map(bold, text.beside(keys, term.width, "  ")), *map(dim, text.wrap(" / ".join(more), term.width))]
             head = [*map(bold, quote(entry.title, term.width)), *self.bar(at)]
@@ -234,10 +245,25 @@ class Walk:
                         " Press Enter when it worked.") + (
                         "" if whole else " Not all of it is on the screen: read the rest before you use it.")
                     copied = True
-            elif key == "x":
+            elif key == "x" and command:
                 if self.report(at, None, "", command):
                     return "changed"
-            elif key == "a":
+            elif key == "e" and not command:
+                app.page(entry)
+                note = app.typed("Your note for its author, q goes back > ", 300)
+                if note:
+                    self.state["notes"] = {**self.state.get("notes", {}), str(at + 1): " ".join(note.split())}
+                    if self.take(at, None):
+                        return self.next(at, done=True)
+            elif key == "w" and not command:
+                app.page(entry)
+                if app.partly(entry, f"step {at + 1} of {self.total}"):
+                    return "changed"
+            elif key == "s" and not command:
+                app.page(entry)
+                if app.skip(entry):
+                    return "changed"
+            elif key in ("a", "x"):  # without a command, what is wrong is a question about the step
                 app.page(entry)
                 if app.ask(entry, at):
                     return "changed"
@@ -312,6 +338,7 @@ class Walk:
         self.save()
         code, output = app.execute(command, folder, f"Step {at + 1}")
         self.state["running"] = None
+        self.state["ran"] = sorted({*self.state.get("ran", []), at + 1})
         self.save()
         wanted = step.get("expect_match", "")
         found = not wanted or matches(wanted, output)

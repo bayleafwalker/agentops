@@ -5,9 +5,11 @@ neither shows, for example through the service manager, or write past this list.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from . import text
 
@@ -15,6 +17,7 @@ MARKERS = ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "CODEX_
 SESSIONS = {"CLAUDE_CODE_SESSION_ID": "claude", "CODEX_THREAD_ID": "codex"}
 _AGENT = re.compile(r"\.?(claude|codex|opencode)(?!-desktop)(?:[-.].*)?")
 _SIGNED = re.compile(r"\n\[recorded by (user|author|program)(?:: ([^\n\]]*))?\]\Z")
+_FACTS = re.compile(r"\n\[facts: (\{[^\n]*\})\]\Z")
 USER, AUTHOR, PROGRAM = "user", "author", "program"
 
 
@@ -65,8 +68,11 @@ def author(said: dict[str, dict[str, str]], sessions: set[str]) -> str:
     return "session " + text.clean(", ".join(sorted(sessions)[:2]))
 
 
-def signed(note: str, who: str, detail: str = "", room: int = 2048) -> str:
-    """The note with a last line that says who recorded it, and from under which processes."""
+def signed(note: str, who: str, detail: str = "", room: int = 2048, facts: dict[str, Any] | None = None) -> str:
+    """The note with a last line that says who recorded it, and from under which processes.
+
+    `facts` is for programs: what was run and how it was checked, without anything that was typed or printed.
+    """
     if who == USER:
         detail = " < ".join(ancestors())
     detail = re.sub(r"[\[\]\n]", "", detail)
@@ -75,7 +81,19 @@ def signed(note: str, who: str, detail: str = "", room: int = 2048) -> str:
         above = agent_in(detail.split(" < ")) if who == USER else ""
         detail = detail[:100].rpartition(" < ")[0] + (f" < {above}" if above else "") + " < ..."
     line = f"\n[recorded by {who}" + (f": {detail}" if detail else "") + "]"
+    if facts:
+        line = f"\n[facts: {json.dumps(facts, sort_keys=True)}]" + line
     return note[:room - len(line)] + line
+
+
+def facts(note: str) -> dict[str, Any]:
+    """What `signed` was given for programs; empty for a note without it."""
+    signature = _SIGNED.search(note)
+    found = _FACTS.search(note[:signature.start()] if signature else note)
+    try:
+        return json.loads(found[1]) if found else {}
+    except ValueError:
+        return {}
 
 
 def unsign(note: str) -> tuple[str, dict[str, str]]:
@@ -84,7 +102,7 @@ def unsign(note: str) -> tuple[str, dict[str, str]]:
     if not found:
         return note, {"who": "unknown", "detail": "", "agent_above": ""}
     who, detail = found[1], text.clean(found[2] or "")
-    return note[:found.start()], {"who": who, "detail": detail,
+    return _FACTS.sub("", note[:found.start()]), {"who": who, "detail": detail,
                                   "agent_above": agent_in(detail.split(" < ")) if who == USER else ""}
 
 

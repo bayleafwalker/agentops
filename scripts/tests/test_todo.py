@@ -1166,7 +1166,7 @@ def test_a_short_placeholder_is_only_a_word_of_its_own(world, capsys):
         assert filled(command, name) == (command, [name])
         assert world.add(action=None, steps=[{"say": "a", "run": command}]) == 2
         assert "not clear what to replace" in capsys.readouterr().err
-    assert world.add(action=None, steps=[{"say": "a", "run": "ssh -N host N"}]) == 0
+    put(world, support.entry(action=None, steps=[{"say": "a", "run": "ssh -N host N"}]))  # as an older entry may have it
 
 
 def test_the_step_that_prints_a_value_may_set_it_itself(world):

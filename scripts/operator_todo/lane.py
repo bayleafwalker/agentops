@@ -70,7 +70,7 @@ def view_entry(store: Store, entry: Entry, width: int) -> None:
     if entry.action:
         say("[d] do it now: offered as well if the reviewed action can be read from main and has something to run. "
             "That is not looked up here. The user also sees there what the action does.")
-    for key, name in (("enter", "Enter"), ("d", "d"), ("c", "c"), ("h", "h")):
+    for key, name in (("enter", "Enter"), ("d", "d"), ("c", "c"), *(() if entry.kind == "session" else (("h", "h"),))):
         if not any(k.startswith(f"[{name}]") for k in keys) and not (key == "d" and entry.action):
             say(f"[{name}] is not offered: {screen.why_not(entry, key)}")
     if entry.kind == "decide":
@@ -84,8 +84,32 @@ def view_entry(store: Store, entry: Entry, width: int) -> None:
 WHAT = {"decided": "decided", "done": "done", "settled": "settled by a program, not by the user", "dropped": "dropped",
         "delegated": "left to you",
         "withdrawn": "withdrawn", "question": "the user asks, no answer yet", "failed": "a try failed",
+        "partly": "partly done",
         "later": "put off", "doubt": "may no longer be needed",
         "incomplete": "left incomplete, only you can fill it in"}
+
+
+# What its author does next.
+NEXT = {
+    "decided": "carry out what was chosen",
+    "done": "go on with what waited for it",
+    "settled": "go on with what waited for it",
+    "dropped": "do without it; add it again only with a new reason (--again)",
+    "question": 'agentops todo answer {key} "Do this: ..."',
+    "failed": "find out why, correct the entry under the same key, or agentops todo withdraw {key} --reason TEXT",
+    "partly": "do yourself what is left if you can; the rest stays with the user, so do not add it again",
+    "later": "nothing until then",
+    "doubt": "look whether it is still needed: add it again to confirm it, or agentops todo withdraw {key} --reason TEXT",
+    "incomplete": "fill in the blank fields and add it again",
+}
+
+
+def next_step(row: dict[str, Any]) -> str:
+    if row.get("waits_for_you"):
+        return f"agentops todo take {row['key']} \"what you do\""
+    if row.get("waits_for_answer"):
+        return f"correct the entry, or agentops todo answer {row['key']} \"Do this: ...\""
+    return NEXT.get(row["what"], "").replace("{key}", row["key"])
 
 
 def since(answer: str) -> datetime | None:
@@ -127,6 +151,8 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
         if entry.failed and text.parse_time(entry.failed["at"]) >= start:
             row(entry, sessions, "failed", entry.failed["at"], entry.failed["note"], entry.failed["by"],
                 exit_status=status(entry.failed["note"]))
+        if entry.left and text.parse_time(entry.left["at"]) >= start:
+            row(entry, sessions, "partly", entry.left["at"], entry.left["note"], entry.left["by"])
         if entry.later:
             row(entry, sessions, "later", "", "", None, until=entry.later)
         if entry.doubt:
@@ -145,6 +171,8 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
             continue
         row(closed, {d["session_id"] for d in snapshot["dependants"]}, end["kind"], end["at"], end["note"], end["by"],
             **({"waits_for_you": False, **{k: end[k] for k in _LEFT}, "taken": end["taken"]} if end["kind"] == "delegated" else {}))
+    for one in rows:
+        one["next"] = next_step(one) or None
     return sorted(rows, key=lambda r: text.parse_time(r["at"]) if r["at"] else text.now(), reverse=True)
 
 
@@ -173,6 +201,8 @@ def result_lines(rows: list[dict[str, Any]], width: int) -> list[str]:
             lines += text.wrap(f"  recorded by {origin.words(row['by'])}", width)
         elif row["what"] == "later":
             lines += text.wrap("  who chose the day is not kept; only the user's list offers it", width)
+        if row["next"] and "waits_for_you" not in row:
+            lines += text.wrap(f"  next: {row['next']}", width)
         lines.append("")
     asked = needless(rows)
     if asked:

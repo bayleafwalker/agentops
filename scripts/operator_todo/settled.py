@@ -36,7 +36,7 @@ _REPO = r"(?:github|forgejo):[A-Za-z0-9_][\w.-]*/[A-Za-z0-9_][\w.-]*"
 _VERSION = r"\d+(?:\.\d+){0,3}"
 _TOOL = r"[a-z0-9][a-z0-9_-]{0,63}"
 _HOST = r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}"
-_USERS_OWN = ("decide", "look", "sign")  # only the user can say that these are done
+_USERS_OWN = ("decide", "look", "sign", "session")  # only the user can say that these are done
 _PROOF = ("release", "installed", "file", "action_check")  # what the step brings about, seen directly
 FORMS = ('{"item_closed": 12}; {"pull_request": "github:owner/name#12"}, with "is": "closed" if closing it is enough; '
          'these two only mark the entry, unless "proves" says why this shows that the step was done; '
@@ -307,7 +307,7 @@ class Verdict:
 
 def busy(entry: Entry) -> bool:
     """The user is in the middle of it, or said that it stays."""
-    return bool(entry.started or entry.failed or entry.open_question or entry.kept or entry.begun)
+    return bool(entry.started or entry.failed or entry.left or entry.open_question or entry.kept or entry.begun)
 
 
 def may_leave(entry: Entry) -> bool:
@@ -421,7 +421,7 @@ def _missing(entry: Entry) -> list[str]:
         found.append(f"The folder {folder} is not here.")
     given: set[str] = set()
     made = False  # a step that makes something may make what a later one needs
-    for step in entry.steps:
+    for step in entry.steps or [{"run": entry.open}]:
         command = step.get("run", "")
         # A value that an earlier step gives is asked for or filled in when the user gets there.
         found += [f"The variable {name[1:]} has no value here." for name in shell.missing(command)

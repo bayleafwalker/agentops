@@ -273,7 +273,7 @@ def test_practice_without_a_terminal_shows_the_pages(world, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "There is no terminal here" in out and "[Enter] start, 2 steps" in out
     assert world.main("practice") == 0 and "Mint (recommended)" in capsys.readouterr().out
-    assert {e.kind for e in practice.examples()} == {"hands", "decide"}
+    assert {e.kind for e in practice.examples()} == {"hands", "decide", "session"}
 
 
 # Not mine to decide
