@@ -253,8 +253,9 @@ def create_scratch_dir(path: Path) -> str:
 
 def sizes(root: Path) -> dict[Path, int]:
     """Apparent-allocation sizes of every entry at depth 1 and 2, one du pass."""
-    proc = subprocess.run(["du", "-a", "--max-depth=2", "--block-size=1", str(root)],
-                          capture_output=True, text=True)
+    # -D: a root that is a link to another disk is measured, not the link.
+    proc = subprocess.run(["du", "-aD", "--max-depth=2", "--block-size=1", str(root)],
+                          capture_output=True, text=True, errors="surrogateescape")
     out: dict[Path, int] = {}
     for line in proc.stdout.splitlines():
         size, _, name = line.partition("\t")
@@ -265,7 +266,8 @@ def sizes(root: Path) -> dict[Path, int]:
 
 def tree_size(path: Path) -> int | None:
     """Allocated size of one tree, following `path` itself when it is a link."""
-    proc = subprocess.run(["du", "-sD", "--block-size=1", str(path)], capture_output=True, text=True)
+    proc = subprocess.run(["du", "-sD", "--block-size=1", str(path)], capture_output=True, text=True,
+                          errors="surrogateescape")
     size = proc.stdout.partition("\t")[0]
     return int(size) if size.isdigit() else None
 
@@ -310,7 +312,8 @@ def repos(dev_root: Path) -> list[Path]:
 
 
 def git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          errors="surrogateescape")
     return proc.stdout if proc.returncode in (0, 1) else ""
 
 
@@ -337,7 +340,7 @@ def worktrees_under(dev_root: Path, base: Path) -> list[dict]:
     # -H: a stored set is reached through its link.
     proc = subprocess.run(["find", "-H", str(base), "(", "-name", ".git", "-type", "d", "-prune", ")",
                            "-o", "(", "-name", ".git", "-type", "f", "-print", ")"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, errors="surrogateescape")
     for line in proc.stdout.splitlines():
         path = Path(line).parent
         if os.path.realpath(path) in found:
@@ -393,7 +396,8 @@ def created(paths: list[str]) -> dict[str, tuple[float, str]]:
     out: dict[str, tuple[float, str]] = {}
     for start in range(0, len(paths), 1000):
         chunk = paths[start:start + 1000]
-        proc = subprocess.run(["stat", "-c", "%W %n", "--", *chunk], capture_output=True, text=True)
+        proc = subprocess.run(["stat", "-c", "%W %n", "--", *chunk], capture_output=True, text=True,
+                              errors="surrogateescape")
         for line in proc.stdout.splitlines():
             birth, _, name = line.partition(" ")
             if birth.isdigit() and int(birth) > 0:
@@ -466,23 +470,34 @@ def append_path_map(root: Path, entry: dict) -> None:
 # ----------------------------------------------------------------- report
 
 def classify(root: Path, dev_root: Path) -> tuple[list[Path], list[tuple[Path, str]]]:
-    """(managed set dirs, [(unmanaged entry, reason)]) at depth 1 and 2."""
+    """(managed set dirs, [(unmanaged entry, reason)]) at depth 1 and 2. A directory that
+    cannot be listed and searched is unmanaged and `unreadable`."""
     repo_names = {p.name for p in repos(dev_root)}
     sets, unmanaged = [], []
+
+    def declared(path: Path) -> bool:
+        return os.path.exists(path / MANIFEST)  # False, not an exception, when it cannot be read
+
+    def unreadable(path: Path) -> bool:
+        return os.path.isdir(path) and not os.access(path, os.R_OK | os.X_OK)
+
     for top in sorted(root.iterdir()) if root.is_dir() else []:
         if top.name in (PATH_MAP,) or top.name.startswith(f".{PATH_MAP}"):
             continue
-        if top.is_dir() and not top.is_symlink() and (top / MANIFEST).exists():
+        if not top.is_symlink() and unreadable(top):
+            unmanaged.append((top, "unreadable"))
+            continue
+        if top.is_dir() and not top.is_symlink() and declared(top):
             sets.append(top)
             continue
         children = sorted(top.iterdir()) if top.is_dir() and not top.is_symlink() else []
-        if top.name in repo_names or any((c / MANIFEST).exists() for c in children if c.is_dir()):
+        if top.name in repo_names or any(declared(c) for c in children if c.is_dir()):
             for child in children:
                 if (child.is_dir() and (not child.is_symlink() or stored(root, child))
-                        and (child / MANIFEST).exists()):
+                        and declared(child)):
                     sets.append(child)
                 else:
-                    unmanaged.append((child, "no manifest"))
+                    unmanaged.append((child, "unreadable" if unreadable(child) else "no manifest"))
         else:
             unmanaged.append((top, "outside the <repo>/<set> layout"))
     return sets, unmanaged
@@ -517,6 +532,9 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
         return wts, summarize_citations([c for c in cited if cites(key, c["target"])])
 
     attention: list[dict] = []
+    if not root.is_dir():  # a mistyped root or an unmounted disk is not a clean tree
+        attention.append({"code": "root-missing", "path": root.name,
+                          "detail": f"{root} is not a directory, so nothing was looked at"})
     set_rows = []
     for path in sets:
         doc, problems = read_manifest(path)
@@ -584,7 +602,10 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
         else:
             unmanaged_total += size
         wts, refs = inside(path) if path.is_dir() else ([], [])
-        if size < list_min and not wts:
+        if reason == "unreadable" and not old:
+            attention.append({"code": "unreadable", "path": rel(root, path),
+                              "detail": "cannot be read, so its size and contents are unknown"})
+        if size < list_min and not wts and reason != "unreadable":
             continue
         when, basis = born[str(path)]
         unmanaged_rows.append({
@@ -607,7 +628,7 @@ def build_report(root: Path, *, list_min: int, attention_bytes: int, exclusive: 
                               "detail": f"registered worktree of {wt['repo']}; move it with "
                                         "`git worktree move` or remove it with `git worktree remove`"})
 
-    dangling = sorted(t for t in {c["target"] for c in cited} if not (dev_root / t).exists()
+    dangling = sorted(t for t in {c["target"] for c in cited} if not os.path.exists(dev_root / t)
                       and not any(cites(old, t) for old in retired))
     return {
         "schema": REPORT_SCHEMA, "root": str(root), "generated_at": iso(now),
@@ -669,7 +690,7 @@ def render_report(doc: dict, limit: int) -> str:
         lines.append(f"citations to missing paths with no path-map answer: {len(doc['dangling_citations'])} "
                      "(--json lists them)")
     lines.append("next: agentops artifacts retire <set> (dry run) | agentops artifacts new --help")
-    return "\n".join(lines)
+    return "\n".join(printable(line) for line in lines)
 
 
 # --------------------------------------------------------------- commands
@@ -1075,6 +1096,11 @@ def cmd_retire(args: argparse.Namespace) -> int:
             raise Refused(f"{key} is a release input whose hashes are still referenced in "
                           f"{', '.join(r['repo'] + ':' + r['file'] for r in held[:5])}; "
                           "name the replacement with --replacement PATH")
+        # A citation by path only is as much a use as a hash: deleting would leave it dead.
+        if refs and args.delete and not args.archive_to and not args.replacement:
+            raise Refused(f"{key} is a release input still cited in "
+                          f"{', '.join(r['repo'] + ':' + r['file'] for r in refs[:5])}; "
+                          "keep it with --archive-to DIR, or name the replacement with --replacement PATH")
         if args.replacement:
             entry["replacement"] = args.replacement
     # Evidence is only ever archived: a citation the scan cannot see (another host, an
@@ -1281,7 +1307,8 @@ def build_parser() -> Parser:
                          "Scratch is deleted. Evidence is archived with --archive-to, never deleted.\n"
                          "A release input is archived, or deleted with --delete. Refuses a set holding\n"
                          "a worktree, a path through a symlink, and a release input whose hashes any\n"
-                         "checkout or worktree still references unless --replacement names its successor.\n"
+                         "checkout or worktree still references unless --replacement names its successor;\n"
+                         "--delete also refuses one that is still cited by path.\n"
                          "--apply appends the answer for the old path to <root>/PATH-MAP.jsonl first.\n\n"
                          "Examples:\n"
                          "  agentops artifacts retire _artifacts/r/frames\n"

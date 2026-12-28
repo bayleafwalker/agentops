@@ -541,3 +541,57 @@ def test_git_markers_and_self_contained_fixtures_are_not_worktrees(dev: Path):
     git(path / "primary", "commit", "-q", "--allow-empty", "-m", "i")
     git(path / "primary", "worktree", "add", "-q", str(path / "linked"))
     assert report(dev)["worktrees_under_root"] == []
+
+
+def test_release_input_cited_only_by_path_is_not_deleted(dev: Path, tmp_path: Path):
+    run(dev, "new", "demo", "pins", "--class", "release-input", "--outcome", "T1", check=True)
+    (dev / "demo" / "pins" / "data").write_text("x")
+    repo = dev.parent / "demo"
+    (repo / "release.md").write_text("release reads _artifacts/demo/pins/data\n")
+    git(repo, "add", "release.md")
+    git(repo, "commit", "-qm", "cite")
+    proc = run(dev, "retire", "_artifacts/demo/pins", "--delete", "--apply")
+    assert proc.returncode == 1 and "release.md" in proc.stderr
+    assert (dev / "demo" / "pins" / "data").exists()
+    run(dev, "retire", "_artifacts/demo/pins", "--delete", "--replacement", "s3://bucket/data", check=True)
+    run(dev, "retire", "_artifacts/demo/pins", "--archive-to", str(tmp_path / "keep"), "--apply", check=True)
+    assert (tmp_path / "keep" / "pins" / "data").read_text() == "x"
+
+
+def test_a_missing_root_is_not_healthy(tmp_path: Path):
+    root = tmp_path / "nope" / "_artifacts"
+    assert run(root, "report", "--check", "--no-exclusive").returncode == 1
+    assert [a["code"] for a in report(root)["attention"]] == ["root-missing"]
+
+
+def test_a_root_that_is_a_link_is_measured(dev: Path, tmp_path: Path):
+    moved = tmp_path / "other-disk"
+    dev.rename(moved)
+    dev.symlink_to(moved)
+    (dev / "legacy").mkdir()
+    (dev / "legacy" / "f").write_bytes(os.urandom(300_000))
+    doc = report(dev, "--unmanaged-list-mib", "0.1", "--unmanaged-attention-gib", "0.0001")
+    assert doc["unmanaged_total_bytes"] >= 300_000
+    assert [a["code"] for a in doc["attention"]] == ["unmanaged-bulk"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+@pytest.mark.parametrize("mode", [0o000, 0o400])
+@pytest.mark.parametrize("where", ["demo/x", "demo", "other"])
+def test_an_unreadable_directory_is_reported_and_does_not_stop_the_report(dev: Path, where: str, mode: int):
+    target = dev / where
+    (target / "inner").mkdir(parents=True)
+    target.chmod(mode)
+    try:
+        doc = report(dev)
+        assert ("unreadable", f"_artifacts/{where}") in {(a["code"], a["path"]) for a in doc["attention"]}
+    finally:
+        target.chmod(0o755)
+
+
+def test_a_file_name_that_is_not_utf8_does_not_stop_the_report(dev: Path):
+    with open(os.fsencode(str(dev)) + b"/caf\xe9", "wb") as handle:
+        handle.write(os.urandom(5000))
+    proc = run(dev, "report", "--no-exclusive", "--unmanaged-list-mib", "0", check=True)
+    assert "_artifacts/caf?" in proc.stdout
+    assert report(dev, "--unmanaged-list-mib", "0")["unmanaged"]

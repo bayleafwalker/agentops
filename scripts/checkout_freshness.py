@@ -14,12 +14,13 @@ For each key repository of the estate this reports, without changing anything:
 A git query that times out is reported as ``timeout``; any other missing value as ``unknown``.
 
 Run it at session start, before planning reads: ``--fetch`` first runs ``git fetch``
-for the upstream remote (``--no-auto-gc --recurse-submodules=no``, ssh in BatchMode),
-which only updates remote-tracking refs and ``FETCH_HEAD``. No command it runs
+for the upstream remote (``--no-auto-gc --recurse-submodules=no --no-tags
+--no-prune-tags``, ssh in BatchMode), which only updates remote-tracking refs and ``FETCH_HEAD``. No command it runs
 touches a working tree, index or local branch. It is advisory, not a hook.
 
 Exit status is 0 unless ``--strict`` is given, in which case it is 1 when any
-available repository's main is behind its upstream or its checkout is dirty.
+available repository's main is behind its upstream, its checkout is dirty, or git could
+not tell (status failed or a query timed out).
 """
 
 from __future__ import annotations
@@ -45,8 +46,9 @@ def git(repo: Path, *args: str, timeout: int = GIT_TIMEOUT,
         extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
            **(extra_env or {})}
+    # errors="replace": `status -z` and error messages carry raw filename bytes.
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                          timeout=timeout, env=env, check=False)
+                          errors="replace", timeout=timeout, env=env, check=False)
 
 
 class GitTimeout(Exception):
@@ -94,19 +96,25 @@ def reflog_time(repo: Path, ref: str) -> int | None:
 def last_fetch(repo: Path, ref: str) -> tuple[str | None, str]:
     """Most recent evidence of a fetch, whichever is newer: the newest reflog entry of
     the remote-tracking ref (written only when a fetch moved it) or the mtime of
-    FETCH_HEAD (rewritten by every fetch of any remote)."""
+    FETCH_HEAD (rewritten by every fetch of any remote). An empty FETCH_HEAD is what a
+    failed fetch leaves behind, so its mtime is not evidence."""
     candidates: list[tuple[float, str]] = []
     stamp = reflog_time(repo, ref)
     if stamp is not None:
         candidates.append((stamp, "reflog"))
     git_dir = out(repo, "rev-parse", "--absolute-git-dir")
     common = out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir") or git_dir
+    failed = False
     for directory in dict.fromkeys(filter(None, (common, git_dir))):
         fetch_head = Path(directory) / "FETCH_HEAD"
         if fetch_head.exists():
-            candidates.append((fetch_head.stat().st_mtime, "FETCH_HEAD"))
+            info = fetch_head.stat()
+            if info.st_size:
+                candidates.append((info.st_mtime, "FETCH_HEAD"))
+            else:
+                failed = True
     if not candidates:
-        return None, "never fetched"
+        return None, "unknown: last fetch failed" if failed else "never fetched"
     when, source = max(candidates)
     return iso(when), source
 
@@ -148,8 +156,9 @@ def run_fetch(repo: Path, remote: str | None) -> str:
         return "skipped: upstream is a local branch"
     env = {} if os.environ.get("GIT_SSH_COMMAND") else {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
     try:
-        result = git(repo, "fetch", "--quiet", "--no-auto-gc", "--recurse-submodules=no", remote,
-                     timeout=FETCH_TIMEOUT, extra_env=env)
+        # No tags: fetch would create local ones, and fetch.pruneTags delete local-only ones.
+        result = git(repo, "fetch", "--quiet", "--no-auto-gc", "--recurse-submodules=no", "--no-tags",
+                     "--no-prune-tags", remote, timeout=FETCH_TIMEOUT, extra_env=env)
     except subprocess.TimeoutExpired:
         return "failed: timeout"
     except OSError as exc:
@@ -225,7 +234,9 @@ def inspect(name: str, repo: Path, fetch: bool) -> dict:
 def stale(report: dict) -> bool:
     if not report.get("available"):
         return False
-    return bool(report.get("main_behind")) or bool(report.get("dirty_tracked"))
+    # What could not be read (status failed, a git timeout) is not known to be current or clean.
+    return (bool(report.get("main_behind")) or report.get("dirty_tracked") != 0
+            or bool(report.get("timeouts")))
 
 
 def cell(value, timed_out: bool = False) -> str:
@@ -261,8 +272,10 @@ def render_markdown(reports: list[dict]) -> str:
             notes.append(f"- {r['repo']}: git timed out on {', '.join(r['timeouts'])}")
     behind = [r["repo"] for r in reports if r.get("main_behind")]
     dirty = [r["repo"] for r in reports if r.get("dirty_tracked")]
+    unread = [r["repo"] for r in reports if r.get("available") and r.get("dirty_tracked") is None]
     lines += ["", f"Behind upstream: {', '.join(behind) or 'none'}. "
-                  f"Dirty tracked: {', '.join(dirty) or 'none'}."]
+                  f"Dirty tracked: {', '.join(dirty) or 'none'}."
+                  + (f" Dirtiness unknown: {', '.join(unread)}." if unread else "")]
     if notes:
         lines += ["", *notes]
     return "\n".join(lines) + "\n"
@@ -296,7 +309,8 @@ def main(argv: list[str] | None = None) -> int:
                              "(updates remote-tracking refs only)")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of Markdown")
     parser.add_argument("--strict", action="store_true",
-                        help="exit 1 if any repo's main is behind upstream or its checkout is dirty")
+                        help="exit 1 if any repo's main is behind upstream, its checkout is dirty "
+                             "or git could not tell")
     args = parser.parse_args(argv)
 
     reports = [inspect(name, path, args.fetch) for name, path in resolve_repos(args.repos, args.base)]

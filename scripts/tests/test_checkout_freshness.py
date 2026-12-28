@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -195,7 +196,8 @@ def test_fetch_is_noninteractive_and_scoped(estate, monkeypatch):
     monkeypatch.setattr(fresh, "git", spy)
     fresh.inspect("repo", clone, fetch=True)
     fetch_args, env = next((a, e) for a, e in calls if a[0] == "fetch")
-    assert fetch_args == ("fetch", "--quiet", "--no-auto-gc", "--recurse-submodules=no", "origin")
+    assert fetch_args == ("fetch", "--quiet", "--no-auto-gc", "--recurse-submodules=no", "--no-tags",
+                          "--no-prune-tags", "origin")
     assert env == {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
 
 
@@ -215,3 +217,46 @@ def test_timeouts_render_as_unknown(estate, monkeypatch):
     text = fresh.render_markdown([report])
     assert "| timeout | timeout | timeout |" in text
     assert "git timed out on status" in text
+
+
+def test_fetch_neither_creates_nor_prunes_local_tags(estate):
+    base, clone = estate
+    sh("tag", "local-only", cwd=clone)
+    sh("config", "fetch.prune", "true", cwd=clone)
+    sh("config", "fetch.pruneTags", "true", cwd=clone)
+    writer = base.parent / "writer"
+    sh("tag", "v1", cwd=writer)
+    sh("push", "origin", "v1", cwd=writer)
+    assert fresh.inspect("repo", clone, fetch=True)["fetch"] == "ok"
+    assert sh("tag", cwd=clone).split() == ["local-only"]
+
+
+def test_a_failed_fetch_is_not_the_last_fetch(estate):
+    base, clone = estate
+    sh("fetch", "-q", cwd=clone)
+    os.utime(clone / ".git" / "FETCH_HEAD", (0, 0))
+    (base.parent / "remote.git").rename(base.parent / "gone.git")
+    now = time.time()
+    report = fresh.inspect("repo", clone, fetch=True)
+    assert report["fetch"].startswith("failed")
+    later = fresh.inspect("repo", clone, fetch=False)
+    for seen in (report, later):
+        assert seen["last_fetch_source"] != "FETCH_HEAD"
+    # What is left is the reflog entry the earlier, successful fetch wrote.
+    assert later["last_fetch_source"] == "reflog"
+    assert later["last_fetch"] <= fresh.iso(now)
+
+
+def test_a_file_name_that_is_not_utf8_does_not_stop_the_report(estate, capsys):
+    _, clone = estate
+    with open(os.fsencode(str(clone)) + b"/caf\xe9", "w"):
+        pass
+    assert fresh.main([str(clone), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["repos"][0]["untracked"] == 1
+
+
+def test_strict_fails_when_status_cannot_be_read(estate, capsys):
+    _, clone = estate
+    (clone / ".git" / "index").write_bytes(b"junk")
+    assert fresh.main([str(clone), "--strict"]) == 1
+    assert "Dirtiness unknown: repo." in capsys.readouterr().out
