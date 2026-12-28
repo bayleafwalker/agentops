@@ -47,7 +47,8 @@ PIECE = re.compile(r"""([A-Za-z0-9._/:=@,+-]+)|'([^'\x00-\x1f]*)'|( +)|(&&|;|\|)
 SILENCED = re.compile(r" 2>/dev/null(?=[ ;|]|$)")
 RANGE = re.compile(r"\d+(,(\d+|\$))?p")
 MAX_EDIT = 2 * 1024 * 1024
-EXITS = {"other", "prompt_input_exit"}  # Claude Code ends, and its background work with it; after /clear that goes on
+EXITS = {"other", "prompt_input_exit"}  # Claude Code ends, and its background work with it, unless the
+# user chose "Move to background and exit", which looks the same here. After /clear it goes on.
 FINISHED = {"completed", "failed", "killed", "stopped"}
 
 

@@ -20,7 +20,7 @@ Can't be taken back (1):
 
 Covered are repositories that the agent's own commands and edits named, from that moment on; what a script changes elsewhere is not seen.
 Never taken back: commits, branches, pushes, messages, databases, running programs, files outside Git working folders and files Git ignores.
-Not seen: what programs detached with & or nohup do later; what goes on after /clear holds others back, but belongs to no turn. Your own edits made during the turn are taken back too.
+Not seen: what goes on after "Move to background and exit", or detached with & or nohup. What goes on after /clear holds others back, but belongs to no turn. Your own edits made during the turn are taken back too.
 
 Put the files back? This can be undone. [y/N] y
 ● took back turn 12: 4 file(s) put back, 1 could not be
@@ -86,6 +86,11 @@ needs a person at a terminal, except for `--dry-run`, `status` and `check`.
 The hooks start from the folder that the `agentops` command leads to, so they follow what is
 checked out there. In Codex, trust the 6 new entries once with `/hooks`; `status` can't see that.
 
+Undo also takes back your own edits made during that turn, and it can't recognise changes by
+programs that go on in the background after a session ends, so read the preview. If you use
+`/clear` while something is running, later undos in that folder may be refused for up to 7
+days; `--only FILE` still works.
+
 An entry looks like this. `|| true` matters: a hook that exits with 2 blocks the prompt or
 the tool call, and Python does that when the file is missing.
 
@@ -123,8 +128,9 @@ To remove everything saved, delete `~/.local/state/agentops/undo`.
 - A turn whose end is missing, after a crash or a failed save, counts as open until that
   session's next recorded end or its `SessionEnd`.
 - A session counts as open after its stop too, while a background command or a subagent of it
-  still runs. Each `Stop` lists what runs, and `SessionEnd` closes the session when Claude Code
-  itself ends (`other`, `prompt_input_exit`). After `/clear`, and in other cases where background
+  still runs. Each `Stop` lists what runs, and `SessionEnd` closes the session when its
+  reason is `other` or `prompt_input_exit`, because background work normally ends with Claude Code.
+  "Move to background and exit" sends `prompt_input_exit` too, although the work goes on: see below. After `/clear`, and in other cases where background
   work may go on, the session stays open until its turns expire if something was running. Background
   commands that only read don't count.
 - A shell command counts as reading, and so not as work in a folder, only if it is one line made
@@ -133,8 +139,9 @@ To remove everything saved, delete `~/.local/state/agentops/undo`.
   joined by `&&`, `;` or `|`. Its words are letters, digits and `. _ / : = @ , + -`, or anything in
   single quotes; `2>/dev/null` is allowed. With a double quote, a comment, a `*` outside quotes,
   another redirection, a second line or anything else it may have written.
-- Not seen: a program detached inside a command (`... &`, `nohup`, `setsid`) and Codex's
-  background commands.
+- Not seen: a program detached inside a command (`... &`, `nohup`, `setsid`), Codex's background
+  commands, and work that goes on after `/exit` with "Move to background and exit". Its session
+  counts as closed, so an undo of another session can take back what it writes.
 - What an agent does after its turn has ended, for example in a background task, is a turn
   of its own from the next tool call on.
 - After an undo that was killed, the next one cleans up. If files are still half exchanged,

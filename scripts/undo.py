@@ -63,7 +63,8 @@ SEALED = "goes through the Git filter"
 NOT_COVERED = ("Covered are repositories that the agent's own commands and edits named, from that moment on; "
                "what a script changes elsewhere is not seen.\nNever taken back: commits, branches, pushes, messages, databases, running programs, "
                "files outside Git working folders and files Git ignores.\n"
-               "Not seen: what programs detached with & or nohup do later; what goes on after /clear holds others back, but belongs to no turn. Your own edits made during the turn are taken back too.")
+               "Not seen: what goes on after \"Move to background and exit\", or detached with & or nohup. What goes on after /clear holds "
+               "others back, but belongs to no turn. Your own edits made during the turn are taken back too.")
 
 SECRET_NAME = re.compile(
     r"""^\.env([-_.].+|rc)?$|\.env$|\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|age|tfvars|tfstate|keytab|ovpn|pkcs12)$|\.tfstate\.

@@ -30,6 +30,13 @@ TOOLS = {
                "SessionEnd": ""})}
 
 
+KNOW = """Good to know:
+  Undo also takes back your own edits made during that turn, and it can't recognise changes by
+  programs that go on in the background after a session ends, so read the preview.
+  If you use /clear while something is running, later undos in that folder may be refused for
+  up to 7 days; --only FILE still works."""
+
+
 class Stop(Exception):
     """A plain reason to change nothing."""
 
@@ -303,6 +310,8 @@ def go(args) -> int:
                 for group in groups:
                     print(f"  {sign} {event}: {json.dumps(group)}")
         print(f"  everything else stays byte for byte ({len(s.text.encode())} -> {len(new.encode())} bytes)")
+    if changes and args.action == "on":
+        print(KNOW)
     if not changes or args.dry_run:
         if changes:
             print("Nothing was changed (--dry-run).")
