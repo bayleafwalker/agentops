@@ -30,6 +30,8 @@ agentops workbench pick                 # rofi menu of the list, opens the choic
   the first row opens the ticked ones, each on the workspace it was on, without
   taking the focus. `--all` skips the menu. If nothing was resumed in the last
   session (a crash, a short start), the ones before it count too, up to three.
+  Codex terminal threads used since that session started, but without a window on
+  record, are listed last and unticked ("no window on record", at most eight).
 - **New.** Folders of the last 30 days' threads, most used first, then the other
   repositories next to them. A typed path works too.
 - **Wrap up.** Lists every agent window with its state. Only those whose agent
@@ -43,9 +45,30 @@ agentops workbench pick                 # rofi menu of the list, opens the choic
 
 A window is matched to its thread by what its hooks reported
 (`$XDG_RUNTIME_DIR/agent-glow-windows.json`), else by the process under it:
-`~/.claude/sessions/<pid>.json`, or the id in `codex resume <id>` and
-`opencode --session <id>`. A Codex or OpenCode window started fresh, without hooks,
-is not matched, so it is neither saved nor focused.
+`~/.claude/sessions/<pid>.json`, or the id in `opencode --session <id>`. An OpenCode
+window started fresh, without hooks, is not matched, so it is neither saved nor focused.
+
+### Codex windows
+
+Since 0.180 the Codex terminal program is only a client; the threads run in a
+detached daemon, whose hooks see no window. A Codex window is therefore matched by
+its title, `<thread name> | <folder>`, among the threads that are loaded: the lock
+files (`~/.codex/thread-writer-locks/`) held open by the daemon, or by the client
+itself with `--no-daemon`. This follows `/new`, `/resume` and a rename. A side chat
+counts as the thread it belongs to. The id on the command line is used only if no
+loaded threads can be seen, and only if the title does not contradict it.
+
+- **Two loaded threads with the same name and folder** cannot be told apart. No
+  thread is chosen for such a window: the menu gets a `?` row (Enter focuses the
+  window), `list` says so on stderr, `presence` reports null for these threads, and the
+  next resume lists them unticked. `/rename` in one of them settles it within a
+  minute. `/fork` causes this too, as a fork keeps the name; it ends when Codex
+  unloads the thread that is no longer shown.
+- **A window without a message** has nothing to resume and is not saved.
+- **Another `[tui].terminal_title`** than the default, without the thread name and the
+  folder, cannot be matched; the `?` row says that the title names no open thread.
+- `wrap` lists matched windows only. It never ticks a Codex window that runs through
+  the daemon, because no report says `done`.
 
 ## What it reads
 
@@ -69,9 +92,9 @@ rows; adding a tool means one adapter, one `RESUME` entry and its fixture test.
 ## Columns
 
 `THREAD` is the `<tool>:<id>` key `open` takes. `ENTRY` says how the thread was
-started: `cli`, `app` (the Codex app), `desktop` (the Claude desktop app),
+started: `cli` (a terminal; for Codex also through its daemon), `app` (the Codex app), `desktop` (the Claude desktop app),
 `-side` when a Claude session was started from another session, `tui`
-(OpenCode). Hidden unless `--hidden`: Codex subagent and guardian threads and
+(OpenCode). Hidden unless `--hidden`: Codex subagent and guardian threads, side chats and
 non-interactive `exec` runs, OpenCode child sessions. Hidden unless
 `--archived`: threads the store marks archived (Codex, OpenCode). A folder that
 no longer exists is shown as `(gone)` and left out of `pick`.

@@ -6,8 +6,11 @@ Not a command of its own. Which thread a terminal window holds comes from, in or
 * ``$XDG_RUNTIME_DIR/agent-glow-windows.json``, where agent-glow (gitops-nixos) keeps
   what each agent's hooks reported: session, state and reason;
 * the process tree under the window: Claude Code's ``~/.claude/sessions/<pid>.json``
-  names the session of a running process, and the command lines of ``codex resume
-  <id>`` and ``opencode --session <id>`` name theirs.
+  names the session of a running process, and the command line of ``opencode --session
+  <id>`` names its own;
+* for Codex, whose hooks and threads live in a daemon away from the window, its title and
+  the threads that are loaded: see workbench_codex.py. A window it cannot tell goes to
+  ``Desk.unsure`` instead of getting a guessed thread.
 
 A report counts only while an agent of its kind still runs under the window: the shell
 it was started from may have moved on to something else.
@@ -52,6 +55,15 @@ class Window:
         return f"{self.tool}:{self.session}"
 
 
+@dataclass
+class Unsure:
+    """A window with a thread in it, but which one cannot be told."""
+    address: str
+    workspace: str
+    candidates: tuple[str, ...]  # thread keys, if it is one of these
+    why: str
+
+
 def hyprctl(env: Mapping[str, str]) -> Callable[..., str]:
     def call(*args: str) -> str:
         proc = subprocess.run(["hyprctl", *args], env=dict(env), text=True, capture_output=True, timeout=10)
@@ -61,6 +73,10 @@ def hyprctl(env: Mapping[str, str]) -> Callable[..., str]:
     return call
 
 
+def asks_approval(title: str) -> bool:
+    return re.match(r"\[ [!.] \] Action Required", title) is not None  # Codex
+
+
 def lua(text: str) -> str:
     """A Lua string literal; every byte escaped, so nothing in it is syntax."""
     return '"' + "".join(f"\\{b:03d}" for b in text.encode()) + '"'
@@ -68,8 +84,10 @@ def lua(text: str) -> str:
 
 class Desk:
     def __init__(self, call: Callable[..., str], runtime: Path, claude: Path, instance: str,
-                 proc: Path = Path("/proc")):
+                 proc: Path = Path("/proc"), codex: Path | None = None):
         self.call, self.runtime, self.claude, self.instance, self.proc = call, runtime, claude, instance, proc
+        self.codex = codex or claude.parent / ".codex"
+        self.unsure: list[Unsure] = []  # as of the last windows()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Desk | None":
@@ -83,7 +101,8 @@ class Desk:
             instance = socks[-1].parent.name
         home = Path(env.get("HOME") or Path.home())
         return cls(hyprctl({**env, "XDG_RUNTIME_DIR": str(runtime), "HYPRLAND_INSTANCE_SIGNATURE": instance}),
-                   runtime, Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude"), instance)
+                   runtime, Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude"), instance,
+                   codex=Path(env.get("CODEX_HOME") or home / ".codex"))
 
     # --- What is open -------------------------------------------------------
 
@@ -102,6 +121,7 @@ class Desk:
         clients = self.clients()
         reported, children, found = self.reported(), self.children(), []
         shared = [c["pid"] for c in clients]
+        look, self.unsure = None, []
         for c in clients:
             report = reported.get(c["address"]) or {}
             agents = list(self.agents_under(c["pid"], children))
@@ -113,11 +133,37 @@ class Desk:
                 continue
             tool, pid, argv = running
             session = report.get("session") or self.session_of(tool, pid, argv)
+            title, workspace = c.get("title") or "", str((c.get("workspace") or {}).get("name", ""))
+            if tool == "codex":
+                look = look or self.look_at_codex()
+                match = look(pid, argv, title, session)
+                if match.why:
+                    self.unsure.append(Unsure(c["address"], workspace,
+                                              tuple(f"codex:{i}" for i in match.candidates), match.why))
+                session = match.session
+                if report.get("session") != session:  # none, or about the thread that was here before
+                    report = {"kind": "need", "reason": "waiting for your approval"} if asks_approval(title) else {}
             if session and SESSION_ID.match(session):
-                found.append(Window(c["address"], c["pid"], str((c.get("workspace") or {}).get("name", "")),
-                                    tool, session, report.get("kind"), report.get("reason"),
-                                    report.get("background") is True, self.in_turn(tool, pid, c.get("title") or "")))
+                found.append(Window(c["address"], c["pid"], workspace, tool, session, report.get("kind"),
+                                    report.get("reason"), report.get("background") is True,
+                                    self.in_turn(tool, pid, title)))
         return found
+
+    def look_at_codex(self) -> Callable:
+        """workbench_codex's match(), except that no trouble with Codex reaches the other windows."""
+        from workbench_codex import Codex, Match
+        codex = Codex(self.codex, self.proc)
+
+        def look(*args) -> Match:
+            try:
+                return codex.match(*args)
+            except Exception as exc:  # noqa: BLE001 - its store and files are not ours and may change
+                return Match(None, (), f"Codex's records cannot be read ({type(exc).__name__})")
+        return look
+
+    def notes(self) -> list[str]:
+        """What to tell the user about the windows of the last look that have no known thread."""
+        return [f"the Codex window on workspace {u.workspace or '?'} has no known thread: {u.why}" for u in self.unsure]
 
     def threads(self) -> dict[str, Window]:
         return {w.key: w for w in self.windows()}
@@ -128,8 +174,10 @@ class Desk:
             open_now = self.threads()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
             return False
+        maybe = {key for u in self.unsure for key in u.candidates}
         for t in threads:
             w = open_now.get(t.key)
+            t.maybe = not w and t.key in maybe
             if w:
                 t.window, t.reason = w.address, w.reason
                 t.says = w.state if w.state in ("working", "need", "done", "parked") else None
