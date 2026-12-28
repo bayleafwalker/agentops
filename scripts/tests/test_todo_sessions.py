@@ -192,6 +192,53 @@ def test_a_note_goes_into_a_decision(world):  # noqa: F811
     assert "step 1: Too strong" in ending(world)["note"] and ending(world)["kind"] == "decided"
 
 
+def noted_at_the_first(world, note="It drips"):  # noqa: F811
+    (entry,) = world.load()
+    world.store.save_walk(entry, {**world.store.walk(entry), "at": 1, "done": [1], "notes": {"1": note}})
+
+
+@pytest.mark.parametrize("author", ["elsewhere", "read-only"])
+def test_a_note_is_found_whoever_corrects_the_entry(world, author, monkeypatch):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "One."}, {"say": "Two."}]) == 0
+    world.store.failed(world.load()[0], "It broke.")
+    noted_at_the_first(world)
+    mine = world.store
+    world.store = type(mine)(world.owner, state_dir=mine.state_dir if author == "read-only" else world.bed.parent / "other")
+    if author == "read-only":
+        monkeypatch.setattr(world.store, "_save", lambda path, doc: None)
+    for say in ("One, corrected.", "One, corrected again."):  # from elsewhere: two new requests, unseen
+        assert world.add(action=None, steps=[{"say": say}]) == 0
+        if say == "One, corrected." and author == "elsewhere":
+            world.store.failed(world.load()[0], "It broke again.")
+    world.store = mine
+    play = opened(world).press("h").until("step 1: It drips").until("on your word?").until("[n] no")
+    play.press("y").until("Press a key").press(" ").until("q quit").press("q")
+    assert play.end() == 0 and "step 1: It drips" in ending(world)["note"]
+
+
+@pytest.mark.parametrize("outcome", ["failed", "done"])
+def test_a_note_that_was_recorded_is_not_new_later(world, outcome):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "One."}, {"say": "Two."}]) == 0
+    noted_at_the_first(world)
+    (entry,) = world.load()
+    if outcome == "failed":
+        world.store.failed(entry, "It broke.")
+    else:  # its file stays, as when the folder cannot be written
+        world.store.done(entry, "Done.", by_user=True)
+    again = [] if outcome == "failed" else ["--again", "It is dry once more."]
+    assert world.add(*again, action=None, steps=[{"say": "One, corrected."}]) == 0
+    (entry,) = world.load()
+    assert entry.steps[0]["say"] == "One, corrected." and world.store.notes(entry) == ""
+
+
+def test_a_note_that_is_too_long_can_be_shortened(world):  # noqa: F811
+    assert world.add(action=None, steps=[{"say": "One."}, {"say": "Two."}]) == 0
+    play = opened(world).press("\r").until("leave").press("e").until("up to 300 characters").until("> ")
+    play.press("n" * 299 + "END\r").until("2 characters too long").until("END").press("\x7f\x7f\r").until("Step 2 of")
+    play.until("leave").press("q").until("q quit").press("q")
+    assert play.end() == 0 and world.store.notes(world.load()[0]) == "step 1: " + "n" * 299 + "E"
+
+
 def with_note(world, note="It drips"):  # noqa: F811
     assert world.add(action=None, steps=[{"say": "One."}, {"say": "Two."}]) == 0
     (entry,) = world.load()
@@ -200,9 +247,9 @@ def with_note(world, note="It drips"):  # noqa: F811
 
 
 def test_a_note_survives_what_its_author_and_programs_do(world):  # noqa: F811
-    entry = with_note(world)
-    world.store.failed(entry, "It broke.")
-    assert "It drips" in world.load()[0].failed["note"]
+    assert world.add(action=None, steps=[{"say": "One."}, {"say": "Two."}]) == 0
+    world.store.failed(world.load()[0], "It broke.")
+    noted_at_the_first(world)
     assert world.add(action=None, steps=[{"say": "One, corrected."}]) == 0  # a new request now
     (entry,) = world.load()
     assert entry.steps[0]["say"] == "One, corrected." and "It drips" in world.store.notes(entry)

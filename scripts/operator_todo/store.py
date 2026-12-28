@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 from collections.abc import Callable
@@ -28,6 +29,7 @@ COULD_HAVE = "The author could have made it without asking. "
 ANOTHER_WAY = "The user has not done this. Find a way without the user, or explain why it needs the user. This approves nothing."
 _REMARK = "\nRemark: "
 NOTES = "\nThe user's notes: "
+REPLACED = "replaced by a corrected version"
 NOTES_ROOM = 780  # characters that the notes at the steps may have together
 QUESTION = 1850  # characters of one question; the server keeps 2048, with the line that says who wrote it
 FOUND_BY_CHECK = "Already done, found by the check of:"
@@ -144,9 +146,13 @@ def _nowhere() -> dict[str, Any]:
     return {"at": 0, "done": [], "values": {}, "failed": {}, "running": None}
 
 
-def _all_notes(walk: dict[str, Any]) -> str:
+def _noted(walk: dict[str, Any]) -> list[str]:
     told = [f"step {n}: {note}" for n, note in sorted((walk.get("notes") or {}).items(), key=lambda row: int(row[0]))]
-    return "; ".join([*([str(walk["earlier"])] if walk.get("earlier") else []), *told])
+    return [*([str(walk["earlier"])] if walk.get("earlier") else []), *told]
+
+
+def _all_notes(walk: dict[str, Any]) -> str:
+    return "; ".join(_noted(walk))
 
 
 def follow(entry: Entry, walk: dict[str, Any]) -> None:
@@ -160,6 +166,7 @@ class Store:
         base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
         self.state_dir = state_dir or Path(base) / "agentops" / "todo"
         self.told: Callable[[], None] = lambda: None  # called after something came of an entry
+        self._over: dict[str, list[str]] = {}  # what was recorded at requests that a later one follows
 
     # Reading
 
@@ -481,12 +488,8 @@ class Store:
             raise StoreError("question-open", "the user asked something about this entry; answer that first")
         # A changed task after a failed attempt or a question is a new request at the owner.
         entry.answers = []
-        notes = self.notes(old)
-        self.withdraw(old, "replaced by a corrected version")
+        self.withdraw(old, REPLACED)
         self._publish(entry, len(history) + 1)
-        if notes:  # what the user noted goes along to the new request
-            entry.request_id = entries.request_id(self.repo, entry.key, len(history) + 1)
-            self.save_walk(entry, {**_nowhere(), "earlier": notes})
         return "replaced"
 
     def _publish(self, entry: Entry, generation: int, packet: dict[str, Any] | None = None) -> None:
@@ -501,7 +504,47 @@ class Store:
     # Where the user is in the steps. It stays on this machine, because it holds values from the output.
 
     def _walk_file(self, entry: Entry) -> Path:
-        return self.state_dir / f"steps-{entry.request_id}.json"
+        return self._steps_file(entry.request_id)
+
+    def _steps_file(self, request_id: str) -> Path:
+        return self.state_dir / f"steps-{request_id}.json"
+
+    def _before(self, entry: Entry) -> str:
+        """What the user noted here at an earlier request of the same key, unless an outcome has it already.
+
+        Looked up by whoever reads: the author may have corrected the entry on another machine.
+        """
+        ids: list[str] = []
+        for generation in range(1, 200):
+            request_id = entries.request_id(self.repo, entry.key, generation)
+            if request_id == entry.request_id:
+                break
+            ids.append(request_id)
+        else:
+            return ""
+        for place in range(len(ids) - 1, -1, -1):
+            try:
+                doc = json.loads(self._steps_file(ids[place]).read_text(encoding="utf-8"))
+                notes = _noted(doc)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+            if notes:
+                recorded = [told for request_id in ids[place:] for told in self._recorded(request_id)]
+                return "; ".join(note for note in notes if not any(
+                    re.search(re.escape(note) + r"(?=; step \d|\n|$)", told) for told in recorded))
+        return ""
+
+    def _recorded(self, request_id: str) -> list[str]:
+        """The user's notes in what was recorded at a request that is over, less its replacement by its author."""
+        if request_id not in self._over:
+            try:
+                events = self._events(request_id)
+            except StoreError:
+                return []  # a note shown twice does less harm than one that is lost
+            said = [str(value) for event in events for value in (event.get("details") or {}).values()]
+            self._over[request_id] = [words.partition(NOTES)[2] for words in said
+                                      if NOTES in words and REPLACED not in words.partition(NOTES)[0]]
+        return self._over[request_id]
 
     def walk(self, entry: Entry) -> dict[str, Any]:
         """The next step (from 0), the numbers of the steps that are done, and the values found so far.
@@ -512,7 +555,12 @@ class Store:
         """
         earlier = ""
         try:
-            doc = json.loads(self._walk_file(entry).read_text(encoding="utf-8"))
+            try:
+                saved = self._walk_file(entry).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                earlier = self._before(entry)
+                raise
+            doc = json.loads(saved)
             earlier = str(doc.get("earlier") or "")
             if doc["steps"] != entries.steps_digest(entry):
                 earlier = _all_notes(doc)

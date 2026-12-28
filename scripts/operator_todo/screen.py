@@ -188,10 +188,11 @@ class Terminal:
             return "quit"
         return _KEYS.get(raw, raw.decode(errors="replace") if raw[:1] != b"\x1b" else "")
 
-    def line(self, prompt: str, *, paste: bool = False) -> str:
+    def line(self, prompt: str, *, paste: bool = False, start: str = "") -> str:
         """Typed text. Only q, Esc, Ctrl-C or Ctrl-D go back, as ""; an empty line asks again.
 
         Enter ends it. With `paste`, a paste may have several lines; Enter after it ends it.
+        `start` is there as if it was just typed.
         """
         fd = sys.stdin.fileno()
         before = termios.tcgetattr(fd)
@@ -200,7 +201,7 @@ class Terminal:
             sys.stdout.write("" if self.simple else "\x1b[?2004h")
             while True:
                 try:
-                    raw = self._typed(fd, prompt, paste)
+                    raw = self._typed(fd, prompt, paste, start)
                 except KeyboardInterrupt:
                     raw = None
                 answer = text.clean(raw or "", multiline=paste).strip()
@@ -216,9 +217,9 @@ class Terminal:
             sys.stdout.flush()
             termios.tcsetattr(fd, termios.TCSANOW, before)
 
-    def _typed(self, fd: int, prompt: str, paste: bool) -> str | None:
+    def _typed(self, fd: int, prompt: str, paste: bool, start: str = "") -> str | None:
         """Read up to Enter and show it; None means go back."""
-        typed, shown = "", codecs.getincrementaldecoder("utf-8")("replace")
+        typed, shown = start, codecs.getincrementaldecoder("utf-8")("replace")
         pasting = False
 
         def write(value: str) -> None:
@@ -234,7 +235,7 @@ class Terminal:
             one, self.ahead = self.ahead[:1], self.ahead[1:]
             return one
 
-        write(prompt)
+        write(prompt + text.clean(start, multiline=True))
         while True:
             one = byte()
             if one in (b"", b"\x04") and not pasting:
@@ -1087,10 +1088,10 @@ class App:
     def typed(self, prompt: str, most: int, *, paste: bool = True) -> str:
         """A few words of the user as they will be kept: without what looks like a secret. "" goes back."""
         words = self.term.line(prompt, paste=paste)
-        if len(words) > most:
-            self.term.say(f"It was not taken: it is longer than {most} characters.")
-            self.term.pause()
-            return ""
+        while len(words) > most:
+            self.term.say(f"It was not taken: it is {len(words) - most} characters too long, of at most {most}.",
+                          "Shorten it: Backspace takes off the end, Ctrl-U all of it. Esc goes back.")
+            words = self.term.line(prompt, paste=paste, start=words)
         return shell.mask(words)
 
     def agree(self, entry: Entry, rows: list[str], yes: str, name: str) -> str | None:

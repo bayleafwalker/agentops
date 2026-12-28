@@ -34,7 +34,7 @@ class Paper(screen.Terminal):
     def key(self, *, fresh: bool = False) -> str:
         raise RuntimeError("a view has no keys")
 
-    def line(self, prompt: str, *, paste: bool = False) -> str:
+    def line(self, prompt: str, *, paste: bool = False, start: str = "") -> str:
         raise RuntimeError("a view has no keys")
 
 

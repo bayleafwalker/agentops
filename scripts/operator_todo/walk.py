@@ -253,7 +253,8 @@ class Walk:
                     notice = "There is no room for another note. Ask with a instead: its author gets that at once."
                     continue
                 app.page(entry)
-                note = app.typed("Your note for its author, q goes back > ", min(room, 300))
+                most = min(room, 300)
+                note = app.typed(f"Your note for its author, up to {most} characters, q goes back > ", most)
                 if note:
                     self.state["notes"] = {**others, str(at + 1): " ".join(note.split())}
                     self.save()
