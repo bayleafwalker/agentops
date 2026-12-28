@@ -192,3 +192,31 @@ def test_malformed_saved_report_exits_2_without_traceback(tmp_path, bad):
 def test_schema_field_only_on_v1_reports():
     assert "schema" not in estate.with_overall({"schema_version": "estate-status/v2", "environments": []})
     assert estate.with_overall({"schema_version": "estate-status/v1", "environments": []})["schema"]
+
+
+@pytest.mark.parametrize("word", ["help", "topics", "version"])
+def test_help_on_a_built_in_word_shows_the_map(word):
+    r = agentops("help", word)
+    assert r.returncode == 0 and "Start here:" in r.stdout
+
+
+@pytest.mark.parametrize("name", ["cli-contract", "check-hook-wiring", "estate-status"])
+def test_topics_accepts_a_topic_it_lists(name):
+    r = agentops("topics", name)
+    assert r.returncode == 0 and name.replace("estate-", "estate ") in r.stdout
+
+
+def test_a_reader_that_closes_the_pipe_early_gets_no_error():
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        r = subprocess.run([str(BIN), "topics", "--all"], stdout=write, stderr=subprocess.PIPE, text=True)
+    finally:
+        os.close(write)
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+def test_a_two_word_command_passes_the_contract_check():
+    r = agentops("cli-contract", "--json", "--command", "estate status", "--", str(BIN))
+    checks = {c["id"]: c["result"] for c in json.loads(r.stdout)["checks"]}
+    assert checks["help.subcommand"] == checks["typo.suggests"] == "pass"

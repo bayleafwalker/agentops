@@ -79,6 +79,7 @@ SKIP_DIRS = frozenset({
 SECRET_NAME_PATTERNS = (
     ".env", ".env.*", "*.env", "*.secret*", "*secret*.json", "*.key", "*.pem", "*.p12",
     "*.pfx", "*.age", "*.token", "*.state", "id_rsa*", "id_ed25519*", "*credentials*",
+    "secrets.*", "*secret*.yaml", "*secret*.yml", "*secret*.toml",
 )
 SCAN_SUFFIXES = frozenset({
     ".py", ".json", ".tsp", ".ts", ".tsx", ".js", ".mjs", ".rs", ".go", ".md",
@@ -308,7 +309,8 @@ def is_reference_only(rel: PurePosixPath) -> bool:
     if any(part in TEST_DIR_NAMES for part in parts):
         return True
     name = rel.name
-    return name.startswith("test_") or name.endswith(("_test.py", ".test.ts", ".spec.ts", "_test.go"))
+    return (name.startswith("test_") or name == "conftest.py" or name.endswith(("_test.py", "_test.go"))
+            or rel.stem.endswith((".test", ".spec")) and rel.suffix in (".ts", ".tsx", ".js", ".mjs"))
 
 
 def schema_id_from_dollar_id(value: str) -> str | None:
@@ -619,8 +621,9 @@ def main(argv: list[str] | None = None) -> int:
                              "for every other root")
     parser.add_argument("--output", type=Path, default=None,
                         help=f"catalog path (default: <agentops>/{DEFAULT_OUTPUT})")
-    parser.add_argument("--stdout", action="store_true", help="print instead of writing")
-    parser.add_argument("--check", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stdout", action="store_true", help="print instead of writing")
+    mode.add_argument("--check", action="store_true",
                         help="exit 1 if the committed catalog differs from regeneration "
                              "(local check; needs the sibling checkouts)")
     parser.add_argument("--date", help="stamp this date in the header (omitted by default)")

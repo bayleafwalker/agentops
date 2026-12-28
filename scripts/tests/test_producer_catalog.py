@@ -1014,3 +1014,21 @@ def test_an_unexpected_failure_is_not_a_fail_on_hit(workspace, tmp_path, monkeyp
     assert producers.main(["query", "--catalog", str(_catalog(workspace)),
                            "--fail-on", "no-instance"]) == 2
     assert "boom" in capsys.readouterr().err
+
+
+def test_a_relative_state_home_is_ignored(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", "state")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert producers.default_catalog() == tmp_path / ".local/state/agentops/producer-catalog.sqlite"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+def test_a_directory_that_cannot_be_searched_does_not_stop_the_build(workspace, tmp_path):
+    validation = _validation_source(tmp_path, EMPTY_VALIDATION)
+    closed = workspace / "_artifacts" / "s"
+    _write(closed / "x.json", {})
+    closed.chmod(0o400)
+    try:
+        assert _main(workspace, validation) == 0
+    finally:
+        closed.chmod(0o755)

@@ -278,3 +278,19 @@ def test_git_root_worktree_mode_skips_untracked_and_ignored(git_sibling):
 def test_bad_ref_argument():
     with pytest.raises(SystemExit, match="NAME=REF"):
         catalog.parse_roots(None, ["no-equals"])
+
+
+@pytest.mark.parametrize("name", ["conftest.py", "src/a.test.tsx", "src/a.test.js", "src/a.spec.js"])
+def test_co_located_tests_only_reference(name):
+    assert catalog.is_reference_only(catalog.PurePosixPath(name))
+
+
+@pytest.mark.parametrize("name", ["secrets.yaml", "secrets.toml", "secrets.py", "app-secrets.yml"])
+def test_common_secret_file_names_are_skipped(name):
+    assert catalog.is_secret_name(name)
+
+
+def test_check_and_stdout_cannot_be_combined(tmp_path):
+    with pytest.raises(SystemExit) as exit_info:
+        catalog.main(["--output", str(tmp_path / "c.md"), "--check", "--stdout"])
+    assert exit_info.value.code == 2

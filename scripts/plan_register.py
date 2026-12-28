@@ -51,7 +51,7 @@ WORK_REF = re.compile(r"\b((?:agentops|vuoro-cloud|vuoro|sprintctl|sovite|appser
 # "not a ruling") come before the words they negate.
 RULES: tuple[tuple[str, str], ...] = (
     (r"\brejected\b", "rejected"),
-    (r"supersed", "superseded"),
+    (r"superseded|supersession", "superseded"),  # not "supersedes X": that plan is the live one
     (r"source[- ]material|observation|measurement|design aid|reference", "reference"),
     (r"not adopted|nothing here is adopted|not a ruling|nothing has been applied", "proposed"),
     (r"propos|draft|candidate|thesis|design only|plan only", "proposed"),
@@ -59,6 +59,11 @@ RULES: tuple[tuple[str, str], ...] = (
     (r"\bready\b|\bactive\b|in progress|(?<!not )\bimplement|\blanded\b|(?<![a-z])current", "active"),
     (r"historical|archived|retired", "archived"),
 )
+# "not accepted", "not yet approved", "unaccepted", "not active", "inactive": the word
+# must not count for what it denies.
+NOT = r"(?:\b(?:not|never)\s+(?:yet\s+)?(?:been\s+)?|\bun-?|\bin-?)"
+UNAPPROVED = re.compile(NOT + r"(?:ratif|accept|adopt|approv|decided)\w*")
+IDLE = re.compile(NOT + r"(?:ready|active|current|implement|landed)\w*")
 
 
 def plan_files(root: Path) -> list[str]:
@@ -107,10 +112,11 @@ def normalise(raw: str | None) -> str | None:
     if not raw:
         return None
     lowered = raw.lower()
+    affirmed = IDLE.sub(" ", UNAPPROVED.sub(" ", lowered))
     for pattern, status in RULES:
-        if re.search(pattern, lowered):
+        if re.search(pattern, affirmed if status in ("accepted", "active") else lowered):
             return status
-    return None
+    return "proposed" if UNAPPROVED.search(lowered) else None
 
 
 def derived_successor(path: Path) -> str | None:

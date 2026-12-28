@@ -83,7 +83,7 @@ def resolve_template_root(manifest, manifest_path):
     skills = manifest.get("skills") if isinstance(manifest, dict) else None
     if isinstance(skills, dict):
         root = skills.get("template_root")
-    if root is None:
+    if not isinstance(root, str):  # absent, or a type the schema check reports
         root = _schema_default_template_root()
     candidate = Path(root)
     if not candidate.is_absolute():
@@ -170,7 +170,8 @@ def _digest_targets(manifest, manifest_path, skipped=None):
     if not isinstance(instruction_set, dict):
         return
     base = Path(manifest_path).parent
-    for source in instruction_set.get("sources") or []:
+    sources = instruction_set.get("sources")
+    for source in sources if isinstance(sources, list) else []:  # else: a schema violation
         if isinstance(source, dict) and isinstance(source.get("path"), str):
             yield (f"instruction_set.sources[{source.get('id')}]", source.get("digest"),
                    base / source["path"], source)
