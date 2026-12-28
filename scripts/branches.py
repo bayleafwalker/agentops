@@ -13,7 +13,8 @@ It covers every repository directly under the dev root and its remote `origin`. 
                  main, or each of its commits has an equal there, or merging it would change nothing;
   is not used    no program or container works in it, nothing installed names it, no open pull
                  request needs it, and it did not change for 3 days;
-  loses nothing  no uncommitted file, no unfinished rebase, no ignored file except caches and builds.
+  loses nothing  no uncommitted file, no unfinished rebase, no ignored file except caches and build
+                 folders (build, dist, bin, ...); those go without a copy, and the report names them.
 
 --apply first writes the commits that main does not have to a Git bundle, then checks every item
 again; a branch that moved stays. Way back, with SAFE the folder that --apply prints:
@@ -57,7 +58,7 @@ LONG_LIVED = {"main", "master", "develop", "gh-pages", "production", "staging", 
 # Ignored files that a removal may delete: caches wherever they are, build output only as a whole folder.
 CACHES = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.ruff_cache|\.mypy_cache|\.hypothesis|\.venv|node_modules)(/|$)"
                     r"|\.py[co]$|\.tsbuildinfo$|(^|/)next-env\.d\.ts$")
-BUILDS = re.compile(r"(^|/)(bin|obj|build|dist|target|\.next|\.astro|\.godot|\.tooling|\.tools|test-results|"
+BUILDS = re.compile(r"(^|/)(bin|obj|build|dist|target|\.next|\.astro|\.godot|\.tooling|\.tools|"
                     r"[^/]+\.egg-info)/$")
 TOOL_STATE = re.compile(r"^\.(auditctl|sprintctl)/[^/]+\.db(-shm|-wal)?$")  # always changing in a main checkout
 UNFINISHED = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
@@ -88,10 +89,14 @@ def run(argv: list[str], stdin: str = "", timeout: float = 120) -> subprocess.Co
         raise Problem(f"{argv[0]}: {exc.strerror}") from None
 
 
+def without_credentials(text: str) -> str:
+    return re.sub(r"//[^/@\s]+@", "//", text)
+
+
 def answer(done: subprocess.CompletedProcess, what: str) -> str:
     if done.returncode:
         said = (done.stderr.strip().splitlines() or ["no message"])[-1]
-        raise Problem(f"{what} failed: " + re.sub(r"//[^/@\s]+@", "//", said)[:200])
+        raise Problem(f"{what} failed: {without_credentials(said)[:200]}")
     return done.stdout
 
 
@@ -158,7 +163,9 @@ def ask_server(repo: Path) -> Server:
     text = git(repo, "ls-remote", "--symref", "origin", "HEAD", "refs/heads/*", "refs/pull/*/head", timeout=60)
     name = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", text, re.M)
     refs = dict(reversed(line.split("\t")) for line in text.splitlines() if not line.startswith("ref:"))
-    heads = {r.removeprefix("refs/heads/"): sha for r, sha in refs.items() if r.startswith("refs/heads/")}
+    aliases = set(re.findall(r"^ref: \S+\t(refs/heads/\S+)$", text, re.M))
+    heads = {r.removeprefix("refs/heads/"): sha for r, sha in refs.items()
+             if r.startswith("refs/heads/") and r not in aliases}
     if not name or name[1] not in heads:
         raise Problem("the server names no main branch")
     return Server(name[1], heads, {int(r.split("/")[2]): sha for r, sha in refs.items() if r.startswith("refs/pull/")})
@@ -276,6 +283,7 @@ class Item:
     tip: str
     why: str
     log: str  # the reflog that goes with it
+    drops: list[str] = field(default_factory=list)  # ignored build folders that go with a worktree
     result: str = ""
 
 
@@ -335,7 +343,7 @@ def checked_out(repo: Path, trees: list[Tree]) -> set[str]:
 
 
 def loose_files(path: Path | str) -> tuple[list[str], list[str]]:
-    """Uncommitted files, and ignored files that are neither cache nor build output."""
+    """Uncommitted files, and all ignored files and folders."""
     changed, ignored = [], []
     for record in filter(None, git(path, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
                                    "--ignored=matching").split("\0")):
@@ -344,7 +352,26 @@ def loose_files(path: Path | str) -> tuple[list[str], list[str]]:
     for line in filter(None, git(path, "ls-files", "-v", "-z").split("\0")):
         if line[0].islower() or line[0] == "S" and os.path.lexists(os.path.join(path, line[2:])):
             changed.append(line[2:])
-    return changed, [f for f in ignored if not CACHES.search(f) and not BUILDS.search(f)]
+    return changed, ignored
+
+
+def cannot_be_rebuilt(path: str, ignored: list[str]) -> list[str]:
+    """The ignored files and folders that are not merely a cache or build output."""
+    def holds_repository(folder: str) -> bool:
+        return any(".git" in dirs + files or "HEAD" in files and {"objects", "refs"} <= set(dirs)
+                   for _, dirs, files in os.walk(os.path.join(path, folder)))
+
+    def in_ignored_folder(entry: str) -> bool:
+        # .artifacts/build/ is no build output when .artifacts/* is ignored: any other name there is ignored too
+        parents = [str(p) for p in Path(entry).parents if str(p) != "."]
+        done = run(["git", "-C", path, "check-ignore", "--no-index", "-z", "--stdin"],
+                   "".join(f"{p}/agentops-probe\0" for p in parents)) if parents else None
+        if done and done.returncode > 1:
+            answer(done, "git check-ignore")
+        return bool(done and done.stdout)
+
+    return [f for f in ignored if not CACHES.search(f) and (not BUILDS.search(f) or in_ignored_folder(f))
+            or f.endswith("/") and holds_repository(f)]
 
 
 def newest(path: Path | str, files: list[str]) -> float:
@@ -361,9 +388,10 @@ def changed_since(path: str, since: float) -> bool:
     def fail(exc: OSError) -> None:
         raise exc
     for where, dirs, files in os.walk(path, onerror=fail):
-        rebuilt = [d for d in dirs if CACHES.search(d) or BUILDS.search(d + "/")]  # large; its own time is enough
-        dirs[:] = [d for d in dirs if d not in rebuilt]
-        if any(os.lstat(os.path.join(where, name)).st_mtime > since for name in files + rebuilt):
+        caches = [d for d in dirs if CACHES.search(d)]  # large; its own time is enough
+        builds = [d for d in dirs if BUILDS.search(d + "/")]
+        dirs[:] = [d for d in dirs if d not in caches]
+        if any(os.lstat(os.path.join(where, name)).st_mtime > since for name in files + caches + builds):
             return True
     return False
 
@@ -381,16 +409,18 @@ def held(tree: Tree, around: Around) -> str | None:
         return "changed recently"
     if any((tree.admin / name).exists() for name in UNFINISHED):
         return "unfinished rebase, merge or bisect"
-    if not os.path.lexists(tree.path):
-        return "its drive may not be mounted" if re.match(r"/(media|mnt|run/media)/", tree.path) else None
-    if around.used is None:
+    if around.used is None:  # then this may be a sandbox, where a folder can be hidden too
         return "programs could not be checked"
     if named(tree.path, around.used):
         return "in use"
+    if not os.path.lexists(tree.path):
+        return "its drive may not be mounted" if re.match(r"/(media|mnt|run/media)/", tree.path) else None
     if os.path.realpath(ask(tree.path, "rev-parse", "--absolute-git-dir") or "/") != os.path.realpath(tree.admin):
         return "its folder is no worktree of this repository"
     if ask(tree.path, "rev-parse", "HEAD") != tree.tip:
         return "moved"
+    if (tree.admin / "modules").exists() or re.search(r"^160000 ", git(tree.path, "ls-files", "-s"), re.M):
+        return "holds a submodule"  # Git refuses to remove it
     try:
         return "changed recently" if changed_since(tree.path, since) else None
     except OSError as exc:
@@ -419,8 +449,11 @@ def look(repo: Path, around: Around) -> Report:
         main = server.heads[server.main]
     else:
         name = next((n for n in ("main", "master") if ask(repo, "rev-parse", "-q", "--verify", f"refs/heads/{n}")), "")
-        if not name:
-            raise Problem("no remote and no main branch")
+        if not name:  # brand new, or it needs a main branch: nothing to compare with
+            report.decide.append({"what": "whole repository", "where": [str(repo)], "notes": [
+                "no remote and no main branch, so nothing in it was judged"],
+                "days": max(0, int((now - (log_of(logs / "HEAD")[0] or (repo / ".git/HEAD").stat().st_mtime)) / DAY))})
+            return report
         main, server = ask(repo, "rev-parse", f"refs/heads/{name}"), Server(name, {}, {})
     if not present(repo, {main}):
         raise Problem("main moved while it was read")
@@ -438,8 +471,14 @@ def look(repo: Path, around: Around) -> Report:
     def stays(name: str) -> bool:
         return name in LONG_LIVED or any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
-    local = dict(reversed(line.split(" ", 1)) for line in
-                 git(repo, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads").splitlines())
+    local, aimed_at = {}, set()  # a symbolic ref is another name for a branch, and no branch of its own
+    for line in git(repo, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2) %(symref:lstrip=2)",
+                    "refs/heads").splitlines():
+        sha, name, target = line.split(" ")
+        if target:
+            aimed_at.add(target)
+        else:
+            local[name] = sha
     trees = trees_of(repo)
     tips = present(repo, {*local.values(), *server.heads.values(), *(t.tip for t in trees)})
     proof = proofs(repo, main, tips, merged)
@@ -484,15 +523,17 @@ def look(repo: Path, around: Around) -> Report:
         else:
             try:
                 changed, ignored = loose_files(tree.path) if exists else ([], [])
+                kept_files = cannot_be_rebuilt(tree.path, ignored) if done else []
             except Problem as exc:
                 report.problems.append(f"{tree.path}: {exc}")
                 continue
             when = max(when, newest(tree.path, changed))
-            if done and not changed and not ignored:
-                report.removable.append(Item("worktree", tree.path, tree.tip, proof[tree.tip], log))
+            if done and not changed and not kept_files:
+                report.removable.append(Item("worktree", tree.path, tree.tip, proof[tree.tip], log,
+                                             [f for f in ignored if BUILDS.search(f)]))
                 leaving.add(tree.path)
             elif done:
-                undecided(what, tree.path, when, ["finished, but holds " + " and ".join(files_text(changed, ignored))],
+                undecided(what, tree.path, when, ["finished, but holds " + " and ".join(files_text(changed, kept_files))],
                           always=when < now - IDLE_DAYS * DAY)
             elif changed or pulls_known and what not in open_heads:
                 undecided(what, tree.path, when, files_text(changed, []), tip=tree.tip)
@@ -515,6 +556,8 @@ def look(repo: Path, around: Around) -> Report:
             report.kept["an open pull request needs it"] += 1
         elif kind == "local" and name in busy:
             report.kept["checked out"] += 1
+        elif kind == "local" and name in aimed_at:
+            report.kept["a symbolic ref names it"] += 1
         elif max(made[tip], log_of(log)[0]) > now - IDLE_DAYS * DAY:
             report.kept["changed recently"] += 1
         else:
@@ -566,8 +609,10 @@ def remove(report: Report, around: Around) -> None:
                 reason = "moved"
             else:
                 reason = held(tree, around)
-                if not reason and item.kind == "worktree" and any(loose_files(item.name)):
-                    reason = "it has new files"
+                if not reason and item.kind == "worktree":
+                    changed, ignored = loose_files(item.name)
+                    if changed or cannot_be_rebuilt(item.name, ignored):
+                        reason = "it has new files"
             if not reason:
                 git(repo, "worktree", "remove", item.name, timeout=300)
             item.result = f"kept: {reason}" if reason else "removed"
@@ -579,7 +624,7 @@ def remove(report: Report, around: Around) -> None:
             item.result = "kept: checked out"
             continue
         try:  # Git deletes it only if it is still at this commit
-            git(repo, "update-ref", "-d", f"refs/heads/{item.name}", item.tip)
+            git(repo, "update-ref", "--no-deref", "-d", f"refs/heads/{item.name}", item.tip)
             ask(repo, "config", "--remove-section", f"branch.{item.name}")
             item.result = "removed"
         except Problem as exc:
@@ -594,7 +639,7 @@ def remove(report: Report, around: Around) -> None:
         for item in part:
             now_at = heads.get(item.name)
             item.result = "removed" if not now_at else "kept: moved" if now_at != item.tip else \
-                "failed: " + " ".join(push.stderr.split())[-200:]
+                "failed: " + " ".join(without_credentials(push.stderr).split())[-200:]
 
 
 def drop_old_copies(folder: Path, now: float) -> None:
@@ -659,6 +704,9 @@ def render(doc: dict) -> str:
     else:
         lines.append("Removable: " + count([i for _, i in items]))
         lines += [f"  {r['repo']}  {count(r['removable'])}" for r in repos if r["removable"]]
+    if builds := [f"{i['name']}: {', '.join(i['drops'])}" for _, i in items
+                  if i["drops"] and i["result"] in ("", "removed")]:
+        lines += ["Ignored build folders that go with these worktrees, without a copy:", *(f"  {b}" for b in builds)]
     kept = sum((Counter(r["kept"]) for r in repos), Counter())
     if kept:
         lines.append(f"In main, but kept for now: {kept.total()} ("

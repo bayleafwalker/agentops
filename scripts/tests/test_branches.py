@@ -245,6 +245,96 @@ def test_programs_that_cannot_be_seen_keep_every_worktree(world, look, monkeypat
     assert not report["demo"]["removable"]
 
 
+def test_only_real_build_output_goes(world, look, capsys):
+    (world.repo / ".gitignore").write_text(".artifacts/*\nbuild/\ntest-results/\n")
+    world.commit(world.repo, "rules")
+    git(world.repo, "push", "-q", "origin", "main")
+    path = finished_tree(world)
+
+    def put(name: str) -> dict:
+        shutil.rmtree(path / name.split("/")[0], ignore_errors=True)
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text("mine\n")
+        for where, _, files in os.walk(path):
+            for entry in ["", *files]:
+                os.utime(os.path.join(where, entry), (LONG_AGO, LONG_AGO))
+        report = look("--apply")
+        shown = decisions(report)["done"]["notes"] if not report["removable"] else []
+        if (path / name.split("/")[0]).exists():
+            shutil.rmtree(path / name.split("/")[0])
+        return shown
+    for name, folder in ((".artifacts/build/receipt.json", ".artifacts/build/"), ("test-results/review.md", "test-results/"),
+                         ("build/nested/.git/config", "build/")):
+        assert put(name) == [f"finished, but holds 1 ignored file(s): {folder}"]
+    (path / "build/deep").mkdir(parents=True)
+    (path / "build/deep/new").write_text("")
+    for folder in ("build", "build/deep"):
+        os.utime(path / folder, (LONG_AGO, LONG_AGO))
+    assert look("--apply")["kept"]["changed recently"] == 1  # by the time of a file inside
+    os.utime(path / "build/deep/new", (LONG_AGO, LONG_AGO))
+    assert look()["removable"][0]["drops"] == ["build/"]
+    branches.main(["--root", str(world.dev)])
+    assert f"without a copy:\n  {path}: build/" in capsys.readouterr().out
+
+
+def test_a_hidden_folder_is_not_a_missing_one_when_programs_cannot_be_seen(world, look, monkeypatch):
+    path = finished_tree(world)
+    path.rename(world.base / "hidden")
+
+    def blind():
+        raise branches.Problem("sandbox")
+    monkeypatch.setattr(branches, "in_use", blind)
+    report = look("--apply")
+    assert not report["removable"] and report["kept"] == {"programs could not be checked": 1, "checked out": 1}
+    assert "done" in git(world.repo, "branch", "--list") and str(path) in git(world.repo, "worktree", "list")
+
+
+def test_a_symbolic_ref_and_its_target_stay(world, look):
+    world.branch("target", "a")
+    world.land("target")
+    git(world.repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+    git(world.repo, "symbolic-ref", "refs/heads/other", "refs/heads/target")
+    git(world.server, "symbolic-ref", "refs/heads/there", "refs/heads/main")
+    before = git(world.repo, "for-each-ref", "refs/heads"), git(world.server, "for-each-ref")
+    report = look("--apply")
+    assert not report["removable"] and report["kept"] == {"a symbolic ref names it": 1}
+    assert before == (git(world.repo, "for-each-ref", "refs/heads"), git(world.server, "for-each-ref"))
+
+
+def test_a_worktree_with_a_submodule_is_kept_not_failed(world, look):
+    tip = git(world.repo, "rev-parse", "HEAD")
+    git(world.repo, "checkout", "-q", "-b", "done")
+    git(world.repo, "update-index", "--add", "--cacheinfo", f"160000,{tip},part")
+    git(world.repo, "commit", "-qm", "submodule")
+    git(world.repo, "checkout", "-q", "main")
+    world.land("done")
+    path = world.tree("done")
+    report = look("--apply")
+    assert world.code == 0 and report["kept"]["holds a submodule"] == 1 and path.exists()
+
+
+def test_a_refused_push_is_a_failure_without_credentials(world, look, monkeypatch):
+    world.branch("done", "a", push=True)
+    world.land("done")
+    git(world.repo, "branch", "-D", "done")
+    real = branches.run
+
+    def refuse(argv, *args, **more):
+        if "push" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "error: failed to push to https://me:s3cret@example.org/r")
+        return real(argv, *args, **more)
+    monkeypatch.setattr(branches, "run", refuse)
+    result = look("--apply")["removable"][0]["result"]
+    assert world.code == 1 and result == "failed: error: failed to push to https://example.org/r"
+
+
+def test_a_brand_new_repository_is_reported_without_a_failure(world, capsys):
+    git(world.base, "init", "-q", "-b", "main", str(world.dev / "new"))
+    report = world.report("--apply", capsys=capsys)
+    assert world.code == 0 and not report["new"]["problems"]
+    assert report["new"]["decide"][0]["notes"] == ["no remote and no main branch, so nothing in it was judged"]
+
+
 def test_a_registration_without_a_folder(world, look):
     world.branch("done", "a")
     world.branch("open", "b")
