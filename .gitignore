@@ -34,9 +34,21 @@ docs/evidence/packets/*.reference.patch
 # the session's working directory, so a publisher writing a different scope -- the
 # Stop hook writes `dev` -- lands it here. Those scopes have no repository to be
 # rooted at (see docs/plans/agentops/operative-position-durability-2026-08-29.md §6),
-# and agentops is not their home. Only _artifacts/agentops/ is tracked.
+# and agentops is not their home. Only the evidence folders below are tracked.
+# Session outputs belong in a declared set outside this checkout (`agentops artifacts new`):
+# until 2026-12-28 they piled up here, 63,000 untracked files in a public repository.
 /_artifacts/*
 !/_artifacts/agentops/
+/_artifacts/agentops/*
+!/_artifacts/agentops/acceptance/
+!/_artifacts/agentops/audit/
+!/_artifacts/agentops/audit-retired-2026-08-26/
+!/_artifacts/agentops/capability/
+!/_artifacts/agentops/hybrid-dispatch/
+!/_artifacts/agentops/model/
+!/_artifacts/agentops/preflight/
+*.db-shm
+*.db-wal
 # Jev score/replay output: derived from recorded decisions or a corpus, reproducible.
 # Recorded routing decisions are durable as dispatch.route.decision events.
 /_artifacts/agentops/jev-shadow/
