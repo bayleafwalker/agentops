@@ -1,0 +1,6 @@
+[shell_environment_policy]
+inherit = "core"
+
+[shell_environment_policy.set]
+SPRINTCTL_BACKEND = "served"
+SPRINTCTL_VUORO_PROFILE = "/projects/dev/agentops/environment-record/profiles/workstation-vuoro-shared.json"
