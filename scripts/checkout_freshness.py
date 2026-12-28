@@ -20,7 +20,8 @@ touches a working tree, index or local branch. It is advisory, not a hook.
 
 Exit status is 0 unless ``--strict`` is given, in which case it is 1 when any
 available repository's main is behind its upstream, its checkout is dirty, or git could
-not tell (status failed or a query timed out).
+not tell (status failed, a query timed out, ``--fetch`` failed, or main has no upstream
+that can be read).
 """
 
 from __future__ import annotations
@@ -83,6 +84,11 @@ def upstream_of_main(repo: Path) -> dict:
         return {"ref": "refs/remotes/origin/main", "name": "origin/main", "remote": "origin",
                 "source": "fallback origin/main"}
     return {"ref": None, "name": None, "remote": None, "source": "no upstream"}
+
+
+def configured_upstream_unread(repo: Path, found: str) -> bool:
+    """main names an upstream branch in its config that could not be resolved."""
+    return found != "main@{upstream}" and out(repo, "config", "--get", "branch.main.merge") is not None
 
 
 def reflog_time(repo: Path, ref: str) -> int | None:
@@ -199,6 +205,8 @@ def inspect(name: str, repo: Path, fetch: bool) -> dict:
     def find_upstream() -> None:
         upstream.update(upstream_of_main(repo))
         report["upstream"], report["upstream_source"] = upstream["name"], upstream["source"]
+        if configured_upstream_unread(repo, upstream["source"]):
+            report["upstream_unread"] = True
 
     def position() -> None:
         has_main = out(repo, "rev-parse", "--verify", "--quiet", "refs/heads/main") is not None
@@ -234,9 +242,17 @@ def inspect(name: str, repo: Path, fetch: bool) -> dict:
 def stale(report: dict) -> bool:
     if not report.get("available"):
         return False
-    # What could not be read (status failed, a git timeout) is not known to be current or clean.
+    # What could not be read (status, upstream, a failed fetch, a git timeout) is not known
+    # to be current or clean.
     return (bool(report.get("main_behind")) or report.get("dirty_tracked") != 0
-            or bool(report.get("timeouts")))
+            or bool(report.get("timeouts")) or report.get("fetch", "").startswith("failed")
+            or behind_unknown(report))
+
+
+def behind_unknown(report: dict) -> bool:
+    """There is a local main, and how far it is behind its own upstream could not be read."""
+    return bool(report.get("available") and (report.get("upstream_unread") or (
+        report.get("main_behind") is None and report.get("last_fetch_source") != "no local main")))
 
 
 def cell(value, timed_out: bool = False) -> str:
@@ -273,9 +289,11 @@ def render_markdown(reports: list[dict]) -> str:
     behind = [r["repo"] for r in reports if r.get("main_behind")]
     dirty = [r["repo"] for r in reports if r.get("dirty_tracked")]
     unread = [r["repo"] for r in reports if r.get("available") and r.get("dirty_tracked") is None]
+    unknown = [r["repo"] for r in reports if behind_unknown(r)]
     lines += ["", f"Behind upstream: {', '.join(behind) or 'none'}. "
                   f"Dirty tracked: {', '.join(dirty) or 'none'}."
-                  + (f" Dirtiness unknown: {', '.join(unread)}." if unread else "")]
+                  + (f" Dirtiness unknown: {', '.join(unread)}." if unread else "")
+                  + (f" Upstream unknown: {', '.join(unknown)}." if unknown else "")]
     if notes:
         lines += ["", *notes]
     return "\n".join(lines) + "\n"
@@ -310,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="emit JSON instead of Markdown")
     parser.add_argument("--strict", action="store_true",
                         help="exit 1 if any repo's main is behind upstream, its checkout is dirty "
-                             "or git could not tell")
+                             "or git could not tell (also: failed fetch, unreadable upstream)")
     args = parser.parse_args(argv)
 
     reports = [inspect(name, path, args.fetch) for name, path in resolve_repos(args.repos, args.base)]

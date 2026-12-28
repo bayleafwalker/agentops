@@ -1887,3 +1887,37 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FetchTagsTests(unittest.TestCase):
+    def test_the_cloud_fetch_keeps_local_only_tags(self):
+        class Recording(estate.Probe):
+            fetched = None
+
+            def run(self, key, argv, **kwargs):
+                if key == "vuoro-cloud.fetch":
+                    Recording.fetched = list(argv)
+                return super().run(key, argv, **kwargs)
+
+        estate.build_report(Recording(replay=FIXTURES), ["vuoro-cloud"], fetch=True)
+        command = Recording.fetched
+        self.assertIsNotNone(command)
+        with tempfile.TemporaryDirectory() as tmp:
+            remote, clone = Path(tmp) / "remote", Path(tmp) / "clone"
+            environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test",
+                           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test"}
+
+            def git(*args):
+                return subprocess.run(["git", *args], check=True, capture_output=True, text=True,
+                                      env=environment).stdout
+
+            git("init", "-q", "-b", "main", str(remote))
+            git("-C", str(remote), "commit", "-qm", "1", "--allow-empty")
+            git("clone", "-q", str(remote), str(clone))
+            git("-C", str(clone), "tag", "local-only")
+            git("-C", str(clone), "config", "fetch.prune", "true")
+            git("-C", str(clone), "config", "fetch.pruneTags", "true")
+            git("-C", str(remote), "tag", "v1")
+            git("-C", str(clone), *command[3:-1], "origin")
+            self.assertEqual(git("-C", str(clone), "tag").split(), ["local-only", "v1"])

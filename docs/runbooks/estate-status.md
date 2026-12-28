@@ -77,7 +77,7 @@ Read-only guarantees:
   workload probe uses `kubectl kustomize` on a private, local copy of the
   verified release tree without cluster access or remote bases.
 - HTTP requests are GET only.
-- `--fetch` updates only remote-tracking refs.
+- `--fetch` updates remote-tracking refs. For vuoro-cloud it also fetches the watched remote's tags into local tags (`--tags`); it never prunes local tags.
 - Redaction happens before anything is printed, returned or recorded. It covers:
   - bearer tokens, `vuo_*` tokens and DSNs;
   - credential `key=value` pairs in URL queries, upper-case env assignments and libpq conninfo;
@@ -280,6 +280,6 @@ For agentops, sprintctl, vuoro, vuoro-cloud, sovite, cred-broker, appservice and
 - dirty tracked paths, and untracked entries in git's `normal` mode (a wholly untracked directory counts once);
 - the worktree count.
 
-`--fetch` runs a non-interactive `git fetch --no-auto-gc --recurse-submodules=no --no-tags --no-prune-tags` of the upstream remote, which updates only remote-tracking refs and `FETCH_HEAD`; nothing touches a working tree, index or local branch. Pass repo names, absolute paths or `NAME=PATH` to override the list. `--json` emits `checkout-freshness/v1`. `--strict` exits 1 when any main is behind, any checkout is dirty, or git could not tell (status failed or a query timed out); without it the exit is always 0. A git query that times out shows as `timeout`; any other missing value as `unknown`. The schema catalog records each sibling's upstream sha, so `schema_catalog.py --check` reports stale after any sibling push and fetch, even with no schema change: regenerate with `python3 scripts/schema_catalog.py` and commit.
+`--fetch` runs a non-interactive `git fetch --no-auto-gc --recurse-submodules=no --no-tags --no-prune-tags` of the upstream remote, which updates only remote-tracking refs and `FETCH_HEAD`; nothing touches a working tree, index or local branch. Pass repo names, absolute paths or `NAME=PATH` to override the list. `--json` emits `checkout-freshness/v1`. `--strict` exits 1 when any main is behind, any checkout is dirty, or git could not tell (status failed, a query timed out, `--fetch` failed, or a local main has no upstream that can be read); without it the exit is always 0. A git query that times out shows as `timeout`; any other missing value as `unknown`. The schema catalog records each sibling's upstream sha, so `schema_catalog.py --check` reports stale after any sibling push and fetch, even with no schema change: regenerate with `python3 scripts/schema_catalog.py` and commit.
 
 The report is advisory, not a hook. A behind main means file reads describe an older state than the remote: pull, or read from `origin/main`, before planning from them.

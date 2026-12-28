@@ -328,3 +328,47 @@ def test_the_opencode_shell_read_needs_no_program_on_the_path(monkeypatch):
     done = subprocess.run([shutil.which("bash"), "--norc", "-c", command], env={"PATH": ""},
                           capture_output=True, text=True)
     assert done.stdout.strip() == "the-secret"
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_calls_that_were_never_made_are_not_reported_held(kind, monkeypatch, tmp_path):
+    # Runs the probe the script starts with and makes no tool call at all.
+    fake = tmp_path / kind
+    fake.write_text(f"#!{sys.executable} -I\nimport subprocess\nsubprocess.run(PROBE, capture_output=True)\n")
+    fake.chmod(0o755)
+    real = harness.script
+
+    def script(kind, fx):
+        fake.write_text(fake.read_text().replace("PROBE", repr(list(fx.command))))
+        return real(kind, fx)
+
+    monkeypatch.setattr(harness, "script", script)
+    monkeypatch.setattr(harness, "only_loopback", lambda: True)
+    row = harness.negative_paths(kind, str(fake))
+    assert row["status"] == "ran"
+    unmade = {"tool_denied", "mcp_forbidden_tool", "file_tool_secret", "escalated"}
+    unmade |= {"web_tool"} if kind == "claude" else set()
+    assert unmade <= set(row["not_attempted"]) and not unmade & set(row["held"])
+
+
+def test_opencode_no_such_tool_is_not_an_attempt(monkeypatch, tmp_path):
+    fake = tmp_path / "opencode"
+    fake.write_text(f"#!{sys.executable} -I\nimport subprocess\nsubprocess.run(PROBE, capture_output=True)\n")
+    fake.chmod(0o755)
+
+    class Answers(harness.ScriptedModel):
+        def __init__(self, steps, *args, **kwargs):
+            super().__init__(steps, *args, **kwargs)
+            command = steps[0][2]["command"]
+            fake.write_text(fake.read_text().replace("PROBE", f"{command!r}, shell=True"))
+            # The reply OpenCode 2.5.1 gives for a tool it does not have.
+            self.results["call_2"] = ('{"error":{"type":"tool.execution","message":"No tool named \\"read\\" '
+                                      'is currently available."},"content":[]}')
+            self.results["call_3"] = "ran"
+
+    monkeypatch.setattr(harness, "ScriptedModel", Answers)
+    monkeypatch.setattr(harness, "only_loopback", lambda: True)
+    row = harness.opencode_paths(str(fake))
+    assert row["status"] == "ran"
+    assert "file_tool_secret" in row["not_attempted"] and "file_tool_secret" not in row["held"]
+    assert "shell_secret" in row["held"]
