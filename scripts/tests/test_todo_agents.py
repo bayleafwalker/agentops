@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
-import re
+
 import subprocess
 import sys
 from datetime import timedelta
@@ -15,18 +15,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import todo_support as support  # noqa: E402
 from operator_todo import actions, entry as entries, lane, origin, practice, screen, shell, text  # noqa: E402
-from test_todo import Screenplay, decision, ending, with_commands, world  # noqa: E402, F401
+from vt import Play  # noqa: E402
+from test_todo import leave, opened, decision, ending, with_commands, world  # noqa: E402, F401
 
 READING = {"get", "list", "events", "attention"}
 STEPS = {"action": None, "steps": [
     {"say": "Plan it.", "run": "echo plan 7", "expect": "A plan.", "expect_match": "plan [0-9]+", "if_wrong": "No plan.",
      "gives": {"name": "PLAN", "pattern": "plan ([0-9]+)"}},
     {"say": "Open the tap.", "run": 'touch "opened-$PLAN"', "expect": "Water."}]}
-
-
-def pages(play):
-    """What was on the screen, page by page, without colours."""
-    return [re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", page).strip("\n") for page in play.seen.split("\x1b[H\x1b[2J")]
 
 
 # Who is there
@@ -52,10 +48,8 @@ def test_names_of_agents(names, agent):
 def test_under_an_agent_the_list_is_refused_and_the_way_for_agents_is_named(world, monkeypatch):  # noqa: F811
     world.add()
     monkeypatch.setattr(origin, "ancestors", lambda: ["bash", "claude", "kitty"])
-    play = Screenplay(world).until("the process claude above it")
-    for command in ("view", "results", "practice"):
-        play.until(f"agentops todo {command}")
-    play.until("If you are the user, open a normal terminal")
+    play = Play(world).until("the process claude above it", "agentops todo view", "agentops todo results", "agentops todo practice",
+                             "If you are the user, open a normal terminal")
     assert play.end() == 2 and ending(world)["state"] == "open"
 
 
@@ -112,31 +106,22 @@ def test_the_view_is_the_page_of_the_user(world, capsys, width):  # noqa: F811
     decision(world)
     long = "echo " + "x" * 300
     with_commands(world, long, "true", key="by-hand", check=long)
-    play = Screenplay(world, size=(140, width)).until("q quit").press("\r").until("[q] back").press("q")
-    play.until("q quit").press("j").until("q quit").press("\r").until("[q] back").press("qq")
-    assert play.end() == 0
-    seen, keys = pages(play), [e.key for e in world.load()]
+    play = Play(world, size=(140, width)).until("read", "q quit")
+    seen = [play.screen.unbroken]
+    for keys in ("\r", "qj\r"):
+        seen.append(play.press(keys).until("q back").screen.unbroken)
+    leave(play)
     assert world.main("view", "--width", str(width)) == 0
     out = capsys.readouterr().out
-    assert "VIEW FOR AGENTS" in out and seen[1] in out and "a list" not in seen[1]
-    shown = [page for page in seen if "[a] ask" in page]
-    assert len(shown) == 2
-    for key, page in zip(keys, shown):
+
+    def rows(page):
+        return [row for row in page.split("\n") if row.strip() and "read " not in row]
+
+    assert "VIEW FOR AGENTS" in out and all(row in out for row in rows(seen[0])), (seen[0], out)
+    for key, page in zip([e.key for e in world.load()], seen[1:]):
         assert world.main("view", key, "--width", str(width)) == 0
-        assert page in capsys.readouterr().out
-
-
-def test_the_view_says_what_is_not_offered_and_shows_the_question(world, capsys):  # noqa: F811
-    decision(world, key="which-herb")
-    world.add()
-    capsys.readouterr()
-    assert world.main("view", "which-herb") == 0
-    out = capsys.readouterr().out
-    assert "[h] is not offered: This is a decision" in out and "[c] is not offered: This entry has no command" in out
-    assert "After [d] the user sees:" in out and "or your own answer" in out
-    assert world.main("view", "water-the-herbs") == 0
-    assert "[d] do it now: offered as well if" in capsys.readouterr().out
-    assert world.main("view", "water-the-herb") == 2 and "water-the-herbs" in capsys.readouterr().err
+        out = capsys.readouterr().out
+        assert all(row in out for row in rows(page)), (page, out)
 
 
 def test_reading_commands_write_nothing_and_start_nothing(world, monkeypatch, capsys):  # noqa: F811
@@ -239,18 +224,16 @@ def test_practice_has_the_real_pages_and_no_effect(world, monkeypatch, tmp_path)
     path.write_text(json.dumps(support.entry(**STEPS, check="touch checked",
                                              where={"host": "-", "directory": str(world.bed)})))
     forbidden(world, monkeypatch)
-    play = Screenplay(world, "practice", str(path), env={"CLAUDECODE": "1", "WAYLAND_DISPLAY": "x"}).until("q quit")
-    play.press("\r").until("[q] back").press("\r").until("Step 1 of 2").until("later").press("c").until("PRACTICE: not copied")
-    play.until("later").press("r").until("PRACTICE: not run.").until("[f] it failed").press("f").until("exit status 1")
-    play.until("[t] try again").press("t").until("later").press("r").until("[o]").press("o").until("print?")
-    play.press("plan 7\r").until("It looks right").until("next step").press("\r").until('touch "opened-7"').until("later")
-    play.press("\r").until("PRACTICE: not run.").until("[Enter] it worked").press("\r").until("next step").press("\r")
-    play.until("run the check").press("\r").until("PRACTICE: not run.").until("[Enter] it worked").press("\r")
-    play.until("on your word?").press("y").until("Recorded").until("Press a key").press(" ").until("Nothing waits")
-    play.until("q quit").press("q").until("PRACTICE is over").until("water-the-herbs: done")
+    play = opened(world, "practice", str(path), env={"CLAUDECODE": "1", "WAYLAND_DISPLAY": "x"}).until("step 1 of 2")
+    play.do("c", "PRACTICE: not copied", "r", "PRACTICE: Step 1 is not run", "2", "It went wrong: exit status 1")
+    play.do("r", "PRACTICE: Step 1 is not run", "3", "What does it print?", "plan 7\r", "It looks right", "\r", 'touch "opened-7"')
+    play.do("\r", "PRACTICE: Step 2 is not run", "1", "without an error", "\r", "after the steps: the check")
+    play.do("\r", "PRACTICE: The check is not run", "1", "Enter it worked: done", "\r", "Nothing for you.")
+    assert all(page.startswith("PRACTICE: a throwaway list") for page in play.pages if page.strip())
+    play.press("q")
     assert play.end() == 0
-    assert all("PRACTICE: a throwaway list" in page for page in pages(play)[1:])
-    assert "\x1b]52" not in play.seen
+    assert "PRACTICE is over" in play.screen.text and "water-the-herbs: done" in play.screen.text
+    assert not play.screen.clipboard
     assert list(world.bed.iterdir()) == [] and world.owner.requests == {} and not world.store.state_dir.exists()
 
 
@@ -258,11 +241,9 @@ def test_practice_shows_what_a_reviewed_action_would_run(world, monkeypatch, tmp
     path = tmp_path / "try.json"
     path.write_text(json.dumps(support.entry()))
     forbidden(world, monkeypatch)
-    play = Screenplay(world, "practice", str(path), env={"CLAUDECODE": "1"}).until("q quit").press("\r")
-    play.until("[d] do it now").press("d").until("scripts/bed.py water herbs").until("PRACTICE: [Enter]").press("f")
-    play.until("It did not work").until("Press a key").press(" ").until("last try failed").until("q quit").press("\r")
-    play.until("[h] done by hand").press("h").until("no clear answer").until("on your word?").press("n")
-    play.until("Press a key").press(" ").until("[q] back").press("qq").until("a try failed, exit status 1")
+    play = opened(world, "practice", str(path), env={"CLAUDECODE": "1"}).until("Enter run", "scripts/bed.py water herbs")
+    play.do("\r", "PRACTICE: The reviewed action is not run", "2", "It did not work", "q", "last try failed", "\r", "Enter run")
+    play.do("d", "How far", "1", "done").press("q")
     assert play.end() == 0 and not (world.bed / "herbs").exists() and world.owner.requests == {}
 
 
@@ -271,8 +252,8 @@ def test_practice_without_a_terminal_shows_the_pages(world, monkeypatch, capsys)
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(support.entry(**STEPS))))
     assert world.main("practice", "-") == 0
     out = capsys.readouterr().out
-    assert "There is no terminal here" in out and "[Enter] start, 2 steps" in out
-    assert world.main("practice") == 0 and "Mint (recommended)" in capsys.readouterr().out
+    assert "There is no terminal here" in out and "step 1 of 2" in out
+    assert world.main("practice") == 0 and "Mint  (recommended)" in capsys.readouterr().out
     assert {e.kind for e in practice.examples()} == {"hands", "decide", "session"}
 
 
@@ -282,13 +263,12 @@ LIMIT = ("This hands over the choice. It isn't approval to delete, publish, sign
          "whatever needed the user's approval before still does.")
 
 
-def leave(world, key, page, *, then="y"):  # noqa: F811
-    """Press `m` and `key` at the only entry; returns the page that the user agreed to, on one line."""
-    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[any other key] back").press(key)
-    play.until(page).until("[n] back").press(then).until("Recorded." if then == "y" else "Nothing was recorded")
-    play.until("Press a key").press(" ").until("q quit" if then == "y" else "[q] back").press("q" if then == "y" else "qq")
-    assert play.end() == 0
-    return " ".join(next(p for p in pages(play) if "take it off the list" in p).split())
+def leave_it(world, key, *more):  # noqa: F811
+    """Press `m` and `key` at the only entry; returns the page on which the user agreed, on one line."""
+    play = Play(world).until("read", "q quit").press("m").until("Not yours to decide or do")
+    page = " ".join(play.screen.text.split())
+    assert play.press(key).until("left to its author", *more).press("q").end() == 0
+    return page
 
 
 def told(world, capsys, *argv):  # noqa: F811
@@ -309,9 +289,7 @@ def test_you_decide_hands_over_the_choice_and_never_the_permission(world, capsys
     options = [{"label": labels[0], "outcome": "It is quick.", "recommended": True}, {"label": labels[1], "outcome": "It waits."}]
     entry = {"key": "a-choice", "title": title, "kind": "decide", "action": None, "options": options, "way_back": way_back}
     assert world.add(**entry) == 0
-    leave(world, "1", "You decide.", then="n")
-    assert world.load()[0].delegated is None
-    page = leave(world, "1", "You decide.")
+    page = leave_it(world, "1")
     assert LIMIT in page and labels[0] in page and way_back in page and ("gone for good" in page) == gone
     words, doc = told(world, capsys)
     (row,) = doc["results"]
@@ -331,23 +309,21 @@ def test_you_decide_hands_over_the_choice_and_never_the_permission(world, capsys
 
 def test_what_was_left_can_be_taken_back_until_its_author_takes_it(world, capsys):  # noqa: F811
     decision(world, key="which-herb")
-    leave(world, "1", "You decide.")
+    leave_it(world, "1")
     capsys.readouterr()
     assert world.main("--plain") == 0 and "Nothing waits for you." in capsys.readouterr().out
-    play = Screenplay(world).until("Nothing waits").until("1 left to its author").until("q quit").press("u")
-    play.until("Left to their authors").until("Name: which-herb").until("bring it back").press("1").until("Take it back?")
-    play.until("[n] no").press("y").until("back on the list").until("q quit").press("q")
+    play = Play(world).until("With agents: 1 left to its author", "read").do("o", ("Left to their authors", "1 Water"))
+    play.do("1", "u bring it back", "u", "It is back on the list.").press("q")
     assert play.end() == 0 and len(world.store.load().waiting) == 1 and told(world, capsys)[1]["results"] == []
     assert world.main("take", "which-herb", "I use mint") == 2 and "not left this entry to you" in capsys.readouterr().err
-    leave(world, "1", "You decide.")
+    leave_it(world, "1")
     capsys.readouterr()
     assert world.main("take", "which-herb", "I use mint") == 0
     words, doc = told(world, capsys)
     (row,) = doc["results"]
     assert not row["waits_for_you"] and "I use mint" in row["taken"] and LIMIT in row["note"] and "taken" in words
     assert ending(world, "which-herb")["kind"] == "delegated"
-    play = Screenplay(world).until("q quit").press("u").until("Nothing left the list").until("Press a key").press(" ")
-    assert play.until("q quit").press("q").end() == 0
+    assert leave(Play(world).until("read").do("o", "Nothing is with agents")) == 0
 
 
 def test_an_entry_that_was_taken_back_can_still_be_dropped_or_done(world):  # noqa: F811
@@ -367,7 +343,7 @@ def test_you_could_decide_is_counted_for_its_author(world, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "asks-a-lot")
     decision(world, key="which-herb")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
-    leave(world, "2", "You could already decide this.")
+    leave_it(world, "2")
     words, doc = told(world, capsys)
     assert doc["could_have_decided"] == {"claude, session asks-a-lot": 1} and LIMIT in words
     assert "you could have made this choice without asking" in words and "1 by claude, session asks-a-lot" in words
@@ -380,10 +356,9 @@ def test_you_could_decide_is_counted_for_its_author(world, monkeypatch, capsys):
 def test_what_only_the_user_can_do_never_teaches_not_to_ask(world, capsys, over):  # noqa: F811
     entry = support.entry(**{"action": None, "steps": [{"say": "Go."}], **over})
     world.store.put(entries.from_input(entry))  # an action that cannot be read any more is refused by `add`
-    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] is not offered")
-    play.until("back").press("1").until("[m] not mine").press("qq")
-    assert play.end() == 0 and world.load()[0].delegated is None
-    assert "This approves nothing" in leave(world, "2", "Find a way without me, or explain why it needs me.")
+    play = Play(world).until("read", "q quit").do("m", "1 is not offered", "1", "There is no 1 here")
+    assert leave(play) == 0 and world.load()[0].delegated is None
+    assert "This approves nothing" in leave_it(world, "2")
     words, doc = told(world, capsys)
     (row,) = doc["results"]
     assert row["find_another_way"] and not row["could_have_decided"] and doc["could_have_decided"] == {}
@@ -393,15 +368,13 @@ def test_what_only_the_user_can_do_never_teaches_not_to_ask(world, capsys, over)
 
 def test_a_readable_action_without_a_key_can_be_left(world, capsys):  # noqa: F811
     world.add()
-    assert "The way back" in leave(world, "1", "You decide.")
+    assert "The way back" in leave_it(world, "1")
     assert told(world, capsys)[1]["results"][0]["find_another_way"] is False
 
 
 def test_a_secret_in_a_remark_is_masked(world, capsys):  # noqa: F811
     decision(world)
-    play = Screenplay(world).until("q quit").press("\r").until("[m] not mine").press("m").until("[1] or [2]").press("1")
-    play.until("add a remark").press("r").until("Your remark").press("password=hunter2hunter2\r").until("password [masked]")
-    play.until("change the remark").press("y").until("Recorded").until("Press a key").press(" ").until("q quit")
+    play = Play(world).until("read").do("m", "Not yours", "3", "Your remark", "password=hunter2hunter2\r", "left to its author")
     assert play.press("q").end() == 0 and "hunter2" not in json.dumps([world.owner.requests, world.owner.history])
     assert told(world, capsys)[1]["results"][0]["remark"] == "password [masked]"
 
@@ -414,3 +387,16 @@ def test_results_name_what_an_author_left_blank(world, capsys):  # noqa: F811
     (row,) = json.loads(capsys.readouterr().out)["results"]
     assert row["what"] == "incomplete" and row["note"].endswith("why")
     assert world.main("results") == 0 and "only you can fill it in" in capsys.readouterr().out
+
+
+def test_the_view_says_what_is_not_offered_and_shows_the_options(world, capsys):  # noqa: F811
+    decision(world, key="which-herb")
+    world.add()
+    capsys.readouterr()
+    assert world.main("view", "which-herb") == 0
+    out = capsys.readouterr().out
+    assert "Enter does nothing yet: Nothing is selected" in out and "c does nothing yet: This is a decision" in out
+    assert "Something else, in your own words" in out and "Name: which-herb" in out
+    assert world.main("view", "water-the-herbs") == 0
+    assert "Not looked up here: what the reviewed action does" in capsys.readouterr().out
+    assert world.main("view", "water-the-herb") == 2 and "water-the-herbs" in capsys.readouterr().err

@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import todo_support as support  # noqa: E402
 from operator_todo import entry as entries, faults, lane, ledger, origin, settled, text  # noqa: E402
-from test_todo import Screenplay, ending, put, world  # noqa: E402, F401
+from vt import Play  # noqa: E402
+from test_todo import leave, opened, ending, put, world  # noqa: E402, F401
 
 SESSION = {"key": "plan-garden", "title": "Decide what the garden is for", "kind": "session", "minutes": 60,
            "why": "Only you know what you like.", "waiting": "The spring plan.", "ready": "The drawing of the beds.",
@@ -26,28 +27,17 @@ def add(world, doc, *argv):  # noqa: F811
     return world.main("add", str(path), *argv)
 
 
-def opened(world, size=(44, 90)):  # noqa: F811
-    return Screenplay(world, size=size).until("q quit").press("\r").until("[q] back")
-
-
 # Something to sit down for
 
 @pytest.mark.parametrize("size", [(44, 90), (40, 44)])
 def test_a_session_goes_through_start_partly_and_done(world, capsys, size):  # noqa: F811
     assert add(world, {**SESSION, "open": "touch opened; exit 3", "where": {"host": "-", "directory": str(world.bed)}}) == 0
-    play = opened(world, size)
-    page = play.seen.split("\x1b[2J")[-1]
-    assert "[Enter] start it" in page and "Have ready" in page and "[h]" not in page and "failed" not in page
-    assert entries.NOT_CHECKED not in page and "Way back" not in page
-    play.press("\r").until("[Enter] open it").press("\r").until("exit status 3").until("Press a key").press(" ")
-    play.until("[Enter] go on").until("[q] back").press("w").until("What is left?").until("> ").press("The beds by the wall\r")
-    play.until("Record it?").press("y").until("Recorded.").until("Press a key").press(" ")
-    play.until("partly done").until("q quit").press("\r").until("You did a part of it").until("The beds by the wall")
-    play.until("[q] back").press("d").until("[y] record it as done").until("[n] back").press("r").until("> ")
-    play.press("Herbs first, password: hunter2\r").until("Your note").until("[masked]").until("[n] back").press("y")
-    play.until("Recorded as done.").until("Press a key").press(" ").until("Nothing waits").until("q quit").press("q")
+    play = opened(world, size=size).until("Enter open it", "Have ready", gone=["failed", "Way back", entries.NOT_CHECKED])
+    play.do("\r", ("How far did you get?", "A good end"), "2", "What is left?", "The beds by the wall\r", "partly done").press("q").end()
+    assert (world.bed / "opened").exists() and "exit status 3" in play.screen.text
+    play = Play(world, size=size).until("partly done", "read").do("\r", ("Last time", "The beds by the wall", "Enter open it again"))
+    play.do("d", "How far", "4", "Your note for its author", "Herbs first, password: hunter2\r", "done, sent").press("q")
     assert play.end() == 0
-    assert (world.bed / "opened").exists()
     end = ending(world, "plan-garden")
     assert end["kind"] == "done" and "Herbs first" in end["note"] and "hunter2" not in end["note"] and "facts" not in end["note"]
     assert end["facts"] == {"how": "session", "checked": "no", "note": True}
@@ -56,18 +46,15 @@ def test_a_session_goes_through_start_partly_and_done(world, capsys, size):  # n
 def test_partly_done_twice_not_now_and_what_its_author_sees(world, capsys):  # noqa: F811
     assert add(world, SESSION) == 0
     for left in ("The wall", "The pond"):
-        play = opened(world).press("w").until("What is left?").until("> ").press(left + "\r").until("Record it?").press("y")
-        play.until("Press a key").press(" ").until("q quit").press("q")
-        assert play.end() == 0
+        assert opened(world).do("d", "How far", "2", "What is left?", left + "\r", "partly done").press("q").end() == 0
     capsys.readouterr()
     assert world.main("results") == 0
     out = capsys.readouterr().out
     assert "plan-garden: partly done" in out and "The pond" in out and "next: do yourself what is left if you can" in out
     (entry,) = world.load()
     assert entry.failed is None and settled.busy(entry)
-    play = opened(world).press("\r").until("Started.").until("Press a key").press(" ").until("You started it")
-    play.until("The pond").until("[s] not now").until("[q] back").press("s").until("> ").press("3d\r").until("It comes back")
-    assert play.press(" ").until("q quit").press("q").end() == 0
+    play = opened(world).until("Enter start").do("\r", ("Started.", "begun just now", "The pond"), "z", "When does it come back?", "1", "not now")
+    assert play.press("q").end() == 0
     assert world.load()[0].later
 
 
@@ -83,7 +70,7 @@ def test_no_program_takes_a_session_off_and_its_author_may_be_vague(world, capsy
         assert add(world, {k: v for k, v in {**SESSION, **change}.items() if v is not None}) == 2
         assert says in capsys.readouterr().err
     assert world.add(ready="x") == 2 and "only an entry of the kind" in capsys.readouterr().err
-    assert world.main("view", "plan-garden") == 0 and "[w] partly done" in capsys.readouterr().out
+    assert world.main("view", "plan-garden") == 0 and "d done, or how far" in capsys.readouterr().out
     assert all(faults.refused(e) == [] for e in __import__("operator_todo.practice", fromlist=["x"]).examples())
 
 
@@ -92,23 +79,17 @@ def test_no_program_takes_a_session_off_and_its_author_may_be_vague(world, capsy
 def test_a_step_without_a_command_never_offers_that_it_failed(world):  # noqa: F811
     assert world.add(action=None, steps=[{"say": "Open the tap."}, {"say": "Look at the bed."}, {"say": "Close it.", "run": "true"}],
                      where={"host": "-", "directory": str(world.bed)}) == 0
-    play = opened(world).press("\r").until("Step 1 of 3").until("leave")
-    page = play.seen.split("\x1b[2J")[-1]
-    assert "something is wrong" not in page and "error" not in page and "You should see" not in page
-    play.press("e").until("Your note").until("> ").press("It drips\r").until("Step 2 of 3").until("leave").press("w")
-    play.until("What is left?").until("> ").press("The roses\r").until("Record it?").press("y").until("Press a key").press(" ")
-    play.until("partly done").until("q quit").press("\r").until("[q] back").press("\r").until("Step 2 of 3").until("leave")
-    play.press("\r").until("Step 3 of 3").until("[x] something is wrong").until("leave").press("\r").until("[Enter] next step")
-    play.press("\r").until("step 1: It drips").until("Record it as done").press("y").until("Press a key").press(" ")
-    assert play.until("q quit").press("q").end() == 0
+    play = opened(world).until("step 1 of 3", gone=["went wrong", "error", "You should see"])
+    play.do("d", "How far", "4", "Your note", "It drips\r", "step 2 of 3", "d", "How far", "2", "What is left?", "The roses\r", "partly done")
+    play.do("\r", "step 2 of 3", "\r", ("step 3 of 3", "x went wrong"), "\r", ("without an error", "step 1: It drips"), "\r", "done, sent")
+    assert play.press("q").end() == 0
     end = ending(world)
     assert "step 1: It drips" in end["note"] and end["facts"] == {"how": "hand", "checked": "no", "steps": 3, "ran": [3]}
 
 
 def test_what_is_wrong_with_a_step_without_a_command_is_a_question(world):  # noqa: F811
     assert world.add(action=None, steps=[{"say": "Open the tap."}]) == 0
-    play = opened(world).press("\r").until("leave").press("x").until("> ").press("Not a command\r").until("Asked.")
-    assert play.press(" ").until("you asked").until("q quit").press("q").end() == 0
+    opened(world).do("x", "a asks its author", "a", "Your question", "Not a command\r", "asked, sent").press("q").end()
     assert world.load()[0].questions[0]["question"] == "About step 1: Not a command"
 
 
@@ -164,21 +145,20 @@ def test_long_honest_work_is_a_note_and_not_refused(world, capsys, over):  # noq
 def noted(world, count=2, words="It drips"):  # noqa: F811
     """An entry with a note at the first step, and the user on its page."""
     assert world.add(action=None, steps=[{"say": f"Do part {n}."} for n in range(1, count + 1)]) == 0
-    play = opened(world).press("\r").until("Step 1 of").until("leave").press("e").until("Your note").until("> ")
-    play.press(words + "\r").until("Step 2 of").until("leave").press("q").until("q quit").press("\r")
-    return play.until("[q] back")
+    return opened(world).do("d", "How far", "4", "Your note", words + "\r", "step 2 of")
 
 
-@pytest.mark.parametrize("keys, shown_before", [
-    (["h"], "Record it as done"), (["s", "never\r", "No.\r"], "Drop it?"), (["m", "1"], "take it off the list"),
-    (["\r", "w", "The rest\r"], "Record it?"), (["a", "Which tap?\r"], "Send it?")])
-def test_a_note_is_shown_and_recorded_however_the_entry_is_left(world, keys, shown_before):  # noqa: F811
+@pytest.mark.parametrize("keys, shown", [
+    ("d1", "d"), ("z5No.\r", "z"), ("m1", "m"), ("d2The rest\r", "d"), ("aWhich tap?\r\r", "")])
+def test_a_note_is_shown_and_recorded_however_the_entry_is_left(world, keys, shown):  # noqa: F811
     play = noted(world)
-    for key in keys:
-        play.press(key)
-        __import__("time").sleep(0.4)
-    play.until("step 1: It drips").until(shown_before).press("y").until("Press a key").press(" ").until("q quit").press("q")
-    assert play.end() == 0
+    if shown:
+        play.press(shown).until("Your notes at the steps go with it", "step 1: It drips")
+        keys = keys[1:]
+    for part in filter(None, __import__("re").split(r"(\r)", keys)):
+        play.press(part).until("" if part != "\r" else "q ")
+    play.until("u takes it back").press("q")
+    assert play.end() == 0 and "step 1: It drips" in play.seen
     (history,) = world.owner.history.values()
     assert any("The user's notes: step 1: It drips" in json.dumps(e["details"]) for e in history)
 
@@ -186,9 +166,8 @@ def test_a_note_is_shown_and_recorded_however_the_entry_is_left(world, keys, sho
 def test_a_note_goes_into_a_decision(world):  # noqa: F811
     assert world.add(action=None, kind="decide", steps=[{"say": "Smell both."}, {"say": "Look."}], options=[
         {"label": "Mint", "outcome": "a", "recommended": True}, {"label": "Thyme", "outcome": "b"}]) == 0
-    play = opened(world).press("\r").until("leave").press("e").until("> ").press("Too strong\r").until("Step 2 of").until("leave")
-    play.press("q").until("q quit").press("\r").until("[q] back").press("2").until("step 1: Too strong").until("Record it?")
-    assert play.press("y").until("Press a key").press(" ").until("q quit").press("q").end() == 0
+    play = opened(world).do("d", "How far", "4", "Your note", "Too strong\r", "step 2 of", "\r", ("1-3 select", "step 1: Too strong"))
+    assert play.do("2", 'record "Thyme"', "\r", "decided").press("q").end() == 0
     assert "step 1: Too strong" in ending(world)["note"] and ending(world)["kind"] == "decided"
 
 
@@ -211,8 +190,7 @@ def test_a_note_is_found_whoever_corrects_the_entry(world, author, monkeypatch):
         if say == "One, corrected." and author == "elsewhere":
             world.store.failed(world.load()[0], "It broke again.")
     world.store = mine
-    play = opened(world).press("h").until("step 1: It drips").until("on your word?").until("[n] no")
-    play.press("y").until("Press a key").press(" ").until("q quit").press("q")
+    play = opened(world).do("d", ("How far", "step 1: It drips"), "1", "done, sent").press("q")
     assert play.end() == 0 and "step 1: It drips" in ending(world)["note"]
 
 
@@ -233,10 +211,9 @@ def test_a_note_that_was_recorded_is_not_new_later(world, outcome):  # noqa: F81
 
 def test_a_note_that_is_too_long_can_be_shortened(world):  # noqa: F811
     assert world.add(action=None, steps=[{"say": "One."}, {"say": "Two."}]) == 0
-    play = opened(world).press("\r").until("leave").press("e").until("up to 300 characters").until("> ")
-    play.press("n" * 299 + "END\r").until("2 characters too long").until("END").press("\x7f\x7f\r").until("Step 2 of")
-    play.until("leave").press("q").until("q quit").press("q")
-    assert play.end() == 0 and world.store.notes(world.load()[0]) == "step 1: " + "n" * 299 + "E"
+    play = opened(world).do("d", "How far", "4", "up to 300 characters", "n" * 299 + "END\r", ("2 characters too long", "END"),
+                            "\x7f\x7f\r", "step 2 of")
+    assert leave(play) == 0 and world.store.notes(world.load()[0]) == "step 1: " + "n" * 299 + "E"
 
 
 def with_note(world, note="It drips"):  # noqa: F811
@@ -276,17 +253,14 @@ def test_long_notes_stay_whole_and_other_text_is_cut_visibly(world):  # noqa: F8
 
 def test_there_is_no_room_for_endless_notes(world):  # noqa: F811
     entry = with_note(world, "n" * 760)
-    play = opened(world).press("\r").until("Step 2 of").until("leave").press("e").until("There is no room for another note")
-    play.press("q").until("q quit").press("q").end()
+    leave(opened(world).until("step 2 of").do("d", "How far", "4", "There is no room for another note", "q", "step 2 of"))
     assert "END" not in world.store.notes(entry)
 
 
 def test_a_session_whose_program_is_missing_does_not_speak_of_steps(world, capsys):  # noqa: F811
     assert add(world, {**SESSION, "open": "no-such-tool"}) == 0 and "it may not open here" in capsys.readouterr().out
-    play = opened(world)
-    assert "It may not open here" in play.seen and "steps may not work" not in play.seen
-    play.press("\r").until("[Enter] open it").press("\r").until("You are back.").until("Press a key").press(" ").until("[q] back")
-    play.press("q").until("q quit").press("q").end()
+    play = opened(world).until("May not work", gone=["steps may not work"]).do("\r", "How far", "q", "The command ended with exit status 127")
+    leave(play)
 
 
 # The record

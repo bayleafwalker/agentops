@@ -44,7 +44,8 @@ network, first ask for access the normal way.
 - **Session**: for what they must sit down for, even if it is vague: creative work, a first
   try, a talk about direction. Do all the preparation first. It has no steps; `open`
   is the one command for the right place, such as `claude --resume ID`.
-- **All**: a title that makes sense alone, honest minutes, no secrets. What you say you
+- **All**: a title that makes sense alone and fits one row, `waiting` in a few words (the list shows
+  it as "Frees: ..."), honest minutes, no secrets. What you say you
   checked, you checked just now.
 
 ```sh
@@ -60,7 +61,8 @@ next; `agentops todo log KEY` is the lasting record. Take off what is settled wi
 `agentops todo withdraw KEY --reason "..."`. "You decide" hands over that one
 choice; it approves nothing. "Partly done" stays with the user: do what you can of the rest.
 
-An answer (`agentops todo answer KEY "..."`, or in the conversation) starts with the action:
+Take a question with `agentops todo pick KEY` first, so that nobody else answers it too. An
+answer (`agentops todo answer KEY "..."`, or in the conversation) starts with the action:
 "Do this: ..." with one command, or "Nothing for you to do." Then what they should see, then
 what to do if it looks different. If the steps were wrong, correct the entry, add it again
 with the same key and say so. Call an entry by its title or key, never by its number.

@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import todo_support as support  # noqa: E402
 from operator_todo import entry as entries, screen, settled, text  # noqa: E402, F401
 from operator_todo.store import StoreError, Unreachable  # noqa: E402, F401
-from test_todo import Screenplay, ending, world  # noqa: E402, F401
+from vt import Play  # noqa: E402
+from test_todo import leave, ending, world  # noqa: E402, F401
 
 HERE = socket.gethostname()
 BY_HAND = {"action": None, "steps": [{"say": "Do it."}]}
@@ -162,8 +163,8 @@ def test_settled_leaves_the_list_with_its_evidence_and_can_come_back(world, caps
     assert world.load() == [] and ending(world)["note"].startswith(settled.MARK + "pull request github:garden/tools#5")
     capsys.readouterr()
     assert world.main("--settled") == 0 and "is merged" in capsys.readouterr().out
-    play = Screenplay(world).until("Nothing waits for you.").until("q quit").press("u").until("| 1. Water the herb bed")
-    play.until("bring it back").press("1").until("Put it back").press("y").until("It is back on the list.").until("q quit")
+    play = Play(world).until("Nothing for you.", "read").do("o", ("Left the list without you", "1 Water the herb bed", "is merged"))
+    play.do("1", "u bring it back", "u", "It is back on the list.")
     play.press("q").end()
     (back,) = world.load()
     assert back.kept and "brought it back" in back.again
@@ -374,21 +375,18 @@ def test_a_stored_entry_with_blanks_stays_readable_and_says_so(world, capsys):  
 
 # Opening an entry
 
-@pytest.mark.parametrize("answer", ["y", "n"])
+@pytest.mark.parametrize("answer", ["\r", "q"])
 def test_opening_a_settled_entry_says_so_first(world, monkeypatch, answer):  # noqa: F811
     merged(world)
     monkeypatch.setattr(settled, "Sources", lambda *_: StandIn(world.library, forge=pull("closed", True)))
-    play = Screenplay(world).until("q quit").press("\r").until("This is settled already:").until("| pull request")
-    play.until("Take it off the list?").press(answer)
-    play.until("Nothing waits for you." if answer == "y" else "[h] done by hand").until("q quit" if answer == "y" else "[q] back")
-    play.press("q" if answer == "y" else "qq").end()
-    assert ending(world)["state"] == ("done" if answer == "y" else "open")
+    play = Play(world).until("read", "q quit").do("\r", ("Settled already", "| pull request", "Enter take it off the list"))
+    play.do(answer, "settled already, sent in 10 s; u takes it back" if answer == "\r" else "1 for you").press("q").end()
+    assert ending(world)["state"] == ("done" if answer == "\r" else "open")
 
 
 def test_missing_things_are_shown_above_the_steps(world):  # noqa: F811
     world.add(where={"host": "-", "directory": "-"}, action=None, steps=[{"say": "Go.", "run": "no-such-tool"}])
-    play = Screenplay(world).until("q quit").press("\r").until("Its steps may not work here").until("| The program no-such-tool is not here.")
-    play.until("[q] back").press("qq").end()
+    leave(Play(world).until("read").do("\r", ("May not work", "| The program no-such-tool is not here.")))
 
 
 @pytest.mark.parametrize("command, says", [

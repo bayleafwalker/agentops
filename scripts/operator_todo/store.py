@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import entry as entries
-from . import origin, settled, shell, text
+from . import origin, question as questions, settled, shell, text
 from .entry import Entry
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +58,8 @@ class Owner:
         self._child: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str] = queue.Queue()
         self._number = 0
+        self._lock = threading.RLock()  # the list reads and records in the background
+        self._over = False
 
     def _start(self) -> subprocess.Popen[str]:
         if self._child is None:
@@ -75,6 +77,12 @@ class Owner:
         return self._child
 
     def __call__(self, operation: str, arguments: dict[str, Any]) -> Any:
+        with self._lock:
+            if self._over:
+                raise Unreachable("no-answer", "the list is closed")
+            return self._ask(operation, arguments)
+
+    def _ask(self, operation: str, arguments: dict[str, Any]) -> Any:
         self._number += 1
         message = {"jsonrpc": "2.0", "id": self._number, "method": "tools/call", "params": {
             "name": "operator_request_" + operation.replace("-", "_"),
@@ -101,6 +109,11 @@ class Owner:
             kind = Unreachable if code in ("owner-initialization-refused", "owner-transport-failed") or "unavailable" in code else StoreError
             raise kind(code, text.clean(value.get("message", "")))
         return value
+
+    def end(self) -> None:
+        """Close it for good, also under a request that still waits for its answer in the background."""
+        self._over = True
+        self.close()
 
     def close(self) -> None:
         child, self._child = self._child, None
@@ -155,6 +168,41 @@ def _all_notes(walk: dict[str, Any]) -> str:
     return "; ".join(_noted(walk))
 
 
+def _steps(numbers: list[int]) -> str:
+    *most, last = map(str, numbers)
+    return f"steps {', '.join(most)} and {last}" if most else f"step {last}"
+
+
+def _carried(walk: dict[str, Any], same: int, before: int, entry: Entry, moved: bool) -> dict[str, Any]:
+    """The place in the steps after a change by their author. The first `same` steps are as they were, and what the user
+    did there stays with its values; from the first changed one on all is open. `kept` says so in words.
+    `moved`: they belong on another machine or in another directory now, where nothing is done yet.
+
+    A value stays only if a step that stays printed it: a later one may have printed another under the same name."""
+    same, sources = 0 if moved else same, walk.get("sources", {})
+    later = any(n > same for n in [*walk["done"], *walk.get("ran", [])])
+    total, last, running = len(entry.steps), walk.get("last") or {}, walk["running"]
+    given = {"$" + s["gives"]["name"] for s in entry.steps[:same] if s.get("gives")}
+    kept, lost = [n for n in walk["done"] if n <= same], [n for n in walk["done"] if same < n <= total]
+    words = f"{_steps(kept).capitalize()} {'are' if len(kept) > 1 else 'is'} kept" if kept else ""
+    if same < total:
+        words += f", step {same + 1} is new." if kept else f"Step {same + 1} is new."
+    else:
+        words += (", and what came after is gone." if before > total else ".") if kept else ""
+    if lost:
+        words += f" You had done {_steps(lost)}; {'they are' if len(lost) > 1 else 'it is'} open again."
+    if moved:
+        words = "It belongs in another place now, so every step is open again."
+    return {"at": min(walk["at"], same), "done": kept, "values": {
+        k: v for k, v in walk["values"].items() if k in given and (sources[k] <= same if k in sources else not later)},
+            **({"sources": kept_sources} if (kept_sources := {k: n for k, n in sources.items() if n <= same}) else {}),
+            "failed": {n: how for n, how in walk["failed"].items() if int(n) <= same},
+            "running": running if running and running["step"] <= same else None,
+            **({"last": last} if type(last.get("step")) is int and last["step"] <= same else {}),
+            **({"ran": ran} if (ran := [n for n in walk.get("ran", []) if n <= same]) else {}),
+            **({"kept": words} if words and begun(walk) else {})}
+
+
 def follow(entry: Entry, walk: dict[str, Any]) -> None:
     entry.at_step, entry.begun = walk["at"], begun(walk)
 
@@ -166,7 +214,10 @@ class Store:
         base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
         self.state_dir = state_dir or Path(base) / "agentops" / "todo"
         self.told: Callable[[], None] = lambda: None  # called after something came of an entry
+        self._gave_way: dict[str, bool] = {}  # requests that are over, and whether their author replaced them
         self._over: dict[str, list[str]] = {}  # what was recorded at requests that a later one follows
+        self.quiet = False  # while the copy is read: nothing may ask the server
+        self._raw: dict[str, dict[str, Any]] = {}  # the open requests as last read, with their history
 
     # Reading
 
@@ -180,8 +231,22 @@ class Store:
             if len(page["requests"]) < 100:
                 break
             arguments = {**arguments, "after_request_id": page["next_after_request_id"]}
-        found, others, unreadable = [], [], []
+        rows, known = [], self._raw or (self.read_copy() or {}).get("raw") or {}
         for snapshot in snapshots:
+            row = known.get(snapshot["request_id"]) if entries.is_entry(snapshot) else None
+            # A history never changes under the same revision.
+            same = isinstance(row, dict) and (row.get("snapshot") or {}).get("revision") == snapshot["revision"]
+            rows.append({**(row if same else {}), "snapshot": snapshot})
+        loaded = self._build(rows)
+        self._raw = {row["snapshot"]["request_id"]: row for row in rows if "events" in row}
+        return loaded
+
+    def _build(self, rows: list[dict[str, Any]], *, ask: bool = True) -> Loaded:
+        """Entries from what the server said. Without `ask` nothing more is read, as from the copy."""
+        found: list[Entry] = []
+        others, unreadable = [], []
+        for row in rows:
+            snapshot = row["snapshot"]
             if not entries.is_entry(snapshot):
                 others.append(snapshot)
                 continue
@@ -189,7 +254,7 @@ class Store:
             try:
                 if entry is None:
                     raise ValueError
-                found.append(self._with_history(entry))
+                found.append(self._with_history(entry, row, ask=ask))
             except Unreachable:
                 raise
             except Exception:
@@ -210,11 +275,19 @@ class Store:
                 return events
             after = page["next_after_revision"]
 
-    def _with_history(self, entry: Entry) -> Entry:
-        if entry.revision > 1:  # revision 1 has nothing but its publication
-            attention = self.invoke("attention", {"request_id": entry.request_id})
-            events = self._events(entry.request_id)
-            entries.add_history(entry, events, attention["review"], attention["deferral"])
+    def _with_history(self, entry: Entry, row: dict[str, Any] | None = None, *, ask: bool = True) -> Entry:
+        """`row` keeps what was read, and spares reading it again."""
+        row = {} if row is None else row
+        if "events" not in row:  # revision 1 has nothing but its publication
+            row["events"] = self._events(entry.request_id) if entry.revision > 1 else []
+        events = row["events"]
+        if events:
+            review, deferral = "review", None
+            if events[-1]["action"] == "deferred":  # anything later ends the wait, so only then is it asked
+                if ask:
+                    row["attention"] = self.invoke("attention", {"request_id": entry.request_id})
+                review, deferral = row["attention"]["review"], row["attention"]["deferral"]
+            entries.add_history(entry, events, review, deferral)
             for event in events:
                 details = event.get("details") or {}
                 if details.get("step_id") == "skip":
@@ -226,6 +299,24 @@ class Store:
         if fresh is None:
             raise StoreError("changed", "this entry was rewritten for another tool")
         return self._with_history(fresh)
+
+    def record(self, entry: Entry, act: Callable[[Entry], None]) -> None:
+        """Do an `act` of the user with an entry that was read a while ago. If the server has a newer one, only if
+        the task is the same and it is still, or still not, left to its author. Agents and programs never repeat.
+
+        An answer, or an agent that takes a question, changes the revision but not what the user agreed to.
+        """
+        now = entry
+        for left in (2, 1, 0):
+            try:
+                act(now)
+                return
+            except StoreError as exc:
+                if not left or exc.code not in ("revision-conflict", "request-not-open"):
+                    raise
+            now = self.reload(entry)
+            if now.state != "open" or now.delegated != entry.delegated or not entries.same_task(entry, now):
+                raise StoreError("changed", "the entry changed") from None
 
     def generations(self, key: str) -> list[dict[str, Any]]:
         """Every request that this key has had, oldest first."""
@@ -287,12 +378,16 @@ class Store:
         digest = hashlib.sha256(json.dumps([operation, body], sort_keys=True).encode()).hexdigest()
         return int(self.invoke(operation, {**body, "idempotency_key": f"todo-{digest[:40]}"})["revision"])
 
-    def _step(self, entry: Entry, step_id: str, status: str, note: str) -> None:
+    def _step(self, entry: Entry, step_id: str, status: str, note: str, *, by_user: bool = True) -> None:
         if not entry.links:
             raise StoreError("no-link", "this entry is not linked to any work")
         link = entry.links[0]
-        entry.revision = self._write("progress", entry.request_id, entry.revision, work_item_id=link["work_item_id"],
-                                     session_id=link["session_id"], step_id=step_id, status=status, note=note[:2048])
+
+        def write(now: Entry) -> None:
+            entry.revision = self._write("progress", entry.request_id, now.revision, work_item_id=link["work_item_id"],
+                                         session_id=link["session_id"], step_id=step_id, status=status, note=note[:2048])
+
+        self.record(entry, write) if by_user else write(entry)
 
     def _freshen(self, entry: Entry) -> None:
         """The owner accepts a start or a deferral only on a fresh request.
@@ -426,20 +521,54 @@ class Store:
         question = entry.open_question
         if question is None:
             raise StoreError("no-question", "there is no open question on this entry")
-        entry.answers = [*entry.answers, {"to": question["revision"], "answer": reply,
-                                          "at": text.stamp(text.now())}][-5:]
+        at, seen = text.stamp(text.now()), max((a["to"] for a in entry.answers), default=0)
+        # Questions asked in a row are answered together, each with a word, so that none looks forgotten.
+        entry.answers = [*entry.answers, *({"to": q["revision"], "answer": "See the answer to your next question.", "at": at}
+                                           for q in entry.questions if seen < q["revision"] < question["revision"]),
+                         {"to": question["revision"], "answer": reply, "at": at}][-5:]
         packet = self.invoke("get", {"request_id": entry.request_id})["packet"]
         for step in packet["procedure"]["steps"]:
             if step["step_id"] == "ask":
-                step["partial_progress"] = json.dumps(entry.answers, sort_keys=True, ensure_ascii=False)
-                if len(step["partial_progress"]) > 4096:
-                    raise StoreError("too-long", "the answers are too long: keep this one short")
+                while len(kept := json.dumps(entry.answers, sort_keys=True, ensure_ascii=False)) > 4096:
+                    if len(entry.answers) == 1:
+                        raise StoreError("too-long", "the answer is too long: keep it short")
+                    entry.answers = entry.answers[1:]  # the oldest makes room
+                step["partial_progress"] = kept
         entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+
+    def note_question(self, entry: Entry, state: str, *, who: str = "", why: str = "", until: datetime | None = None,
+                      mark: str = "", tries: int = 0) -> None:
+        """Write who has the open question, or why it waits. Two at once: the server lets only the first write."""
+        last = entry.open_question
+        if last is None:
+            raise StoreError("no-question", "there is no open question on this entry")
+        now, old = text.now(), questions.record(entry)
+        since = old["since"] if old and old["state"] == state and old["mark"] == mark else text.stamp(now)
+        asked = {"to": last["revision"], "state": state, "who": who, "why": why[:300], "mark": mark, "tries": tries,
+                 "since": since, "until": text.stamp(until or now + questions.LAPSES)}
+        packet = self.invoke("get", {"request_id": entry.request_id})["packet"]
+        for step in packet["procedure"]["steps"]:
+            if step["step_id"] == "ask":
+                step["verification"] = json.dumps(asked, sort_keys=True, ensure_ascii=False)
+        entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+        entry.asked = asked
+
+    def pick(self, entry: Entry, who: str, mark: str) -> None:
+        """Take the open question. Doing it again is the sign of life; without one it is free after ten minutes."""
+        now, old = questions.status(entry), questions.record(entry)
+        if now and now.state == questions.WITH and old and old["mark"] != mark:
+            raise StoreError("taken", f"this question is {now.words}")
+        try:
+            self.note_question(entry, questions.WITH, who=who, mark=mark, tries=old["tries"] if old else 0)
+        except StoreError as exc:
+            if exc.code == "revision-conflict":
+                raise StoreError("taken", "somebody else was faster, or the entry changed; read it again") from None
+            raise
 
     def withdraw(self, entry: Entry, reason: str, how: str = "Withdrawn by its author: ") -> None:
         who = origin.me()
         self._step(entry, "skip", "completed", origin.signed(
-            self.with_notes(entry, how + reason), origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
+            self.with_notes(entry, how + reason), origin.AUTHOR, f"{who['agent']}, session {who['session']}"), by_user=False)
         self._unlink(entry)
         self.told()
 
@@ -468,6 +597,7 @@ class Store:
             raise StoreError("left-to-you", "the user left this to you: end it with `agentops todo take`, or add it again "
                                             "with --again and why it needs the user")
         entry.answers, entry.again, entry.kept = old.answers, again or old.again, old.kept
+        entry.asked = old.asked
         for item in sorted(set(entry.items) - set(old.items)):
             old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
                 "work_item_id": item, "session_id": self.session})
@@ -487,7 +617,7 @@ class Store:
         if old.open_question:
             raise StoreError("question-open", "the user asked something about this entry; answer that first")
         # A changed task after a failed attempt or a question is a new request at the owner.
-        entry.answers = []
+        entry.answers, entry.asked = [], None
         self.withdraw(old, REPLACED)
         self._publish(entry, len(history) + 1)
         return "replaced"
@@ -538,6 +668,8 @@ class Store:
         """The user's notes in what was recorded at a request that is over, less its replacement by its author."""
         if request_id not in self._over:
             try:
+                if self.quiet:
+                    return []
                 events = self._events(request_id)
             except StoreError:
                 return []  # a note shown twice does less harm than one that is lost
@@ -546,36 +678,78 @@ class Store:
                                       if NOTES in words and REPLACED not in words.partition(NOTES)[0]]
         return self._over[request_id]
 
+    def _replaced(self, entry: Entry) -> dict[str, Any]:
+        """The place that was kept at the request before this one, if its author only replaced it."""
+        ids = []
+        for generation in range(1, 200):
+            request_id = entries.request_id(self.repo, entry.key, generation)
+            if request_id == entry.request_id:
+                break
+            ids.append(request_id)
+        else:
+            return {}
+        place = next((n for n in range(len(ids) - 1, -1, -1) if self._steps_file(ids[n]).exists()), -1)
+        if place < 0 or self.quiet:
+            return {}
+        try:
+            for request_id in ids[place:]:
+                if request_id not in self._gave_way:
+                    self._gave_way[request_id] = any(
+                        REPLACED in str(value).partition(NOTES)[0] for event in self._events(request_id)
+                        for value in (event.get("details") or {}).values())
+            if all(self._gave_way[request_id] for request_id in ids[place:]):
+                return dict(json.loads(self._steps_file(ids[place]).read_text(encoding="utf-8")))
+        except (StoreError, OSError, ValueError, TypeError):
+            pass
+        return {}
+
     def walk(self, entry: Entry) -> dict[str, Any]:
         """The next step (from 0), the numbers of the steps that are done, and the values found so far.
 
         `failed` has the steps that failed and were passed over, with how; `running` a step whose end was not seen.
         `ran` and `notes`, if any: the steps whose command ran from here, and what the user noted at a step.
-        `earlier`: the notes at steps that its author has changed since.
+        `earlier`: the notes at steps that its author has changed since. `last`: the step that was copied or run last
+        and of which the user did not say how it went, as `step`, `how`, `at` and for one that ran `code` and `good`.
+        `sources`: which step printed a value.
+        `kept`: after a change by its author, in words, what stayed. It is there until the place is saved again.
         """
-        earlier = ""
+        earlier, own = "", True
         try:
             try:
                 saved = self._walk_file(entry).read_text(encoding="utf-8")
             except FileNotFoundError:
-                earlier = self._before(entry)
-                raise
-            doc = json.loads(saved)
-            earlier = str(doc.get("earlier") or "")
-            if doc["steps"] != entries.steps_digest(entry):
-                earlier = _all_notes(doc)
-            if (doc["steps"] == entries.steps_digest(entry) and type(doc["at"]) is int
-                    and 0 <= doc["at"] <= len(entry.steps) and all(type(n) is int for n in doc["done"])
+                earlier, own = self._before(entry), False
+                if not (doc := self._replaced(entry)):
+                    raise
+            else:
+                doc = json.loads(saved)
+            moved = "where" in doc and doc["where"] != entry.where
+            changed, each = moved or doc["steps"] != entries.steps_digest(entry), doc.get("each") or []
+            if own:
+                earlier = _all_notes(doc) if changed else str(doc.get("earlier") or "")
+            if "check" in doc and doc["check"] != entry.check:  # what the old one said does not count for the new one
+                for name in ("last", "running"):
+                    if doc.get(name) and doc[name]["step"] > len(each):
+                        doc[name] = None
+            if ((not changed or each) and type(doc["at"]) is int
+                    and 0 <= doc["at"] <= (len(each) if changed else len(entry.steps)) and all(type(n) is int for n in doc["done"])
                     and all(isinstance(v, str) for v in doc["values"].values())):
                 failed = {str(int(n)): str(how) for n, how in doc.get("failed", {}).items()}
                 running = doc.get("running")
                 if running:
                     running = {"step": int(running["step"]), "at": text.stamp(text.parse_time(running["at"]))}
-                return {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
+                found = {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
                         "running": running or None,
                         **({"earlier": earlier} if earlier else {}),
+                        **({"sources": {str(k): int(n) for k, n in doc["sources"].items()}} if doc.get("sources") else {}),
+                        **({"last": doc["last"]} if isinstance(doc.get("last"), dict) else {}),
                         **({"ran": sorted({int(n) for n in doc["ran"]})} if doc.get("ran") else {}),
                         **({"notes": {str(int(n)): str(note) for n, note in doc["notes"].items()}} if doc.get("notes") else {})}
+                if own and not changed:
+                    return found
+                same = next((n for n, (old, new) in enumerate(zip(each, entries.step_digests(entry))) if old != new),
+                            min(len(each), len(entry.steps)))
+                return {**_carried(found, same, len(each), entry, moved), **({"earlier": earlier} if earlier else {})}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return {**_nowhere(), **({"earlier": earlier} if earlier else {})}
@@ -596,9 +770,10 @@ class Store:
 
     def save_walk(self, entry: Entry, state: dict[str, Any]) -> None:
         # A value that looks like a secret is asked for again instead of being kept.
-        state = {k: v for k, v in state.items() if v or k not in ("ran", "notes", "earlier")}
+        state = {k: v for k, v in state.items() if k != "kept" and (v or k not in ("ran", "notes", "earlier", "last", "sources"))}
         kept = {k: v for k, v in state["values"].items() if shell.mask(f"{k[1:]}={v}") == f"{k[1:]}={v}"}
-        self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry)})
+        self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry),
+                                            "each": entries.step_digests(entry), "where": entry.where, "check": entry.check})
 
     def forget_walk(self, entry: Entry) -> None:
         try:
@@ -645,16 +820,20 @@ class Store:
 
     def recently_settled(self, days: int = 7) -> list[tuple[Entry, str]]:
         """Entries that left the list without the user, newest first, with the evidence."""
+        return self.recently_closed(days)[0]
+
+    def recently_closed(self, days: int = 7) -> tuple[list[tuple[Entry, str]], list[tuple[Entry, str]]]:
+        """What left the list, newest first: without the user, with the evidence; and by the user, with what they said."""
         waiting = {e.key for e in self.load().entries}
-        rows = self.closed(text.now() - timedelta(days=days), "reported-performed")
-        found = []
+        rows = self.closed(text.now() - timedelta(days=days), "reported-performed", "declined")
+        settled, mine = [], []
         for snapshot in sorted(rows, key=lambda s: s["updated_at"], reverse=True):
             entry, end = entries.from_snapshot(snapshot), self.ending(snapshot)
             note = end["note"]
-            if entry and entry.key not in waiting and end["kind"] == "settled":
+            if entry and entry.key not in waiting and end["kind"] in ("settled", "done", "decided", "dropped"):
                 waiting.add(entry.key)  # only the last request of a key counts
-                found.append((entry, note))
-        return found
+                (settled if end["kind"] == "settled" else mine).append((entry, note))
+        return settled, mine
 
     def bring_back(self, entry: Entry) -> None:
         """The user says that it is still needed. No program takes it off again."""
@@ -667,7 +846,17 @@ class Store:
 
     def save_copy(self, found: list[Entry]) -> None:
         self._save(self.state_dir / "last-list.json",
-                   {"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found]})
+                   {"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found], "raw": self._raw})
+
+    def copied(self) -> tuple[Loaded, datetime] | None:
+        """The list as it was read last, and when. Nothing is asked, so it may be wrong by now."""
+        copy, self.quiet = self.read_copy(), True
+        try:
+            return (self._build(list(copy["raw"].values()), ask=False), text.parse_time(copy["at"])) if copy else None
+        except Exception:  # noqa: BLE001 - from an older version, or damaged: then the server tells
+            return None
+        finally:
+            self.quiet = False
 
     def _save(self, path: Path, doc: dict[str, Any]) -> None:
         try:

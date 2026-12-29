@@ -16,12 +16,14 @@ For agents:
   agentops todo withdraw KEY --reason TEXT
   agentops todo take KEY TEXT       take what the user left to you, with what you do about it
   agentops todo questions           open questions from the user
+  agentops todo pick KEY            take a question before you answer it; again within 10 minutes: still at it
   agentops todo answer KEY TEXT
   agentops todo check-actions FILE  check a reviewed action file
 
 Without anyone:
   agentops todo sweep               take off what is settled, mark what may be outdated (--dry-run only tells)
   agentops todo timer install       do that every hour; way back: timer remove
+  agentops todo listen              see to it that questions get an answer (listen install; way back: listen remove)
 
 Guide: docs/runbooks/todo.md
 """
@@ -35,11 +37,21 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from operator_requests import RequestClientError, _check_content  # noqa: E402
 from operator_todo import actions, entry as entries, faults, lane, ledger, origin, practice, screen, settled, text  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.entry import EntryError  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
+
+
+def _check_content(value: Any) -> None:
+    """Refuse what looks like a secret. Loaded only when used: it takes longer than the first page may."""
+    from operator_requests import _check_content as check
+    check(value)
+
+
+def _refused(exc: BaseException) -> bool:
+    module = sys.modules.get("operator_requests")
+    return bool(module and isinstance(exc, module.RequestClientError))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -81,6 +93,11 @@ def _parser() -> argparse.ArgumentParser:
     answer = commands.add_parser("answer", help="answer the open question of an entry")
     answer.add_argument("key")
     answer.add_argument("text")
+    pick = commands.add_parser("pick", help="take the open question of an entry; exit code 4: somebody else has it")
+    pick.add_argument("key")
+    ear = commands.add_parser("listen", help="have questions answered by the session that raised the entry, or by a small fresh one")
+    ear.add_argument("what", nargs="?", choices=("install", "remove", "status"), help="the timer that does it all day")
+    ear.add_argument("--for", type=float, default=0, dest="minutes", metavar="MINUTES", help="keep looking for so long (default: one look)")
     take = commands.add_parser("take", help="take an entry that the user left to you")
     take.add_argument("key")
     take.add_argument("text", help="what you do about it")
@@ -161,9 +178,6 @@ def interactive(store: Store, library: Library) -> int:
         return app.run()
     except Unreachable as exc:
         return _show_copy(store, exc, False, app.term.width)
-    except KeyboardInterrupt:
-        print()
-        return 130
 
 
 def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
@@ -353,17 +367,19 @@ def _open_entry(store: Store, key: str) -> entries.Entry:
 
 
 def questions(store: Store, as_json: bool) -> int:
-    found = store.load().entries
+    from operator_todo import question
+    found = [(e, question.status(e)) for e in store.load().entries]
     rows = [{"key": e.key, "title": text.clean(e.title), "question": text.clean(e.open_question["question"]),
-             "asked_at": e.open_question["at"], "sessions": sorted({d["session_id"] for d in e.links})}
-            for e in found if e.open_question]
+             "asked_at": e.open_question["at"], "sessions": sorted({d["session_id"] for d in e.links}),
+             "state": now.state, "words": now.words, "free": now.free}
+            for e, now in sorted((r for r in found if r[1] and r[0].open_question), key=lambda r: not r[1].free)]
     if as_json:
         _print_json({"schema": "agentops-todo-questions/v1", "questions": rows})
     elif not rows:
         print("No open questions.")
     for row in rows if not as_json else []:
-        print(f"{row['key']}: {row['question']}\n  about: {row['title']}, asked {text.ago(text.parse_time(row['asked_at']))}"
-              f"\n  answer: agentops todo answer {row['key']} \"...\"")
+        print(f"{row['key']}: {row['question']}\n  about: {row['title']}, asked {text.ago(text.parse_time(row['asked_at']))}, {row['words']}"
+              f"\n  answer: agentops todo pick {row['key']}, then: agentops todo answer {row['key']} \"...\"")
     return 0
 
 
@@ -381,6 +397,11 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "timer":
             print("\n".join(settled.TIMER.act(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
             return 0
+        if args.command == "listen" and args.what:
+            from operator_todo.listen import TIMER
+            print("\n".join(TIMER.act(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
+            if args.what == "install":
+                return 0
         library = library or Library(Config.load())
         if args.command == "practice":
             found = [_read(args.file)] if args.file else practice.examples()
@@ -417,6 +438,17 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             store.answer(_open_entry(store, args.key), reply)
             print("answered; the user sees it at the entry")
             return 0
+        if args.command == "pick":
+            me = origin.me()
+            store.pick(_open_entry(store, args.key), me["agent"], me["session"])
+            print("it is yours for 10 minutes; do this again if you need longer")
+            return 0
+        if args.command == "listen":
+            from operator_todo.listen import listen, silence, troubles
+            if args.what:
+                print("\n".join(troubles(store.state_dir)) if args.what == "status" else silence(store, library.config))
+                return 0
+            return listen(store, library.config, args.minutes)
         if args.command == "withdraw":
             reason = text.clean(args.reason).strip()
             if not reason:
@@ -446,9 +478,11 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
     except Unreachable as exc:
         print(f"todo: the server cannot be reached ({exc}); nothing is known to be recorded", file=sys.stderr)
         return 3
-    except (ActionError, RequestClientError, StoreError, ledger.LedgerError, OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:
+        if not isinstance(exc, (ActionError, StoreError, ledger.LedgerError, OSError, UnicodeDecodeError)) and not _refused(exc):
+            raise
         print(f"todo: {exc}", file=sys.stderr)
-        return 2
+        return 4 if getattr(exc, "code", "") == "taken" else 2
     finally:
         if owner is not None:
             owner.close()

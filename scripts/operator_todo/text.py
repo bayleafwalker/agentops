@@ -124,7 +124,9 @@ def whole(value: object, rows: list[str]) -> list[str]:
     """The commands, paths and links in a text that `rows` cut in two; each safe to show as it is."""
     found: list[str] = []
     for line in map(str.strip, str(value).split("\n")):
-        if re.search(r"^~?/|(?:^|\s)--?[A-Za-z]", line):  # a path, or it has options and so is a command itself
+        if line.startswith("$ "):  # a command in an answer
+            found.append(line[2:])
+        elif re.search(r"^~?/|(?:^|\s)--?[A-Za-z]", line):  # a path, or it has options and so is a command itself
             found.append(line)
         else:
             found += [m[1] or m[2].strip("`").rstrip(".,;:") for m in _COPYABLE.finditer(line)]

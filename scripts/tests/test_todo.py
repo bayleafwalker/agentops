@@ -1,29 +1,45 @@
 """`agentops todo`: hostile text, reviewed actions only, honest recording, and the screens."""
+
 from __future__ import annotations
 
-import fcntl
+
 import io
+
 import json
+
 import os
-import pty
+
+
 import re
-import select
-import struct
+
+
+
 import subprocess
+
 import sys
-import termios
+
+
 import time
+
 from datetime import datetime, timedelta, timezone
+
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import todo  # noqa: E402
+
 import todo_support as support  # noqa: E402
-from operator_todo import actions, entry as entries, origin, screen, shell, text, walk  # noqa: E402
+
+from operator_todo import actions, entry as entries, origin, screen, shell, text  # noqa: E402
+
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
+
+from vt import Play  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
 
 HOSTILE = "Pay\x1b[2J\x1b[H\x1b]0;evil\x07 now\x1b[8m\u202egnp.exe\u200b\x9b1m\x00\r"
@@ -40,7 +56,7 @@ def world(tmp_path, monkeypatch):
     config = Config(remotes=[str(tmp_path / "server") + "/"], workspace=tmp_path / "workspace", default_item=7)
     library = Library(config, tmp_path / "private")
 
-    monkeypatch.setattr(walk, "QUICK", 0)
+    monkeypatch.setattr(screen, "SOON", 0)
     # An agent may run these tests; for them a person sits at the terminal.
     monkeypatch.setattr(origin, "ancestors", lambda: ["bash", "kitty"])
 
@@ -301,59 +317,10 @@ def test_a_crashed_check_is_not_an_answer(world):
 
 # The screens, driven through a real pseudo-terminal
 
-class Screenplay:
-    """Fork the tool on a terminal, press keys, and read what it shows."""
 
-    def __init__(self, world, *argv, size=(34, 90), env=None):
-        self.pid, self.fd = pty.fork()
-        if self.pid == 0:  # pragma: no cover - the child
-            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
-            os.environ.update({"TERM": "xterm", **(env or {})})
-            # The parent keeps its own stand-in for the server, so hand the result back as a file.
-            sys.stdin, sys.stdout, sys.stderr = open(0), open(1, "w"), open(2, "w")
-            code = 99
-            try:
-                code = world.main(*argv)
-                sys.stdout.flush()
-                (world.bed.parent / "after.json").write_text(json.dumps([world.owner.requests, world.owner.history]))
-            finally:
-                os._exit(code)
-        self.world, self.seen, self.at = world, "", 0
-
-    def until(self, words, timeout=15.0):
-        end, start = time.monotonic() + timeout, self.at
-        while words not in self.seen[start:]:
-            if time.monotonic() > end:
-                os.kill(self.pid, 9)
-                os.waitpid(self.pid, 0)
-                pytest.fail(f"did not see {words!r} in:\n{self.seen[start:]}")
-            if select.select([self.fd], [], [], 0.2)[0]:
-                try:
-                    self.seen += os.read(self.fd, 65536).decode(errors="replace").replace("\r\n", "\n")
-                except OSError:
-                    break
-        assert words in self.seen[start:], self.seen[start:]
-        self.at = self.seen.index(words, start) + len(words)
-        time.sleep(0.05)  # let it reach the key prompt
-        return self
-
-    def press(self, keys):
-        os.write(self.fd, keys.encode())
-        return self
-
-    def end(self):
-        while True:
-            try:
-                data = os.read(self.fd, 65536)
-            except OSError:
-                break
-            if not data:
-                break
-            self.seen += data.decode(errors="replace").replace("\r\n", "\n")
-        code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
-        self.world.owner.requests, self.world.owner.history = json.loads(
-            (self.world.bed.parent / "after.json").read_text())
-        return code
+def leave(play):
+    """Back to the list and out."""
+    return play.press("q").until("q quit").press("q").end()
 
 
 def ending(world, key="water-the-herbs"):
@@ -362,85 +329,80 @@ def ending(world, key="water-the-herbs"):
 
 def test_do_checks_runs_checks_again_and_records(world):
     world.add()
-    play = Screenplay(world).until("1 thing waits for you").until("q quit").press("\r").until("[d] do it now").press("d")
-    play.until("This will run").until("[Enter] run it")
-    assert "python3 @/scripts/bed.py water herbs --minutes=3" in play.seen
+    play = Play(world).until("1 for you", "read").press("\r").until("Reviewed command", "Enter run")
+    assert "python3 @/scripts/bed.py water herbs --minutes=3" in play.screen.text
     assert not (world.bed / "herbs").exists()
-    play.press("\r").until("watering herbs").until("Done.").press(" ").until("Nothing waits for you.").press("q")
-    assert play.end() == 0
+    play.press("\r").until("Water the herb bed: done, and checked: herbs: soil is wet", "u takes it back", "Nothing for you.")
+    assert play.press("q").end() == 0 and "watering herbs" in play.raw
     end = ending(world)
     assert end["state"] == "done" and "checked: herbs: soil is wet" in end["note"] and "main at" in end["note"]
 
 
-def test_any_other_key_runs_nothing_and_typing_ahead_does_not_count(world):
+def test_typing_ahead_does_not_run_anything(world, monkeypatch):
+    monkeypatch.setattr(screen, "SOON", 30)
     world.add()
-    play = Screenplay(world).until("q quit").press("\r").until("[d] do it now").press("d\r\r\r").until("[Enter] run it")
-    play.press("x").until("Nothing was run.").press(" ").until("[q] back").press("q").until("q quit").press("q")
-    play.end()
+    play = Play(world).until("q quit").press("\r\r\r").until("Enter run").press("\r").until("That was quick")
+    leave(play)
     assert not (world.bed / "herbs").exists() and ending(world)["state"] == "open"
 
 
 def test_a_failure_is_plain_and_never_done(world):
     world.add()
     (world.bed / "no-water").touch()
-    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("run it").press("\r")
-    play.until("no water pressure").until("It did not work.").until("Press a key").press(" ").until("last try failed")
-    play.press("q").end()
+    play = opened(world).until("Enter run").press("\r")
+    play.until("It did not work", "The command ended with an error (code 4)", "Enter tell its author", "r run again")
+    play.press("q").until("last try failed", "q quit").press("q").end()
     (e,) = world.load()
-    assert e.state == "open" and "error (code 4)" in e.failed["note"]
+    assert e.state == "open" and "error (code 4)" in e.failed["note"] and "no water pressure" in play.raw
     # Fixed by hand meanwhile: a passing check alone does not close an entry whose try failed.
     (world.bed / "herbs").touch()
-    play = Screenplay(world).until("last try failed").until("q quit").press("q")
+    play = Play(world).until("last try failed", "read").press("q")
     play.end()
     assert ending(world)["state"] == "open"
 
 
 def test_main_changing_between_showing_and_running_stops_it(world):
     world.add()
-    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("[Enter] run it")
+    play = opened(world).until("Enter run")
     path = world.checkout / ".agentops" / "todo-actions.toml"
     path.write_text(path.read_text().replace("Opens the valve", "Floods the garden through the valve"))
     support.push(world.checkout)
-    play.press("\r").until("changed while you were reading").press(" ").until("q quit").press("q").end()
+    play.press("\r").until("changed while you were reading", "| Floods the garden", "Enter run")
+    leave(play)
     assert not (world.bed / "herbs").exists() and ending(world)["state"] == "open"
 
 
 def test_a_passing_check_takes_the_entry_off_the_list_with_its_evidence(world):
     world.add()
     (world.bed / "herbs").touch()
-    play = Screenplay(world).until("Taken off the list, because this is already done:")
-    play.until("Opens the valve of one plant bed for a few minutes. (bed=herbs, minutes=3)")
-    play.until("asked as: Water the herb bed; check: herbs: soil is wet")
-    play.until("q quit").press("q").end()
-    assert ending(world)["state"] == "done"
+    play = Play(world).until("Nothing for you.", "Taken off: Water the herb bed. Already done: herbs: soil is wet")
+    play.press("q").end()
+    assert ending(world)["state"] == "done" and "herbs: soil is wet" in ending(world)["note"]
 
 
 def test_by_hand_asks_the_check_first(world):
     world.add()
-    play = Screenplay(world).until("q quit").press("\r").until("[h] done by hand").press("h")
-    play.until("The check says it is not done yet.").press(" ").until("[h] done by hand")
+    play = opened(world).do("d", "How far did you get?", "1", "the check says it is not done yet")
     (world.bed / "herbs").touch()
-    play.press("h").until("Recorded as done.").press(" ").until("Nothing waits").press("q").end()
+    play.do("d", "How far did you get?", "1", "Nothing for you.").press("q").end()
     assert "Done by hand, and checked" in ending(world)["note"]
 
 
 def test_by_hand_without_a_check_is_on_the_users_word(world):
     world.add(action=None, steps=[{"say": "Open the tap.", "run": "tap --open"}])
-    play = Screenplay(world).until("q quit").press("\r").until("NOT REVIEWED").until("tap --open").until("[h]")
-    assert "[d]" not in play.seen
-    play.press("dh").until("on your word?").press("n").until("Nothing was recorded.").press(" ").until("[h]").press("h")
-    play.until("on your word?").press("y").until("Recorded as done.").press(" ").until("q quit").press("q").end()
+    play = opened(world).until("NOT REVIEWED", "tap --open", "Enter copy")
+    play.do("d", "How far did you get?", "1", "Water the herb bed: done, sent").press("q").end()
     assert "not checked" in ending(world)["note"]
 
 
 def test_skip_until_a_day_and_for_good(world, capsys):
     world.add()
     world.owner.item_revision[7] = 2  # the work item moved on; the owner calls the request stale
-    play = Screenplay(world).until("may be out of date").until("q quit").press("\r").until("[s] skip").press("s")
-    play.until("Until when?").press("3d\r").until("It comes back on").press(" ").until("Nothing waits for you.")
-    play.until("l show 1 for later").press("l").until("back on").until("q quit").press("\r").until("[s] skip").press("s")
-    play.until("Until when?").press("never\r").until("Why not?").press("We moved house\r").until("Drop it?").press("y").until("Dropped.").press(" ")
-    play.until("q quit").press("q").end()
+    play = Play(world).until("may be out of date", "q quit").do("z", "When does it come back?", "4", "Until when?", "3d\r", "not now, back on")
+    play.until("Nothing for you.", "u takes it back").press("q").end()
+    assert world.load()[0].later
+    play = Play(world).until("Later: 1, back on", "read").do("o", ("For later", "1 Water the herb bed"), "1", "Enter open", "\r", "Enter run")
+    play.do("z", "5 never", "5", "Why not?", "We moved house\r", "dropped").press("q").end()
     end = ending(world)
     assert (end["state"], end["kind"], end["note"]) == ("not doing it", "dropped", "We moved house")
     assert world.add() == 2 and "We moved house" in capsys.readouterr().err
@@ -459,36 +421,41 @@ def test_deferral_ends_by_itself(world):
 
 def test_ask_answer_and_ask_again(world, capsys):
     world.add()
-    play = Screenplay(world).until("q quit").press("\r").until("[a] ask").press("a").until("What do you want to know?")
-    play.press("Which tap?\r").until("Asked.").press(" ").until("you asked, no answer yet").until("q quit").press("q").end()
+    opened(world).do("a", "Your question to its author", "Which tap?\r", "Water the herb bed: asked").press("q").end()
     assert world.main("questions") == 0
     assert "Which tap?" in capsys.readouterr().out
     assert world.add(title="Changed meanwhile") == 0  # an edit keeps the question
+    play = Play(world).until("you asked: received", "read").do("\r", ("You asked just now: Which tap?", "No answer yet: received"))
+    leave(play)
     assert world.main("answer", "water-the-herbs", "The left one") == 0
     assert world.main("answer", "water-the-herbs", "Twice") == 2
     capsys.readouterr()
     assert world.main("questions") == 0 and "No open questions" in capsys.readouterr().out
-    play = Screenplay(world).until("answered").until("q quit").press("\r").until("The left one").until("[a] ask")
-    play.press("a").until("What do you").press("Left from where?\r").until("Asked.").press(" ").until("q quit")
+    play = Play(world).until("answered", "read").do("\r", ("Answer", "| The left one"), "a", "Your question", "Left from where?\r", "asked, sent")
     play.press("q").end()
     assert [q["question"] for q in world.load()[0].questions] == ["Which tap?", "Left from where?"]
     assert world.load()[0].open_question
 
 
 def test_decide_records_the_choice_and_agents_can_read_it(world, capsys):
-    world.add(kind="decide", action=None, options=[
-        {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}])
-    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press("d").until("number of your choice")
-    play.press("2\r").until("| Mint").until("Record it?").press("y").until("Recorded.").press(" ").until("q quit")
-    play.press("q").end()
+    decision(world)
+    play = opened(world).until("1 Basil (recommended)", "| Summer salads", "1-3 select", gone=["Enter record", "> 1"])
+    play.do("2", ("> 2 Mint", 'Enter record "Mint"'), "\r", 'decided "Mint"').press("q").end()
     capsys.readouterr()
     assert world.main("show", "water-the-herbs", "--json") == 0
     assert json.loads(capsys.readouterr().out)["ending"]["note"] == "Decision: Mint"
 
 
+def test_an_answer_of_ones_own(world):
+    decision(world)
+    play = opened(world).do("3", "Your own answer", "\r", "Nothing is typed yet", "Both, password: hunter2\r", "decided")
+    play.press("q").end()
+    assert ending(world)["note"] == "Decision: Both, password [masked]"
+
+
 def test_agents_cannot_open_the_list_to_act(world):
     world.add()
-    play = Screenplay(world, env={"CLAUDECODE": "1"}).until("Agents can read this list but not act on it")
+    play = Play(world, env={"CLAUDECODE": "1"}).until("Agents can read this list but not act on it")
     assert play.end() == 2
 
 
@@ -618,9 +585,10 @@ def test_another_repository_cannot_use_a_familiar_name(world, tmp_path):
 
 def test_the_run_page_shows_the_address(world, tmp_path):
     world.add()
-    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("[Enter] run it")
-    assert "/server/garden.git,mainat" in play.seen.replace("\n| ", "").replace(" ", "")
-    play.press("x").until("Nothing was run.").press(" ").until("[q] back").press("qq").end()
+    play = opened(world).until("Enter run")
+    assert "/server/garden.git,mainat" in "".join(row.strip().removeprefix("|") for row in
+                                                 play.screen.text.partition("from ")[2].split("\n")).replace(" ", "")
+    leave(play)
 
 
 @pytest.mark.parametrize("width", [34, 80, 100])
@@ -644,12 +612,28 @@ def test_foreign_text_is_marked_on_every_row(world, width):
                 assert fake[:9] not in row or row.startswith("| "), row
 
 
-def test_the_terminal_does_not_wrap_foreign_rows(world):
+@pytest.mark.parametrize("size", [(24, 80), (20, 60), (24, 34)])
+def test_foreign_text_never_starts_a_row_on_a_page(world, size):
+    """It stands after a word of the tool or behind the mark, so that it cannot look like a row of the tool."""
+    fake = "Reviewed action: harmless"
+    foreign = ("x" * 24 + " ") * 4 + fake
+    world.add(why=foreign, waiting=foreign, expected=foreign, way_back=foreign, title=("y" * 23 + " ") * 2 + fake[:20], action=None,
+              steps=[{"say": foreign, "run": "echo a", "expect": foreign, "if_wrong": foreign}])
+    decision(world, key="which", why=foreign, waiting=foreign)
+    play = Play(world, size=size).until("q quit")
+    for key in ("\r", " ", " ", " ", "q", "j", "\r", " ", " ", "q"):
+        play.press(key).until("q ")
+    leave(play.press("?").until("All keys"))
+    for page in play.pages:
+        assert not any(row.lstrip().startswith("Reviewed action") for row in page.split("\n")), page
+
+
+def test_nothing_foreign_is_drawn_with_wrapping_on(world):
     world.add()
-    play = Screenplay(world).until("q quit").press("q")
-    play.end()
-    listing = play.seen.split("\x1b[H\x1b[2J")[-1]
-    assert listing.startswith("\x1b[?7l") and "\x1b[?7h" in listing
+    play = Play(world).until("read", "q quit")
+    assert play.screen.modes["7"] is False
+    play.press("q").end()
+    assert play.screen.modes["7"] and not play.screen.wrapped
 
 
 @pytest.mark.parametrize("break_it", ["absolute link", "wrong type", "not utf-8", "year 1", "odd history"])
@@ -673,9 +657,8 @@ def test_one_bad_thing_does_not_stop_the_list(world, break_it):
     if break_it in ("absolute link", "wrong type", "not utf-8"):
         support.push(world.checkout)
         world.library._tips.clear()
-    play = Screenplay(world).until("wait").until("q quit").press("q")
+    play = Play(world).until("Another thing", "read").press("q")
     assert play.end() == 0
-    assert "Another thing" in play.seen
     if break_it in ("year 1", "odd history"):
         assert "1 entry cannot be read" in play.seen and "| Water the herb bed" in play.seen
     if break_it == "absolute link":  # and the rest of that repository still works
@@ -693,12 +676,11 @@ def test_a_second_run_asks_first(world):
     world.add()
     (e,) = world.load()
     world.store.start(e)  # another window, still running
-    play = Screenplay(world).until("started, no result yet").until("q quit").press("\r").until("may still be running")
-    play.until("do it now").press("d").until("run it a second time?").press("n").until("Nothing was run.").press(" ")
-    play.until("[q] back").press("qq").end()
+    play = Play(world).until("started, no result yet", "read").do("\r", ("Started", "Enter run"))
+    play.press("\r").until("may still be running. Enter runs it a second time", "Enter run it a second time")
+    leave(play)
     assert not (world.bed / "herbs").exists()
-    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("a second time?").press("y")
-    play.until("[Enter] run it").press("\r").until("Done.").press(" ").until("q quit").press("q").end()
+    play = opened(world).until("Enter run").do("\r", "a second time", "\r", "done, and checked").press("q").end()
     assert (world.bed / "herbs").exists()
 
 
@@ -710,14 +692,15 @@ def test_a_lost_result_says_what_really_happens(world):
         raise Unreachable("owner-transport-failed", "no route")
 
     world.owner._report_performed = gone
-    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("run it").press("\r")
-    play.until("so it is not recorded").until("Press a key").press(" ").until("q quit").press("q").end()
-    assert "entry closes by itself" not in play.seen and "press [d]" in play.seen
+    play = opened(world).until("Enter run").do("\r", "done, and checked")
+    play.press("q").end()
+    printed = " ".join(play.screen.text.split())
+    assert "NOT RECORDED: Water the herb bed" in printed and "Do not run it again" in printed
     world.owner._report_performed = real
-    # What it said is true: it stays, and d records it without running it again.
-    play = Screenplay(world).until("started, no result yet").until("q quit").press("\r").until("do it now").press("d")
-    play.until("already done").until("It is off the list.").press(" ").until("q quit").press("q").end()
-    assert "This will run" not in play.seen and ending(world)["state"] == "done"
+    # What it said is true: it stays, and Enter records it without running it again.
+    play = Play(world).until("started, no result yet", "read").do("\r", "Enter run", "\r", "a second time", "\r", "done already")
+    play.press("q").end()
+    assert "watering" not in play.raw and ending(world)["state"] == "done"
 
 
 def test_reading_again_fetches_again(world):
@@ -767,34 +750,34 @@ def test_commands_come_without_prefix_and_odd_ones_are_flagged(world, capfd):
     assert "U+0430" in capfd.readouterr().err
     page = "\n".join(screen.entry_lines(world.load()[0], 80))
     assert "CAREFUL, unusual in a command: U+0430" in page
-    play = Screenplay(world).until("q quit").press("\r").until("[c] copy").press("c").until("Which one?").press("1\r")
-    play.until("\x1b]52;c;dGFwIC0tb3Blbg==\x07").until("Copied").press(" ").until("[c] copy").press("c")
-    play.until("Which one?").press("2\r").until("Not copied").until("U+0430").press(" ").until("[q] back").press("qq").end()
-    assert play.seen.count("\x1b]52") == 1
+    play = opened(world).do("\r", ("Copied", "d it worked, next step"), "d", ("U+0430", "cannot be run or copied here"))
+    play.do("c", "It is not copied")
+    leave(play)
+    assert play.screen.clipboard == ["52;c;dGFwIC0tb3Blbg=="]
 
 
-def test_a_long_entry_is_paged_and_the_warning_stays(world):
+def test_a_long_page_turns_and_its_head_and_keys_stay(world):
     world.add(action=None, steps=[{"say": f"Step number {n}.", "run": f"tool --step {n}"} for n in range(1, 21)])
-    play = Screenplay(world, size=(24, 80)).until("q quit").press("\r").until("space and b turn the page").until("back")
-    for _ in range(8):
-        play.press(" ").until("[q] back")
-    play.press("qq").end()
-    pages = play.seen.split("\x1b[H\x1b[2J")[2:-1]
-    assert len(pages) >= 8 and any("tool --step 20" in p for p in pages) and any("Checked by its author" in p for p in pages)
+    play = Play(world, size=(24, 80)).until("q quit").do("\r", "q back", "i", "space turns the page")
+    pages = [play.screen.text]
+    for _ in range(9):
+        play.press(" ").until("q back")
+        pages.append(play.screen.text)
+    play.press("q").until("step 1 of 20")
+    leave(play)
+    assert any("tool --step 20" in p for p in pages) and any("Checked by its author" in p for p in pages)
     for page in pages:
-        assert "NOT REVIEWED: an agent wrote these steps" in page and page.count("\n") < 24
+        assert page.startswith("| Water the herb bed") and "NOT REVIEWED: an agent wrote these steps" in page and page.endswith("q back")
 
 
 def test_a_long_list_fits_and_opens_by_number(world):
     for n in range(1, 13):
         publish_raw(world, key=f"thing-{n:02}", title=f"Thing {n:02}", action=None, steps=[{"say": "Do it."}])
     titles = [e.title for e in world.load()]
-    play = Screenplay(world, size=(24, 80)).until("q quit").press("1").until("another digit").press("2")
-    play.until(f"| {titles[11]}").until("[q] back").press("q").until("q quit").press("3").until(f"| {titles[2]}")
-    play.until("[q] back").press("q").until("q quit").press("1").until("another digit").press("\r").until(f"| {titles[0]}")
-    play.until("[q] back").press("q").until("q quit").press("q").end()
-    for page in play.seen.split("\x1b[H\x1b[2J")[1:]:
-        assert page.count("\n") < 24
+    play = Play(world, size=(12, 80)).until("read", "q quit").do("1", "another digit", "2", (titles[11], "q back"), "q", "q quit")
+    assert f"> 12 {titles[11]}" in " ".join(play.screen.text.split())  # the chosen one is always on the page
+    play.do("3", (titles[2], "q back"), "q", "q quit", "1", "another digit", "\r", (titles[0], "q back"), "q", "q quit")
+    play.press("G").until("That key does nothing here").press("q").end()
 
 
 def test_a_copy_changed_while_it_is_shown_does_not_run(world, tmp_path, monkeypatch):
@@ -803,30 +786,32 @@ def test_a_copy_changed_while_it_is_shown_does_not_run(world, tmp_path, monkeypa
     (tmp_path / "private").mkdir(mode=0o700)
     monkeypatch.setattr("tempfile.tempdir", None)
     assert world.add() == 0
-    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("run it")
+    play = opened(world).until("Enter run")
     for script in (tmp_path / "private").rglob("bed.py"):
         script.write_text("print('NOT REVIEWED CODE')")
-    play.press("\r").until("Done.").until("Press a key").press(" ").until("Nothing waits").press("q")
+    play.press("\r").until("done, and checked").press("q")
     assert play.end() == 0
-    assert "NOT REVIEWED CODE" not in play.seen and (world.bed / "herbs").exists()
+    assert "NOT REVIEWED CODE" not in play.raw and (world.bed / "herbs").exists()
 
 
 @pytest.mark.parametrize("zone", ["Europe/Helsinki", "America/Los_Angeles"])
 def test_the_last_day_of_the_calendar_can_be_drawn_and_typed(world, zone):
     assert world.add() == 0
     world.store.later(world.load()[0], "9999-12-31T23:59:59Z")
-    play = Screenplay(world, env={"TZ": zone}).until("q quit").press("l").until("9999").until("q quit").press("q")
+    play = Play(world, env={"TZ": zone}).until("9999", "q quit").do("o", "back on Fri 31 Dec 9999", "q", "q quit").press("q")
     assert play.end() == 0
     assert world.add(key="second", title="Second") == 0
-    play = Screenplay(world, env={"TZ": zone}).until("q quit").press("\r").until("[q] back").press("s")
-    play.until("> ").press("9999-12-31\r").until("Try again").until("> ").press("q\r").until("[q] back").press("q").until("q quit")
+    play = Play(world, env={"TZ": zone}).until("Second", "read").do("z", "another day", "4", "Until when?")
+    play.do("9999-12-31\r", "not a day", "\x1b", "another day", "q", "q quit")
     assert play.press("q").end() == 0
 
 
 LONG = ("gardenctl plan add --scope user spring-planting -e GARDEN_PROFILE=/srv/garden/plans/environment-record/profiles/"
         "greenhouse-inbox-native-shared-by-everyone.json -- /srv/garden/plans/tools/bin/gardenctl operator-requests serve"
         " --quiet")
+
 LINK = "https://garden.example.invalid/beds/" + "herbs-and-roses-" * 14 + "end"
+
 WIDTHS = [60, 80, 100, 200]
 
 
@@ -839,12 +824,14 @@ def with_commands(world, *commands, **over):
 def test_a_long_command_is_one_unbroken_line(world, width):
     assert len(LONG) > 200
     with_commands(world, LONG, check=LONG + " --check", way_back="Run " + LONG + " --undo", expected=f"See {LINK}.")
-    play = Screenplay(world, size=(80, width)).until("read again").press("\r").until("back").press("qq")
-    assert play.end() == 0
-    page = play.seen.split("\x1b[H\x1b[2J")[2]
+    play = Play(world, size=(110, width)).until("read").do("\r", "q back")
+    # As the terminal itself continues a line: only that can be selected whole.
+    assert LONG in play.screen.unbroken and "Run " + LONG + " --undo" in play.screen.unbroken
+    play.do("i", "Checked by its author")
     for exact in (LONG, LONG + " --check", "Run " + LONG + " --undo", LINK):
-        # On a line of its own, with the terminal's own wrapping on: only that can be selected whole.
-        assert f"\x1b[?7h\x1b[36m{exact}\x1b[0m\n" in page, exact
+        assert exact in play.screen.unbroken, exact
+    play.press("q").until("q back")
+    assert leave(play) == 0
 
 
 def test_the_same_holds_when_it_is_printed(world, capsys):
@@ -869,19 +856,16 @@ def test_only_the_commands_that_can_be_trusted_to_look_right_are_printed(world, 
 
 
 @pytest.mark.parametrize("height", [18, 24])
-def test_pages_count_the_rows_of_a_wrapped_command(world, height):
+def test_every_part_of_a_long_command_can_be_reached(world, height):
     with_commands(world, *(f"{LONG} --number={n}" for n in range(1, 7)))
-    play = Screenplay(world, size=(height, 60)).until("read again").press("\r").until("[q] back")
-    for key in " " * 30 + "b" * 30:
-        play.press(key).until("[q] back")
-    play.press("qq").end()
-    pages = play.seen.split("\x1b[H\x1b[2J")[2:-1]
-    for n in range(1, 7):
-        assert any(f"{LONG} --number={n}\x1b[0m" in page for page in pages[:31])
-    assert "Why" in pages[-1]
-    for page in pages:
-        rows = [re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", row) for row in page.split("\n")]
-        assert "NOT REVIEWED: an agent" in page and sum(max(-(-len(row) // 60), 1) for row in rows) <= height
+    play = Play(world, size=(height, 60)).until("q quit").do("\r", "q back", "i", "rows 1-")
+    seen = set()
+    for key in [" "] * 14 + ["\x1b[5~"] * 14:
+        play.press(key).until("q back")
+        assert len(play.screen.rows) == height and play.screen.rows[-1].endswith("q back")
+        seen |= {n for n in range(1, 7) if f"{LONG} --number={n}" in play.screen.unbroken}
+    assert seen == set(range(1, 7)) and "Name: water-the-herbs" in play.screen.text
+    leave(play.press("q").until("step 1 of 6"))
 
 
 def stub(folder, name, body="cat"):
@@ -891,8 +875,8 @@ def stub(folder, name, body="cat"):
 
 
 @pytest.mark.parametrize("env,log,says", [
-    ({"WAYLAND_DISPLAY": "w"}, "wl-copy ", "Copied to the clipboard."),
-    ({"DISPLAY": ":0"}, "xclip -selection clipboard ", "Copied to the clipboard."),
+    ({"WAYLAND_DISPLAY": "w"}, "wl-copy ", "Copied."),
+    ({"DISPLAY": ":0"}, "xclip -selection clipboard ", "Copied."),
     ({"TMUX": "t"}, "tmux load-buffer -w - ", "Copied to the tmux buffer"),
     ({"WAYLAND_DISPLAY": "w", "SSH_CONNECTION": "s"}, "", "Copied, if your terminal allows it"),
     ({"DISPLAY": ":0", "broken": "1"}, None, "Copied, if your terminal allows it"),
@@ -903,194 +887,120 @@ def test_copy_takes_the_way_that_works(world, tmp_path, env, log, says):
         stub(tools, name, "false" if env.get("broken") else "cat")
     with_commands(world, LONG)
     env = {**env, "PATH": f"{tools}:{os.environ['PATH']}"}
-    play = Screenplay(world, env=env).until("q quit").press("\r").until("[c] copy").press("c").until(says)
-    play.until(LONG).until("Press a key").press(" ").until("[q] back").press("qq").end()
+    play = opened(world, env=env).do("c", says)
+    leave(play)
     if log is not None:
         assert ((tools / "log").read_text() if log else "") == (log + LONG if log else "")
-    assert ("\x1b]52;c;" in play.seen) == ("if your terminal allows it;" in play.seen)
+    assert bool(play.screen.clipboard) == ("if your terminal allows it;" in " ".join(play.seen.split()))
 
 
 def decision(world, **over):
-    assert world.add(**over, kind="decide", action=None, options=[
-        {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}]) == 0
+    assert world.add(**{**over, "kind": "decide", "action": None, "options": [
+        {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea"}]}) == 0
 
 
-def test_enter_after_the_key_does_not_close_the_question(world):
+def test_nothing_is_preselected_and_wrong_numbers_say_so(world):
     decision(world)
-    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press("d\r").until("Nothing was typed.")
-    play.press("9\r").until("There is no option 9").press("q\r").until("[d] decide")
-    assert play.press("qq").end() == 0 and len(world.load()) == 1
-
-
-@pytest.mark.parametrize("keys", ["d\r2\r", "2"])
-def test_a_decision_with_quick_keys_or_its_number(world, keys):
-    decision(world)
-    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press(keys).until("| Mint")
-    play.until("Record it?").press("\r").until("Press y or n.").until("Record it?").press("y").until("Recorded.")
-    assert play.press(" ").until("Nothing waits").press("q").end() == 0
-    assert ending(world)["note"] == "Decision: Mint"
-
-
-def test_everything_typed_at_once_still_waits_for_the_confirmation(world):
-    decision(world)
-    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press("d\r2\ry").until("Record it?")
-    play.press("n").until("Nothing was recorded.").press(" ").until("[d] decide").press("qq").end()
-    assert len(world.load()) == 1
-
-
-@pytest.mark.parametrize("key,asks", [("s", "Until when?"), ("a", "What do you want to know?")])
-def test_only_q_or_esc_leaves_a_question(world, key, asks):
-    assert world.add() == 0
-    play = Screenplay(world).until("q quit").press("\r").until("[q] back")
-    for back in ("q\r", "\x1b", "half an ans\x1b"):
-        play.press(key + "\r").until(asks).until("Nothing was typed.").press("\x1b[A").until("do not work here")
-        play.until("> ").press(back).until("[q] back")
-    assert play.press("qq").end() == 0
-    assert len(world.load()) == 1 and not world.load()[0].questions
+    play = opened(world).do("\r", "Nothing is selected. Press 1 to 3 first", "9", "There is no option 9", "\r", "Nothing is selected")
+    assert leave(play) == 0 and len(world.load()) == 1
 
 
 def test_no_key_is_silent(world):
     decision(world)
-    play = Screenplay(world).until("q quit").press("x").until("That key does nothing here.").until("q quit")
-    for key, says in (("k", "nothing more"), ("l", "Nothing is put off"), ("7", "no entry with that number")):
-        play.press(key).until(says).until("q quit")
-    play.press("\r").until("[q] back")
-    for key, says in (("\r", "This is a decision"), ("h", "This is a decision"), ("5", "no option 5"), ("c", "no command"),
-                      ("j", "nothing more"), ("k", "nothing more"), ("z", "That key does nothing here")):
-        play.press(key).until(says).until("[q] back")
-    play.press("qq").end()
+    play = Play(world).until("read", "q quit").press("x").until("Choose an entry first")
+    for key, says in (("k", "nothing more"), ("l", "for later is under o"), ("7", "no entry with that number"), ("h", "h is d now"),
+                      ("%", "That key does nothing here"), ("u", "Nothing to take back")):
+        play.do(key, says)
+    play.do("\r", "q back")
+    for key, says in (("d", "This is a decision"), ("h", "This is a decision"), ("5", "no option 5"), ("c", "This is a decision"),
+                      ("j", "nothing more"), ("k", "nothing more"), ("%", "That key does nothing here"), ("g", "g is n now")):
+        play.do(key, says)
+    leave(play)
     assert world.add(key="second", action=None, steps=[{"say": "Look."}], kind="look", by="2099-01-01") == 0
     first = "1" if world.load()[0].key == "second" else "2"
-    play = Screenplay(world).until("q quit").press(first).until("[h] done by hand")
-    for key, says in (("d", "no reviewed action"), ("r", "Press Enter to go through"), ("1", "opens an entry on the list")):
-        play.press(key).until(says).until("[q] back")
-    assert play.press("qq").end() == 0
+    play = Play(world).until("read", "q quit").do(first, "q back")
+    for key, says in (("r", "no command"), ("c", "no command"), ("1", "A number opens an entry on the list"), ("p", "the first step"),
+                      ("x", "a asks its author")):
+        play.do(key, says)
+    assert leave(play) == 0
 
 
-@pytest.mark.parametrize("length,size,runs", [(700, (30, 80), True), (1300, (24, 80), False), (1500, (14, 60), False)])
-def test_nothing_runs_whose_beginning_is_off_the_screen(world, length, size, runs):
+@pytest.mark.parametrize("length,size,turns", [(700, (30, 80), 0), (1300, (24, 80), 1), (1500, (14, 60), 3)])
+def test_a_command_runs_only_after_all_of_it_was_shown(world, length, size, turns):
     mark = world.bed / "ran"
     command = f"touch {mark}; : "
     command += "x" * (length - len(command))
     # Not the temporary directory: how long its name is decides how many rows the page has.
     with_commands(world, command, where={"host": "-", "directory": "/"})
-    play = Screenplay(world, size=size).until("read again").press("\r").until("[a] ask").press("\r").until("something is")
-    play.until("later").press("\r")
-    if runs:
-        page = re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", play.seen.split("\x1b[H\x1b[2J")[-1])
-        assert sum(max(-(-len(row) // 80), 1) for row in page.split("\n")) <= 30
-        play.until("exit status 0").until("[q] leave")
-    else:
-        for _ in range(4):
-            play.until("The whole command must be").until("later").press(" ").until("later").press("\r")
-        play.until("The whole command must be").until("later")
-    play.press("q").until("read again").press("\r").until("[a] ask").press("c").until("Copied")
-    if not runs:
-        play.until("scroll up and read")
-    play.until("Press a key").press(" ").until("[a] ask").press("qq")
-    assert play.end() == 0 and mark.exists() == runs
+    play = Play(world, size=size).until("read").do("\r", "q back")
+    turned = 0
+    while turned < 10 and not mark.exists():
+        play.press("\r").until("q back")
+        if not mark.exists():
+            assert "The whole command must be on the screen" in " ".join(play.screen.text.split())
+            turned += 1
+    assert (turned > 0) == (turns > 0) and turned >= turns
+    leave(play)
 
 
-def resize(play, *size):
-    fcntl.ioctl(play.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
-
-
-def test_nothing_runs_in_a_window_of_a_few_rows(world):
+def test_nothing_runs_in_a_window_of_a_few_rows_unless_it_was_read(world):
     with_commands(world, f"touch {world.bed / 'ran'}")
     # LINES says otherwise, as it does in a shell that exported it before the window shrank.
-    play = Screenplay(world, size=(6, 80), env={"LINES": "50", "COLUMNS": "80"}).until("q quit").press("\r")
-    play.until("[q] back").press("\r")
-    for _ in range(3):
-        play.until("later").press("\r").until("The whole command must be")
-    play.until("later").press("q").until("q quit").press("q")
-    assert play.end() == 0 and not (world.bed / "ran").exists()
+    play = Play(world, size=(6, 80), env={"LINES": "50", "COLUMNS": "80"}).until("q quit").press("\r").until("q back")
+    play.do("\r", "The whole command must be")
+    assert leave(play) == 0 and not (world.bed / "ran").exists()
 
 
-def test_a_window_that_changes_while_the_question_is_open_runs_nothing(world):
-    with_commands(world, f"touch {world.bed / 'ran'}", check=f"touch {world.bed / 'checked'}")
-    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("\r").until("later")
-    resize(play, 6, 80)
-    play.press("\r").until("window changed its size").until("later")
+def test_a_window_that_changes_runs_nothing(world):
+    with_commands(world, f"touch {world.bed / 'ran'}")
+    play = opened(world)
+    play.resize(8, 80).until("rows 1-").press("\r").until("whole command must be on the screen")
     assert not (world.bed / "ran").exists()
-    resize(play, 34, 90)
-    play.press("\r").until("window changed its size").until("later").press("\r").until("[Enter] next step").press("\r")
-    play.until("[Enter] run the check")
-    resize(play, 8, 80)
-    play.press("\r").until("changed its size").until("on your word?").press("n").until("Press a key").press("q")
-    play.until("q quit").press("q")
-    assert play.end() == 0 and (world.bed / "ran").exists() and not (world.bed / "checked").exists()
-
-
-def test_a_reviewed_plan_is_not_run_after_the_window_changed(world):
-    world.add()
-    play = Screenplay(world).until("q quit").press("\r").until("do it now").press("d").until("[Enter] run it")
-    resize(play, 8, 80)
-    play.press("\r").until("changed its size").until("Press a key").press(" ").until("[q] back").press("qq").end()
-    assert not (world.bed / "herbs").exists() and ending(world)["state"] == "open"
+    play.resize(34, 90).until("q back").press("\r").until("without an error")
+    assert leave(play) == 0 and (world.bed / "ran").exists()
 
 
 def test_what_is_left_out_is_said_beside_the_question(world):
     with_commands(world, "seq 1 2000; exit 3")
-    play = Screenplay(world, size=(24, 80)).until("q quit").press("\r").until("[q] back").press("\r").until("later")
-    play.press("\r").until("[x] report it").press("x").until("of your own?").press("n").until("Send it?")
-    page = play.seen.split("\x1b[H\x1b[2J")[-1]
-    assert "its middle is left out. Read it for secrets" in " ".join(page.split())
-    play.until("[n] no").press("n").until("Press a key").press(" ")
-    os.kill(play.pid, 9)
-    os.waitpid(play.pid, 0)
-
-
-def test_the_reviewed_plan_must_fit_with_its_title(world):
-    assert world.add(title="Water the herb bed " + "and the roses " * 3) == 0
-    seen = set()
-    for height in range(16, 34, 2):
-        play = Screenplay(world, size=(height, 60)).until("read again").press("\r").until("[q] back").press("d")
-        time.sleep(1)
-        play.press("x").until("Press a key").press(" ").until("[q] back").press("qq").end()
-        for page in play.seen.split("\x1b[H\x1b[2J"):
-            if "[Enter] run it" in page:
-                rows = re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", page.partition("do not run")[0]).split("\n")
-                assert sum(max(-(-len(row) // 60), 1) for row in rows) < height
-                seen.add("shown")
-        if "too small" in play.seen:
-            seen.add("refused")
-    assert seen == {"shown", "refused"} and not (world.bed / "herbs").exists()
+    play = Play(world, size=(24, 80)).until("q quit").do("\r", "q back", "\r", ("It went wrong: exit status 3", "| 2000"))
+    play.do("\r", ("this will be sent", "rows 1-"), "\r", "There is more: read on")
+    while "Read it for secrets" not in play.screen.text:
+        play.press("\r").until("q back")
+    assert "its middle is left out. Read it for secrets" in " ".join(play.screen.text.split())
+    assert not world.load()[0].questions
+    play.kill()
 
 
 def test_a_directory_of_an_unknown_user_is_a_plain_message(world):
     with_commands(world, "true", where={"host": "-", "directory": "~nosuchuser/x"})
-    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("\r").until("does not exist on this machine")
-    play.until("later").press("q").until("q quit").press("q")
-    assert play.end() == 0
+    assert leave(opened(world).until("does not exist on this machine")) == 0
 
 
-def test_dropping_for_good_asks_once_and_a_burst_cannot_do_it(world):
+def test_dropping_for_good_wants_a_reason_and_can_be_taken_back(world):
     assert world.add() == 0
-    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("snever\rnot needed\ry").until("Drop it?")
-    play.press("\r").until("Press y or n.").until("Drop it?").press("n").until("Nothing was recorded.").press(" ")
-    play.until("[q] back").press("s").until("> ").press("never\r").until("Why not?").until("> ").press("Too wet\r")
-    play.until("| Too wet").until("Drop it?").press("y").until("Dropped.").press(" ").until("Nothing waits").press("q").end()
+    play = Play(world).until("read").do("z", "5 never", "5", "Why not?", "\r", "Nothing is typed yet", "\x1b", "5 never")
+    play.do("5", "Why not?", "Too wet\r", "dropped", "u", ("Taken back", "Water the herb bed"))
+    assert play.press("q").end() == 0 and ending(world)["state"] == "open"
+    play = Play(world).until("read").do("z", "5 never", "5", "Why not?", "Too wet\r", "dropped").press("q").end()
     assert ending(world)["note"] == "Too wet"
 
 
 @pytest.mark.parametrize("marks", [("\x1b[200~", "\x1b[201~"), ("", "")])
 def test_a_pasted_question_arrives_whole(world, marks):
     assert world.add() == 0
-    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("a").until("> ")
-    play.press(marks[0] + "$ tap --open\rTraceback:\r\r  no water\rq\ry" + marks[1])
-    time.sleep(0.3)
-    play.press("\r").until("This will be sent").until("no water").until("Send it?").press("y")
-    play.until("Asked.").press(" ").until("you asked").until("q quit").press("q")
+    play = opened(world).do("a", "Your question", marks[0] + "$ tap --open\rTraceback:\r\r  no water\rq\ry" + marks[1], "> y")
+    play.do("\r", ("this will be sent", "| no water", "Enter send"), "\r", "asked, sent").press("q")
     assert play.end() == 0
     assert world.load()[0].questions[0]["question"] == "$ tap --open\nTraceback:\n\n  no water\nq\ny"
 
 
 def test_a_very_long_paste_keeps_its_beginning_and_end(world):
     assert world.add() == 0
-    play = Screenplay(world).until("q quit").press("\r").until("[q] back").press("a").until("> ")
-    play.press("\x1b[200~first\r" + "row of output\r" * 200 + "last\x1b[201~")
-    time.sleep(0.5)
-    play.press("\r").until("middle is left out").until("Send it?").press("y").until("Asked.").press(" ").until("q quit")
+    play = opened(world, size=(120, 80)).do("a", "Your question", "\x1b[200~first\r" + "row of output\r" * 200 + "last\x1b[201~", "> last")
+    play.do("\r", "[...]", " ", "middle is left out")
+    for _ in range(4):
+        if "asked, sent" not in play.screen.text:
+            play.press("\r").until("q ")
     play.press("q").end()
     sent = world.load()[0].questions[0]["question"]
     assert sent.startswith("first\n") and "[...]" in sent and sent.endswith("last") and len(sent) <= 2000
@@ -1193,6 +1103,15 @@ def test_rather_too_much_is_masked(line):
     _check_content(shown)
 
 
+@pytest.mark.parametrize("line,secret", [
+    ("password for admin Summer!Sun", "Summer"), ("password for admin 84731926", "84731926"), ("password changed to 84731926", "84731926"),
+    ("password is set to correcthorse", "correcthorse"), ("passphrase for key Xk9=mQ2.zz/7b", "mQ2"),
+    ("token for https://x.example: correcthorse", "correcthorse"), ("password a hunter.Abcdef", "Abcdef")])
+def test_a_secret_in_a_sentence_is_masked_with_the_rest_of_it(line, secret):
+    """A harmless sentence that is hidden costs little, a password that is shown costs a lot."""
+    assert secret not in shell.mask(line) and shell.MASK in shell.mask(line)
+
+
 def test_masked_text_is_accepted_by_the_client():
     from operator_requests import _check_content
     key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
@@ -1240,55 +1159,50 @@ def put(world, doc):
     world.store.put(entries.from_input(doc))
 
 
-def opened(world, **kwargs):
-    return Screenplay(world, **{"size": (44, 90), **kwargs}).until("q quit").press("\r").until("[q] back")
+def opened(world, *argv, **kwargs):
+    return Play(world, *argv, **{"size": (44, 90), **kwargs}).until("q quit").press("\r").until("q back")
 
 
 def ran(play, number, total=8):
-    return play.until(f"Step {number} of {total}").until("[Enter] run it here").press("\r").until("[Enter] next step").press("\r")
+    """Run this step and say that it worked."""
+    play.until(f"step {number} of {total}", "Enter run").press("\r").until("Enter it worked")
+    return play.press("\r")
 
 
 def test_eight_steps_with_nothing_but_enter(world):
     (world.bed / "pump-works").touch()
     put(world, eight_steps(world))
-    play = opened(world).press("\r").until("Step 1 of 8").until("| The word DONE.").until("| It does not say DONE.")
-    play.at = 0
+    play = opened(world).until("step 1 of 8", "| The word DONE.", "| It does not say DONE.")
     for number in (1, 2, 3):
         ran(play, number)
-    assert "A later step will use this value:" in play.seen
-    play.until("Step 4 of 8").until("[Enter] done, next step").press("\r")
-    play.until("Step 5 of 8").until(f'sh plan.sh check "{HASH}"')
-    play.until("[Enter] run it here").press("\r").until("It looks right.").until("next step").press("\r")
+    assert f"| $H = {HASH}" in play.seen
+    play.until("step 4 of 8", "Enter done, next step").press("\r")
+    play.until("step 5 of 8", f'sh plan.sh check "{HASH}"').press("\r").until("It looks right.").press("\r")
     for number in (6, 7, 8):
         ran(play, number)
-    play.until("After the last of 8 steps").until("run the check").press("\r").until("exit status 0")
-    play.until("on your word?").press("y").until("Recorded as done.").press(" ").until("Nothing waits").press("q")
+    play.until("after the steps: the check", "test -e log").press("\r").until("without an error", "Enter it worked: done").press("\r")
+    play.until("Nothing for you.", "done, sent in 10 s; u takes it back").press("q")
     assert play.end() == 0
     assert (world.bed / "committed").read_text() == "COMMITTED\n"
     assert "exit status 0" in ending(world)["note"] and "skipped" not in ending(world)["note"]
     assert not list((world.bed.parent / "state").glob("steps-*"))
 
 
-SECRET = "ghp_" + "a1B2" * 9
-
-
 def test_a_failure_at_step_seven_is_reported_from_there(world, capsys):
     doc = eight_steps(world)
     doc["steps"][6]["run"] = f"echo token={'ghp_'}$(printf {SECRET[4:]}); sh plan.sh start"
     put(world, doc)
-    play = opened(world).press("\r")
+    play = opened(world)
     for number in (1, 2, 3):
         ran(play, number)
-    play.until("[Enter] done").press("\r")
+    play.until("Enter done, next step").press("\r")
     for number in (5, 6):
         ran(play, number)
-    play.until("Step 7 of 8").until("run it here").press("\r").until("pump: no power").until("ended with an error")
-    play.until("[x] report it").press("\r").until("Enter does not go on").until("[q] leave").press("x")
-    play.until("sentence of your own?").press("y").until("> ").press("\x1b[200~The lamp is off.\rSo is the pump.\x1b[201~")
-    time.sleep(0.2)
-    play.press("\r").until("This will be sent").until("is masked").until("Send it?").press("y").until("Reported.")
-    play.press(" ").until("stopped at step 7, reported").until("q quit").press("\r").until("[Enter] go on at step 7 of 8")
-    assert play.until("[q] back").press("qq").end() == 0
+    play.until("step 7 of 8").do("\r", ("It went wrong: exit status 5", "| pump: no power", "Enter tell its author"))
+    play.do("\r", ("this will be sent", "is [masked]"), "x", "Your words", "\x1b[200~The lamp is off.\rSo is the pump.\x1b[201~", "> So is")
+    play.do("\r", ("| Remark: The lamp is off.", "Enter send"), "\r", ("reported", "u takes it back")).press("q").end()
+    play = Play(world).until("stopped at step 7, received", "read").do("\r", ("step 7 of 8", "exit status 5"))
+    assert leave(play) == 0
     sent = world.load()[0].questions[0]["question"]
     assert sent.startswith("Step 7 of 8 failed: exit status 5\nRemark: The lamp is off.\nSo is the pump.\n$ echo token")
     assert sent.endswith("Output:\ntoken [masked]\nrow one\npump: no power") and SECRET not in sent
@@ -1296,21 +1210,18 @@ def test_a_failure_at_step_seven_is_reported_from_there(world, capsys):
     assert world.main("questions") == 0 and "pump: no power" in capsys.readouterr().out
 
 
-def test_a_value_that_no_step_gives_is_asked_for_and_quoted(world):
+def test_a_value_that_no_step_gives_is_asked_for_and_never_run_as_code(world):
     doc = eight_steps(world)
     del doc["steps"][2]["gives"]
     doc["steps"] = doc["steps"][2:5]
     put(world, doc)
-    play = opened(world).press("\r")
-    ran(play, 1, 3)
-    play.until("[Enter] done").press("\r").until("Step 3 of 3").until("still needs a value for\n").until("| $H")
-    play.until("[Enter] fill in the value").press("\r").until("No step says where it comes from.")
-    play.until("goes back > ").press("$(touch bad); 'x\r").until("could run").until("goes back > ").press("q\r")
-    play.until("This was found, but not put in").until("$(touch bad)").until("later").press("c").until("Fill in what is missing")
-    play.press("q").until("q quit").press("\r").until("[q] back").press("\r").until("Step 3 of 3").until("later").press("\r")
-    play.until("goes back > ").press("abc\r").until('sh plan.sh check "abc"')
-    play.until("[Enter] run it here").press("\r").until("Stopped").until("[t] try again").press("t")
-    play.until("Step 3 of 3").until("leave").press("q").until("q quit").press("q").end()
+    play = ran(opened(world), 1, 3).until("Enter done, next step").press("\r")
+    play.until("step 3 of 3", "Needs a value | $H", "Enter fill in the value")
+    play.do("\r", "no step says where it comes from", "$(touch bad); 'x\r", "could run as code", "\x1b",
+            ("Found, not used | $(touch bad)", "It has other characters"), "c", "Fill in what is missing")
+    play.press("q").until("q quit").press("\r").until("step 3 of 3").press("r").until("no step says")
+    play.do("abc\r", 'sh plan.sh check "abc"', "r", "It went wrong")
+    leave(play)
     assert not (world.bed / "bad").exists()
 
 
@@ -1319,24 +1230,21 @@ def test_a_value_that_is_not_in_the_output_is_asked_for(world):
     doc["steps"] = [{"say": "Prepare.", "run": "echo nothing", "gives": {"name": "H", "pattern": "manifest (\\w+)"}},
                     {"say": "Use it.", "run": "echo got $H > log"}]
     put(world, doc)
-    play = opened(world).press("\r").until("run it here").press("\r").until("was not found in the output")
-    play.until("goes back > ").press("manifest rose1\r").until("| $H = rose1").until("next step").press("\r")
-    play.until("echo got rose1 > log").until("run it here").press("\r").until("next step").press("q")
-    assert play.until("q quit").press("q").end() == 0
+    play = opened(world).do("\r", "was not found in the output", "\r", "A later step needs $H", "manifest rose1\r", "echo got rose1 > log",
+                            "\r", "without an error")
+    assert leave(play) == 0
     assert (world.bed / "log").read_text() == "got rose1\n"
 
 
 def test_the_place_is_kept_when_the_terminal_closes(world):
     put(world, eight_steps(world))
-    play = opened(world).press("\r")
+    play = opened(world)
     for number in (1, 2, 3):
         ran(play, number)
-    play.until("Step 4 of 8").until("x x x >")
-    os.close(play.fd)
-    os.waitpid(play.pid, 0)
-    play = Screenplay(world, size=(44, 90)).until("step 4 of 8").until("q quit").press("\r")
-    play.until("[Enter] go on at step 4 of 8").until("[q] back").press("\r").until("Step 4 of 8").until("[Enter] done")
-    play.press("\r").until(f'sh plan.sh check "{HASH}"').until("leave").press("q").until("step 5 of 8").until("q quit")
+    play.until("step 4 of 8")
+    play.hang_up()
+    play = Play(world, size=(44, 90)).until("step 4 of 8", "read").do("\r", "Enter done, next step", "\r", f'sh plan.sh check "{HASH}"')
+    play.press("q").until("step 5 of 8", "q quit")
     assert play.press("q").end() == 0
 
 
@@ -1354,14 +1262,19 @@ def test_a_changed_entry_starts_again(world):
 
 def test_copy_stays_on_the_step_and_skip_and_back_work(world):
     put(world, eight_steps(world))
-    play = opened(world).press("\r").until("Step 1 of 8").until("leave").press("c").until("Copied").until("when it worked.")
-    play.until("[Enter] it worked, next step").until("leave").press("\r").until("Step 2 of 8").until("leave").press("n")
-    play.until("Step 3 of 8").until("x - >").until("leave").press("c").until("when it worked").until("leave").press("\r")
-    play.until("copy it from what was printed").until("goes back > ").press(f"\x1b[200~changed\rmanifest {HASH}\r\x1b[201~")
-    time.sleep(0.2)
-    play.press("\r").until("Step 4 of 8").until("leave").press("p").until("Step 3 of 8").until("leave").press("z")
-    play.until("That key does nothing here").until("leave").press("q").until("q quit").press("q")
-    assert play.end() == 0 and world.store.walk(world.load()[0])["values"] == {"$H": HASH}
+    play = opened(world).do("c", ("Copied", "Run it, then say how it went", "d it worked, next step"), "d", "step 2 of 8", "n", "step 3 of 8")
+    play.do("c", "Copied", "d", "A later step needs $H", f"\x1b[200~changed\rmanifest {HASH}\r\x1b[201~", HASH[:40])
+    play.do("\r", "step 4 of 8", "p", "step 3 of 8", "p", "step 2 of 8", "p", ("step 1 of 8", "You have done this step."))
+    assert leave(play) == 0 and world.store.walk(world.load()[0])["values"] == {"$H": HASH}
+
+
+def test_a_copied_step_is_remembered_when_the_page_opens_again(world):
+    with_commands(world, "tap --open")
+    leave(opened(world).do("c", "Copied"))
+    play = opened(world).until("You did not say how it went.", "d it worked: done", "c copy again")
+    play.do("\r", "Enter does not record it", "d", "done, sent in 10 s; u takes it back", "u", "Taken back", "\r", "You did not say how it went.")
+    leave(play)
+    assert ending(world)["state"] == "open"
 
 
 def by_hand(world, *steps):
@@ -1371,51 +1284,45 @@ def by_hand(world, *steps):
 def test_a_value_with_a_command_in_it_stops_the_later_step(world):
     by_hand(world, {"say": "a", "run": "echo 'plan x; touch INJ'", "gives": {"name": "PLAN", "pattern": "plan (.*)"}},
             {"say": "b", "run": 'bash -c "echo using $PLAN"'})
-    play = opened(world).press("\r").until("later").press("\r").until("could run as code").until("next step").press("\r")
-    play.until("Step 2 of 2").until("This was found, but not put in").until("x; touch INJ").until("[Enter] fill in the value")
-    play.until("later").press("\r").until("goes back > ").press("q\r").until("later").press("q").until("q quit").press("q")
-    assert play.end() == 0 and not (world.bed / "INJ").exists()
+    play = opened(world).do("\r", "could run as code", "\r", ("step 2 of 2", "Found, not used | x; touch INJ", "Enter fill in the value"))
+    play.do("r", "The value for $PLAN", "\x1b", "step 2 of 2")
+    assert leave(play) == 0 and not (world.bed / "INJ").exists()
 
 
 def test_a_failed_step_that_is_passed_over_is_not_done(world):
     by_hand(world, {"say": "Open the tap.", "run": "exit 9"}, {"say": "Look."}, {"say": "Close it."})
-    play = opened(world).press("\r").until("later").press("\r").until("Stopped").until("[q] leave").press("g")
-    play.until("Step 2 of 3").until("! > .").until("later").press("n").until("Step 3 of 3").until("later").press("\r")
-    play.until("! - x").until('1 "Open the tap.": failed, exit status 9').until('2 "Look.": skipped').until("[q] leave")
-    play.press("\r").until("The record will say:").until("on your word?").press("y").until("Recorded").until("Press a key")
-    assert play.press(" ").until("q quit").press("q").end() == 0
+    play = opened(world).do("\r", "It went wrong: exit status 9", "\r", "n next step all the same", "n", "step 2 of 3", "n", "step 3 of 3")
+    play.until("Steps skipped: 2.", '1 "Open the', "(exit status 9)", "Enter done").do("\r", "done, with steps left out")
+    assert play.press("q").end() == 0
     note = ending(world)["note"]
     assert note.startswith("Closed by the user although not every step worked.") and "Steps skipped: 2." in note
     assert 'failed and were passed over: 1 "Open the tap." (exit status 9).' in note
+    assert ending(world)["facts"] == {"how": "hand", "checked": "no", "steps": 3, "ran": [1], "skipped": [2], "failed": [1]}
 
 
 def test_a_step_that_was_left_out_can_be_done_after_the_last_one(world):
     by_hand(world, {"say": "One."}, {"say": "Two.", "run": "test -e ready"}, {"say": "Three."})
-    play = opened(world).press("\r").until("later").press("n").until("Step 2 of 3").until("later").press("\r")
-    play.until("Stopped").until("[q] leave").press("g").until("Step 3 of 3").until("later").press("\r")
-    play.until("Not done:").until("[q] leave").press("3").until("not in the list").until("[q] leave").press("q")
-    play.until("q quit").press("\r").until("[a] ask").press("\r").until("Not done:").until("[q] leave").press("1")
-    play.until("Step 1 of 3").until("later").press("\r").until("Not done:").until('2 "Two.": failed').until("[q] leave")
+    play = opened(world).do("n", "step 2 of 3", "\r", "It went wrong", "n", "step 3 of 3", "p", ("step 2 of 3", "You passed over this step: exit status 1"))
     (world.bed / "ready").touch()
-    play.press("2").until("Step 2 of 3").until("later").press("\r").until("next step").press("\r")
-    play.until("x x x").until("on your word?").press("y").until("Recorded").until("Press a key").press(" ")
-    assert play.until("q quit").press("q").end() == 0
+    play.do("r", "without an error", "p", "step 1 of 3", "\r", "step 2 of 3", "\r", "without an error", "\r", ("step 3 of 3", "Enter done"),
+            "\r", "done, sent in 10 s; u takes it back")
+    assert play.press("q").end() == 0
     note = ending(world)["note"]
     assert "skipped" not in note and "passed over" not in note and note.startswith("Done by hand")
 
 
 def test_a_step_cut_off_by_a_closed_terminal_may_still_run(world):
-    by_hand(world, {"say": "a", "run": "echo x >> count; sleep 2; echo end >> count"}, {"say": "b"})
-    play = opened(world).press("\r").until("later").press("\r").until("runs now")
-    time.sleep(0.5)
-    os.close(play.fd)
-    os.waitpid(play.pid, 0)
-    play = opened(world).press("\r").until("was started").until("may still be running").until("later").press("\r")
-    play.until("Run it a second time?").until("[n] no").press("n").until("not run again").until("later")
-    time.sleep(2)
-    assert (world.bed / "count").read_text() == "x\nend\n"
-    play.press("\r").until("Run it a second time?").until("[n] no").press("y").until("next step").press("\r").until("Step 2 of 2")
-    assert play.until("later").press("q").until("q quit").press("q").end() == 0
+    by_hand(world, {"say": "a", "run": "echo x >> count; sleep 3; echo end >> count"}, {"say": "b"})
+    play = opened(world).press("\r")
+    while not (world.bed / "count").exists():
+        time.sleep(0.05)
+    play.hang_up()
+    play = opened(world).until("This step was started", "may still be running").do("\r", "Enter runs it a second time")
+    leave(play)
+    while (world.bed / "count").read_text() != "x\nend\n":
+        time.sleep(0.05)
+    play = opened(world).do("\r", "Enter runs it a second time", "\r", "without an error", "\r", "step 2 of 2")
+    assert leave(play) == 0
     assert (world.bed / "count").read_text() == "x\nend\n" * 2 and world.store.walk(world.load()[0])["running"] is None
 
 
@@ -1424,20 +1331,18 @@ def test_the_place_kept_by_an_earlier_version_still_counts(world):
     (entry,) = world.load()
     world.store._save(world.store._walk_file(entry), {"at": 1, "done": [1], "values": {}, "steps": entries.steps_digest(entry)})
     assert world.store.walk(entry) == {"at": 1, "done": [1], "values": {}, "failed": {}, "running": None}
+    # That version could stand behind the last step. Its command is not run again without `r`.
+    world.store._save(world.store._walk_file(entry), {"at": 2, "done": [1, 2], "values": {}, "steps": entries.steps_digest(entry)})
+    leave(opened(world).until("step 2 of 2", "You have done this step."))
 
 
 @pytest.mark.parametrize("marks", [("\x1b[200~", "\x1b[201~"), ("", "")])
-def test_something_is_wrong_takes_a_pasted_error(world, marks):
+def test_went_wrong_takes_a_pasted_error(world, marks):
     with_commands(world, "tap --open")
     pasted = marks[0] + "$ tap --open\rTraceback:\r\r  password: hunter2\rq\ry" + marks[1]
-    play = opened(world).press("\r").until("[x] something is wrong").until("leave").press("x").until("What happened?")
-    play.until("> ").press(pasted)
-    time.sleep(0.3)
-    play.press("\r").until("This will be sent").until("Send it?").press("n").until("Nothing was sent.").press(" ")
-    play.until("Step 1 of 1").until("leave").press("x").until("> ").press(pasted)
-    time.sleep(0.3)
-    play.press("\r").until("Send it?").press("y").until("Reported.").press(" ").until("stopped at step 1").until("q quit")
-    assert play.press("q").end() == 0
+    play = opened(world).do("x", "What went wrong?", pasted, "> y", "\r", ("this will be sent", "Enter send"), "\x1b", "Enter run")
+    play.do("x", "What went wrong?", pasted, "> y", "\r", "Enter send", "\r", "reported, sent").press("q")
+    assert play.end() == 0
     (question,) = world.load()[0].questions
     assert question["question"] == ("Step 1 of 1 failed\n$ tap --open\nOutput:\n$ tap --open\nTraceback:\n\n"
                                     "  password [masked]\nq\ny")
@@ -1445,25 +1350,23 @@ def test_something_is_wrong_takes_a_pasted_error(world, marks):
 
 def test_a_question_names_the_step(world):
     with_commands(world, "true", "tap --open")
-    play = opened(world).press("\r").until("leave").press("n").until("Step 2 of 2").until("leave").press("a")
-    play.until("> ").press("Which tap?\r").until("Asked.").press(" ").until("you asked").until("q quit").press("q").end()
+    opened(world).do("n", "step 2 of 2", "a", "Your question", "Which tap?\r", "asked, sent").press("q").end()
     assert world.load()[0].questions[0]["question"] == "About step 2: Which tap?"
 
 
 def test_a_command_can_ask_and_ctrl_c_stops_only_the_command(world):
     ask = "read -p 'Which bed? ' bed; echo \"wet: $bed\" > result; echo waiting; sleep 30"
     with_commands(world, ask)
-    play = opened(world).press("\r").until(ask).until("run it here").press("\r").until("Which bed? ").press("roses\r")
-    play.until("waiting\n")
+    play = opened(world).press("\r").until("runs now", "Which bed? ").press("roses\r").until("waiting")
     time.sleep(0.5)  # bash can lose a Ctrl-C in the moment in which it starts the next program
-    play.press("\x03").until("Stopped").until("[q] leave").press("q").until("q quit").press("q")
-    assert play.end() == 0
+    play.press("\x03").until("It went wrong")
+    assert leave(play) == 0
     assert (world.bed / "result").read_text() == "wet: roses\n"
 
 
 def test_a_window_that_a_command_opened_stays_open(world):
     with_commands(world, "(sleep 1; touch opened) & echo started")
-    opened(world).press("\r").until("run it here").press("\r").until("next step").press("q").until("q quit").press("q").end()
+    leave(opened(world).do("\r", "without an error"))
     time.sleep(1.3)
     assert (world.bed / "opened").exists()
 
@@ -1471,29 +1374,23 @@ def test_a_window_that_a_command_opened_stays_open(world):
 def test_expected_text_that_is_missing_stops_although_the_status_is_0(world):
     put(world, support.entry(action=None, where={"host": "-", "directory": "-"}, steps=[
         {"say": "Look.", "run": "echo dry", "expect_match": "wet (v1.2)"}, {"say": "Go on."}]))
-    play = opened(world).press("\r").until("run it here").press("\r").until("is not in the output").until("| wet (v1.2)")
-    play.until("[g] go on anyway").until("[q] leave").press("g").until("Step 2 of 2").until("leave").press("n")
-    play.until("Not done:").until("[q] leave").press("\r").until("You should now see").until("on your word?").press("y").until("Recorded as done.").press(" ")
-    play.until("Nothing waits").press("q").end()
+    play = opened(world).do("\r", "this is not in the output: wet (v1.2)", "\r", "this will be sent", "n", "step 2 of 2", "n", "done, with steps")
+    play.press("q").end()
     assert "Steps skipped: 2." in ending(world)["note"]
 
 
 def test_no_command_runs_twice_from_one_quick_press_or_in_the_wrong_place(world, monkeypatch):
     mark = world.bed / "ran"
     with_commands(world, f"touch {mark}")
-    monkeypatch.setattr(walk, "QUICK", 30)
-    play = opened(world).press("\r").until("run it here").until("leave").press("\r").until("That was quick")
-    play.until("leave").press("q").until("q quit").press("q").end()
-    monkeypatch.setattr(walk, "QUICK", 0)
+    monkeypatch.setattr(screen, "SOON", 30)
+    leave(opened(world).until("Enter run").do("\r", "That was quick"))
+    monkeypatch.setattr(screen, "SOON", 0)
     for where, says in (({"host": "garden-pi", "directory": "-"}, "belongs on another machine"),
                         ({"host": "-", "directory": str(world.bed / "gone")}, "does not exist on this machine")):
         with_commands(world, f"touch {mark}", where=where)
-        play = opened(world).press("\r").until(says).until("leave")
-        assert "run it here" not in play.seen
-        play.press("q").until("q quit").press("q").end()
+        leave(opened(world).until(says, "Enter copy", gone=["Enter run", "r run"]).do("r", "It cannot run here"))
     with_commands(world, f"touch\n{mark}")
-    play = opened(world).press("\r").until("cannot be run or copied here").until("leave").press("c")
-    play.until("does nothing here").until("leave").press("q").until("q quit").press("q").end()
+    leave(opened(world).until("cannot be run or copied here").do("c", "It is not copied"))
     assert not mark.exists()
 
 
@@ -1505,8 +1402,7 @@ def test_a_command_that_changed_while_it_was_read_does_not_run(world):
     entry = app.entries[0]
     with_commands(world, f"touch {mark} --new")
     with pytest.raises(StoreError, match="changed"):
-        walk.Walk(app, entry).run(0, f"touch {mark}", world.bed)
-    assert not mark.exists()
+        app.current(entry)
 
 
 def test_add_wants_to_know_where_values_come_from(world, capsys):

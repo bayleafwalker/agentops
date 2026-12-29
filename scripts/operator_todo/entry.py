@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import origin, settled, shell, text
+from . import origin, question, settled, shell, text
 
 VERSION = "agentops-todo/1"
 KINDS = {"hands": "perform", "sign": "authorize", "decide": "decide", "sign-in": "perform", "look": "perform",
@@ -130,6 +130,7 @@ class Entry:
     created: datetime | None = None
     links: list[dict[str, Any]] = field(default_factory=list)
     questions: list[dict[str, Any]] = field(default_factory=list)
+    asked: dict[str, Any] | None = None  # who has the open question, or why it waits; see question.py
     later: str = ""
     failed: dict[str, str] | None = None
     at_step: int = 0  # how many steps are behind the user, kept on this machine
@@ -402,6 +403,11 @@ def steps_digest(entry: Entry) -> str:
     return hashlib.sha256(json.dumps(entry.steps, sort_keys=True).encode()).hexdigest()
 
 
+def step_digests(entry: Entry) -> list[str]:
+    """One for each step, so that it is known later which of them its author left as they were."""
+    return [hashlib.sha256(json.dumps(step, sort_keys=True).encode()).hexdigest()[:32] for step in entry.steps]
+
+
 def request_id(repo: str, key: str, generation: int) -> str:
     """The stable identity: the same key always meets the same request."""
     number = int.from_bytes(hashlib.sha256(f"agentops-todo/{repo}/{key}/{generation}".encode()).digest(), "big")
@@ -446,6 +452,7 @@ def to_packet(entry: Entry) -> dict[str, Any]:
                    if "expect_match" in row or "gives" in row else "None.")
               for i, row in enumerate(entry.steps, 1)]
     steps.append(step("ask", "Ask a question instead of doing it.",
+                      **({"verification": json.dumps(entry.asked, sort_keys=True, ensure_ascii=False)} if entry.asked else {}),
                       partial_progress=json.dumps(entry.answers, sort_keys=True, ensure_ascii=False)))
     steps.append(step("skip", "Record that this will not be done."))
     if any(len(s["partial_progress"]) > 4096 for s in steps):
@@ -514,12 +521,21 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
         entry.author = _author(meta.get("author"))
         entry.again = text.clean(meta.get("again", ""))[:300]
         entry.answers = [{"to": a["to"], "answer": a["answer"], "at": a["at"]} for a in answers]
+        if steps["ask"]["verification"].startswith("{"):
+            entry.asked = question.read(_object(steps["ask"]["verification"]))
         entry.request_id, entry.revision = snapshot["request_id"], snapshot["revision"]
         entry.state, entry.links = snapshot["state"], links
         entry.created = text.parse_time(snapshot["created_at"])
         entry.stale = snapshot["freshness"] != "current" or any(d["source_changed"] for d in links)
         return entry
     except Exception:  # anyone may have written it; one bad record must not stop the list
+        return None
+
+
+def _object(value: str) -> Any:
+    try:
+        return json.loads(value)
+    except (ValueError, RecursionError):
         return None
 
 
@@ -561,6 +577,12 @@ def add_history(entry: Entry, events: list[dict[str, Any]], review: str, deferra
         text.parse_time(entry.later)
 
 
+def same_task(one: Entry, other: Entry) -> bool:
+    """Whether the user would read the same thing to do: not who asked, answered or confirmed it since."""
+    return all(getattr(one, name) == getattr(other, name) for name in (
+        "key", "title", "why", "waiting", "ready", "kind", "where", "action", "steps", "options", "open", "check", "expected", "way_back"))
+
+
 def as_json(entry: Entry) -> dict[str, Any]:
     """For programs: the same facts as on the screen, cleaned the same way."""
     def tidy(value: Any) -> Any:
@@ -572,7 +594,7 @@ def as_json(entry: Entry) -> dict[str, Any]:
             return [tidy(v) for v in value]
         return value
 
-    question = entry.open_question
+    asked = question.status(entry)
     return tidy({
         "key": entry.key, "title": entry.title, "why": entry.why, "kind": entry.kind, "minutes": entry.minutes,
         "waiting": entry.waiting, "waiting_items": entry.items, "by": entry.by or None,
@@ -588,7 +610,10 @@ def as_json(entry: Entry) -> dict[str, Any]:
         "questions": [{"question": q["question"], "at": q["at"],
                        "answer": next((a["answer"] for a in entry.answers if a["to"] == q["revision"]), None)}
                       for q in entry.questions],
-        "waiting_for_answer": bool(question), "last_attempt_failed": entry.failed and {k: entry.failed[k] for k in ("note", "at")},
+        "waiting_for_answer": bool(entry.open_question),
+        "question": asked and {"status": asked.state, "words": asked.words, "with": asked.who or None, "since": asked.since or None,
+                               "until": asked.until or None, "why": asked.why or None},
+        "last_attempt_failed": entry.failed and {k: entry.failed[k] for k in ("note", "at")},
         "put_here_by": {"own_word": True, **entry.author, "sessions": sorted({d["session_id"] for d in entry.links})},
         "next_step": entry.at_step + 1 if entry.at_step else None,
         "started_without_result": entry.started or None,

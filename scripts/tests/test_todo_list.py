@@ -9,10 +9,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import todo_support as support  # noqa: E402
-from operator_todo import entry as entries, screen, text  # noqa: E402, F401
+from operator_todo import entry as entries, lane, screen, text  # noqa: E402, F401
 from operator_todo.entry import EntryError  # noqa: E402, F401
 from operator_todo.store import Unreachable  # noqa: E402, F401
-from test_todo import Screenplay, ending, world  # noqa: E402, F401
+from vt import Play  # noqa: E402
+from test_todo import leave, world  # noqa: E402, F401
 
 BY_HAND = {"action": None, "steps": [{"say": "Do it."}]}
 
@@ -89,16 +90,15 @@ def test_numbers_stay_when_one_is_done_and_new_ones_follow(world):  # noqa: F811
 
 def test_a_number_opens_the_same_entry_after_another_is_done(world):  # noqa: F811
     three(world)
-    play = Screenplay(world).until("q quit").press("2").until("[h] done").press("h").until("on your word?").press("y")
-    play.until("Recorded as done.").press(" ").until("2 things wait").until("q quit").press("2")
-    play.until("no entry with that number here").until("q quit").press("3").until("| Paint the garden fence").until("[q] back")
-    play.press("qq").end()
+    play = Play(world).until("read", "q quit").do("2", "q back", "d", "How far", "1", ("2 for you", "done, sent"))
+    play.do("2", "no entry with that number here", "3", ("Paint the garden fence", "q back"))
+    leave(play)
 
 
 def test_finishing_one_does_not_check_the_others_again(world, monkeypatch):  # noqa: F811
     three(world)
     app, checked = screen.App(world.store, world.library), []
-    monkeypatch.setattr(app, "close_finished", lambda: checked.append(1))
+    monkeypatch.setattr(app, "close_finished", lambda: checked.append(1) or [])
     app.refresh()
     app.refresh(keep=True)
     assert checked == [1]
@@ -107,26 +107,10 @@ def test_finishing_one_does_not_check_the_others_again(world, monkeypatch):  # n
 def test_find_opens_the_one_or_goes_through_several(world):  # noqa: F811
     three(world)
     world.store.later(world.load()[2], text.stamp(world.owner.now() + support.timedelta(days=2)))
-    play = Screenplay(world).until("q quit").press("/").until("Find a name").press("sign-letter\r")
-    play.until("| Sign the spring letter").until("[q] back").press("q").until("q quit")
-    play.press("/").until("Find a name").press("FENCE paint\r").until("| Paint the garden").until("[q] back").press("q")
-    play.until("back on").until("q quit").press("/").until("Find a name").press("e\r").until("3 entries fit").until("q quit")
-    play.press("/").until("Find a name").press("tulips\r").until("No open entry has that").until("q quit")
-    play.press("/").until("Find a name").press("q\r").until("q quit").press("q").end()
-
-
-def test_only_the_quick_ones(world):  # noqa: F811
-    three(world)
-    play = Screenplay(world).until("2 take 10 min or less").until("f only the quick ones").press("f").until("f show all")
-    assert "Paint" not in play.seen.split("\x1b[2J")[-1]
-    play.press("f").until("Paint").until("q quit").press("q").end()
-    app = screen.App(world.store, world.library)
-    app.refresh()
-    app.only_quick = True
-    for entry in app.visible():
-        world.store.done(entry, "Done.", by_user=True)
-    app.refresh(keep=True)
-    assert [e.key for e in app.visible()] == ["paint-fence"]  # never an empty screen while something waits
+    play = Play(world).until("read", "q quit").do("/", "Find a name", "sign-letter\r", ("Sign the spring letter", "q back"), "q", "q quit")
+    play.do("/", "Find a name", "FENCE paint\r", ("Paint the garden", "q back"), "q", "Later: 1, back on")
+    play.do("/", "Find a name", "e\r", "3 entries fit", "/", "Find a name", "tulips\r", "No open entry has that")
+    play.do("/", "Find a name", "\x1b", "q quit").press("q").end()
 
 
 @pytest.mark.parametrize("width", [30, 60, 80, 200])
@@ -135,21 +119,15 @@ def test_the_chosen_entry_and_the_plain_list_tell_everything(world, width):  # n
     for number in range(30):
         world.add(key=f"job-{number}", title=f"Label bed {number}", waiting=long, **BY_HAND)
     found, width = world.load(), min(width, 100)
-    rows = screen.list_lines(found, width, place=20, room=24)
-    assert len(rows) <= 24 and all(text.cells(row) <= width for row in rows)
-    for told, times in ((rows, 1), (screen.list_lines(found, width), 30)):
-        assert " ".join(row[2:].strip() for row in told).count(long) == times
-        assert sum("Name: " in row for row in told) == times
-    assert not any(row.startswith("|   1") for row in screen.list_lines(found, width))
-
-
-def test_a_decision_shows_what_follows_before_it_is_recorded(world):  # noqa: F811
-    world.add(kind="decide", action=None, options=[
-        {"label": "Basil", "outcome": "Summer salads", "recommended": True}, {"label": "Mint", "outcome": "Tea\x20all year"}])
-    play = Screenplay(world).until("q quit").press("\r").until("[d] decide").press("2").until("will follow:")
-    play.until("| Tea all year").until("Record it?").press("n").until("Nothing was recorded.").press(" ")
-    play.until("[q] back").press("qq").end()
-    assert ending(world)["state"] == "open"
+    rows = screen.list_lines(found, width)
+    assert all(text.cells(row) <= width for row in rows) and not any(row.startswith("|   1") for row in rows)
+    assert " ".join(row[2:].strip() for row in rows).count(long) == 30 and sum("Name: " in row for row in rows) == 30
+    app = lane.Shown(world.store, width)
+    app.entries = found
+    app.give_numbers({})
+    _, body, _ = screen.list_rows(app, found, found[20], width)
+    told = " ".join(row.strip().removeprefix("| ") for row in body)
+    assert told.count(long) == 1 and "Label bed" in told and all(text.cells(row) <= width for row in body)
 
 
 def test_keys_are_not_cut_and_hours_are_round():
@@ -162,10 +140,12 @@ def test_a_mark_does_not_cut_the_title_of_the_chosen_entry(world):  # noqa: F811
     title = "Copy the garden photographs to the drive in the shed"
     world.add(title=title)
     world.store.ask(world.load()[0], "Which drive?")
-    for place in (0, None):
-        rows = screen.list_lines(world.load(), 80, place=place, room=20)
-        assert title in rows[2] and "you asked, no answer yet *  by hand, 5 min" in rows[3]
-        assert all(text.cells(row) <= 80 for row in rows)
+    for width in (80, 60, 34):
+        app = lane.Shown(world.store, width)
+        app.take(world.store.load(), keep=False)
+        _, body, _ = screen.list_rows(app, app.entries, app.entries[0], width)
+        shown = " ".join(" ".join(row.strip().removeprefix("| ") for row in body).split())
+        assert title in shown and "you asked: received" in shown and all(text.cells(row) <= width for row in body)
 
 
 def test_reading_again_without_the_server_keeps_the_list(world, tmp_path):  # noqa: F811
@@ -178,9 +158,9 @@ def test_reading_again_without_the_server_keeps_the_list(world, tmp_path):  # no
         return real(operation, arguments)
 
     world.store.invoke = invoke
-    play = Screenplay(world).until("q quit")
+    play = Play(world).until("read", "q quit", gone=["loading"])
     away.touch()
-    play.press("r").until("server cannot be reached").until("q quit")
+    play.do("r", ("NOT REACHED, read", "3 for you"))
     away.unlink()
-    play.press("r").until("3 things wait").until("q quit").press("q")
+    play.press("r").until("3 for you", gone=["NOT REACHED"]).press("q")
     assert play.end() == 0
