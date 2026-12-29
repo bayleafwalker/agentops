@@ -77,6 +77,8 @@ their place and number and new ones come last. While it is open the list reads i
 - If its author changes an entry that you have open, the page stays as it is and says so. Nothing of it runs or
   is recorded any more, but a failure can still be reported, with the text of the old step. `v` shows the new
   version. The steps before the first changed one stay done, with their values; from there on all is open.
+  In another directory or on another machine every step is open again. A value stays only if a step that stays
+  printed it; if one is missing, the page names the step to run again.
 - Your place, the values and your notes are kept on this machine. A value that looks like a
   secret is not. If the terminal closes while a command runs, the step says that it may still be
   running, and Enter runs it a second time only when you press it twice.

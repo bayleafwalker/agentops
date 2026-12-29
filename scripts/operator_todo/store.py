@@ -173,9 +173,14 @@ def _steps(numbers: list[int]) -> str:
     return f"steps {', '.join(most)} and {last}" if most else f"step {last}"
 
 
-def _carried(walk: dict[str, Any], same: int, before: int, entry: Entry) -> dict[str, Any]:
+def _carried(walk: dict[str, Any], same: int, before: int, entry: Entry, moved: bool) -> dict[str, Any]:
     """The place in the steps after a change by their author. The first `same` steps are as they were, and what the user
-    did there stays with its values; from the first changed one on all is open. `kept` says so in words."""
+    did there stays with its values; from the first changed one on all is open. `kept` says so in words.
+    `moved`: they belong on another machine or in another directory now, where nothing is done yet.
+
+    A value stays only if a step that stays printed it: a later one may have printed another under the same name."""
+    same, sources = 0 if moved else same, walk.get("sources", {})
+    later = any(n > same for n in [*walk["done"], *walk.get("ran", [])])
     total, last, running = len(entry.steps), walk.get("last") or {}, walk["running"]
     given = {"$" + s["gives"]["name"] for s in entry.steps[:same] if s.get("gives")}
     kept, lost = [n for n in walk["done"] if n <= same], [n for n in walk["done"] if same < n <= total]
@@ -186,7 +191,11 @@ def _carried(walk: dict[str, Any], same: int, before: int, entry: Entry) -> dict
         words += (", and what came after is gone." if before > total else ".") if kept else ""
     if lost:
         words += f" You had done {_steps(lost)}; {'they are' if len(lost) > 1 else 'it is'} open again."
-    return {"at": min(walk["at"], same), "done": kept, "values": {k: v for k, v in walk["values"].items() if k in given},
+    if moved:
+        words = "It belongs in another place now, so every step is open again."
+    return {"at": min(walk["at"], same), "done": kept, "values": {
+        k: v for k, v in walk["values"].items() if k in given and (sources[k] <= same if k in sources else not later)},
+            **({"sources": kept_sources} if (kept_sources := {k: n for k, n in sources.items() if n <= same}) else {}),
             "failed": {n: how for n, how in walk["failed"].items() if int(n) <= same},
             "running": running if running and running["step"] <= same else None,
             **({"last": last} if type(last.get("step")) is int and last["step"] <= same else {}),
@@ -701,6 +710,7 @@ class Store:
         `ran` and `notes`, if any: the steps whose command ran from here, and what the user noted at a step.
         `earlier`: the notes at steps that its author has changed since. `last`: the step that was copied or run last
         and of which the user did not say how it went, as `step`, `how`, `at` and for one that ran `code` and `good`.
+        `sources`: which step printed a value.
         `kept`: after a change by its author, in words, what stayed. It is there until the place is saved again.
         """
         earlier, own = "", True
@@ -713,8 +723,14 @@ class Store:
                     raise
             else:
                 doc = json.loads(saved)
-                earlier = str(doc.get("earlier") or "") if doc["steps"] == entries.steps_digest(entry) else _all_notes(doc)
-            changed, each = doc["steps"] != entries.steps_digest(entry), doc.get("each") or []
+            moved = "where" in doc and doc["where"] != entry.where
+            changed, each = moved or doc["steps"] != entries.steps_digest(entry), doc.get("each") or []
+            if own:
+                earlier = _all_notes(doc) if changed else str(doc.get("earlier") or "")
+            if "check" in doc and doc["check"] != entry.check:  # what the old one said does not count for the new one
+                for name in ("last", "running"):
+                    if doc.get(name) and doc[name]["step"] > len(each):
+                        doc[name] = None
             if ((not changed or each) and type(doc["at"]) is int
                     and 0 <= doc["at"] <= (len(each) if changed else len(entry.steps)) and all(type(n) is int for n in doc["done"])
                     and all(isinstance(v, str) for v in doc["values"].values())):
@@ -725,6 +741,7 @@ class Store:
                 found = {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
                         "running": running or None,
                         **({"earlier": earlier} if earlier else {}),
+                        **({"sources": {str(k): int(n) for k, n in doc["sources"].items()}} if doc.get("sources") else {}),
                         **({"last": doc["last"]} if isinstance(doc.get("last"), dict) else {}),
                         **({"ran": sorted({int(n) for n in doc["ran"]})} if doc.get("ran") else {}),
                         **({"notes": {str(int(n)): str(note) for n, note in doc["notes"].items()}} if doc.get("notes") else {})}
@@ -732,7 +749,7 @@ class Store:
                     return found
                 same = next((n for n, (old, new) in enumerate(zip(each, entries.step_digests(entry))) if old != new),
                             min(len(each), len(entry.steps)))
-                return {**_carried(found, same, len(each), entry), **({"earlier": earlier} if earlier else {})}
+                return {**_carried(found, same, len(each), entry, moved), **({"earlier": earlier} if earlier else {})}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return {**_nowhere(), **({"earlier": earlier} if earlier else {})}
@@ -753,10 +770,10 @@ class Store:
 
     def save_walk(self, entry: Entry, state: dict[str, Any]) -> None:
         # A value that looks like a secret is asked for again instead of being kept.
-        state = {k: v for k, v in state.items() if k != "kept" and (v or k not in ("ran", "notes", "earlier", "last"))}
+        state = {k: v for k, v in state.items() if k != "kept" and (v or k not in ("ran", "notes", "earlier", "last", "sources"))}
         kept = {k: v for k, v in state["values"].items() if shell.mask(f"{k[1:]}={v}") == f"{k[1:]}={v}"}
         self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry),
-                                            "each": entries.step_digests(entry)})
+                                            "each": entries.step_digests(entry), "where": entry.where, "check": entry.check})
 
     def forget_walk(self, entry: Entry) -> None:
         try:

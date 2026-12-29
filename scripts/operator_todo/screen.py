@@ -515,16 +515,16 @@ class App:
         """The page on which the user acts on it. If its author changes it meanwhile, the new one follows when the user wants it."""
         from . import pages, walk
         self.chosen, told = entry.request_id, ""
-        values: dict[str, str] = {}
+        before: dict[str, Any] | None = None
         while True:
             view = pages.view_for(self, entry)
             view.message = told
-            if values and isinstance(view, walk.Steps):
-                view.inherit(values)
-            result, values = self.show(view), {}
+            if before and isinstance(view, walk.Steps):
+                view.inherit(before)
+            result, before = self.show(view), None
             if result == "changed":  # the user asked for it
                 old, entry = entry, next((e for e in self.entries if e.key == entry.key), entry)
-                told, values = "This is the new version.", view.values if isinstance(view, walk.Steps) else {}
+                told, before = "This is the new version.", view.state if isinstance(view, walk.Steps) else None
                 if (words := self.unsent.pop(old.request_id, "")):
                     self.unsent.setdefault(entry.request_id, words)
             elif result == "turn":  # from the steps to the decision, or back

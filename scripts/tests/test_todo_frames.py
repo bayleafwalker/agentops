@@ -709,6 +709,66 @@ def test_a_value_that_looks_like_a_secret_is_kept_for_the_new_version_but_not_on
     play.kill()
 
 
+def gives(say, value):
+    return {"say": say, "run": f"echo id {value}", "gives": {"name": "ID", "pattern": "id (.*)"}}
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_value_that_a_changed_step_printed_is_not_used_again(world, tmp_path, monkeypatch, restart):  # noqa: F811
+    use = {"say": "Use it.", "run": 'echo "$ID" >> used'}
+    steps(world, gives("One.", "first"), gives("Two.", "second"), use)
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, gives("One.", "first"), {"say": "Another two.", "run": "true"}, use))
+    works(works(play.press("\r"), 1), 2).until("step 3 of 3", 'echo "second"')
+    play.now().until(CHANGED)
+    if restart:
+        assert out(play) == 0
+        play = Play(world, size=(30, 90)).until("read").press("\r")
+    else:
+        play.press("v")
+    works(play.until("Step 1 is kept, step 2 is new."), 2)
+    play.until("step 3 of 3", 'echo "$ID"', "Step 1 has to be run again for it", "Enter fill in the value")
+    assert 'echo "second"' not in play.screen.text and not (world.bed / "used").exists()
+    play.do("p", "step 2 of 3", "p", "step 1 of 3", "r", "| $ID = first", "\r", ("step 3 of 3", 'echo "first"', "Enter run")).kill()
+
+
+def test_a_value_in_memory_of_a_changed_step_does_not_come_back(world, tmp_path, monkeypatch):  # noqa: F811
+    one, two = "ghp_" + "a1B2" * 9, "ghp_" + "c3D4" * 9  # not written to disk
+    use = {"say": "Use it.", "run": 'printf %s "$ID" | wc -c'}
+    steps(world, gives("One.", one), gives("Two.", two), use)
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, gives("One.", one), {"say": "Another two.", "run": "true"}, use))
+    works(works(play.press("\r"), 1), 2).until("step 3 of 3", "Enter run")
+    play.now().until(CHANGED).press("v")
+    works(play, 2).until("step 3 of 3", "Step 1 has to be run again for it", "Enter fill in the value").kill()
+
+
+@pytest.mark.parametrize("where", [{"host": "garden-pi", "directory": "-"}, {"host": "-", "directory": "/"}])
+def test_nothing_is_done_yet_in_another_place(world, tmp_path, monkeypatch, where):  # noqa: F811
+    given = [PIN, {"say": "Use it.", "run": 'echo "$PIN" >> used'}, LAST]
+    steps(world, *given)
+
+    def moved():
+        world.store.put(entries.from_input(support.entry(action=None, steps=given, where=where)))
+    play = meanwhile(world, tmp_path, monkeypatch, moved)
+    works(play.press("\r"), 1).until("step 2 of 3", 'echo "4711"')
+    play.now().until("Its author has changed this entry", "step 2 of 3")
+    play.do("v", ("It belongs in another place now, so every step is open again.", "step 1 of 3")).kill()
+    state = world.store.walk(world.load()[0])  # the parent's server still has the old place
+    assert state["done"] == [1]
+    moved()
+    state = world.store.walk(world.load()[0])
+    assert (state["at"], state["done"], state["values"]) == (0, [], {})
+
+
+def test_what_an_old_check_said_does_not_count_for_a_new_one(world, tmp_path, monkeypatch):  # noqa: F811
+    def checked(check):
+        world.store.put(entries.from_input(support.entry(action=None, steps=[LAST], check=check, where={"host": "-", "directory": str(world.bed)})))
+    checked("echo old")
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: checked("echo new; false"))
+    play.do("\r", "Enter run", "\r", "Enter it worked", "\r", ("the check", "echo old"), "\r", "Enter it worked: done")
+    play.now().until("Its author has changed this entry")
+    play.do("v", ("echo new", "Enter run"), "\r", "It went wrong: exit status 1").kill()
+
+
 def test_a_change_of_a_step_that_was_done_opens_it_and_what_follows(world, tmp_path, monkeypatch):  # noqa: F811
     use = {"say": "Use it.", "run": 'echo "$PIN" >> used'}
     steps(world, PIN, use, LAST)

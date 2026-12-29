@@ -76,12 +76,17 @@ class Steps(EntryView):
         if self.state["at"] >= self.total and not self.has_check:
             self.state["at"] = self.total - 1
 
-    def inherit(self, values: dict[str, str]) -> None:
-        """Values of kept steps that the page before had and that are not written to disk, because they look like a secret."""
-        for number in self.state["done"]:
-            name = "$" + (self.entry.steps[number - 1].get("gives") or {}).get("name", "")
-            if name in values:
-                self.values.setdefault(name, values[name])
+    def inherit(self, before: dict[str, Any]) -> None:
+        """Values that kept steps printed on the page before and that are not written to disk, because they look like a secret."""
+        for name, number in before.get("sources", {}).items():
+            if number in self.state["done"] and name in before["values"]:
+                self.values.setdefault(name, before["values"][name])
+                self.state["sources"] = {**self.state.get("sources", {}), name: number}
+
+    def giver(self, name: str) -> int:
+        """The step before this one that prints this value; the last of several, or 0."""
+        return max((n for n, s in enumerate(self.entry.steps[:self.at], 1) if s.get("gives") and "$" + s["gives"]["name"] == name),
+                   default=0)
 
     # Where the user is
 
@@ -210,7 +215,10 @@ class Steps(EntryView):
             rows += [*command_rows(command, width, "Command, NOT REVIEWED"), *text.wrap(self.no_folder + " You can copy it.", width)]
         for name in missing:
             rows += labelled("Needs a value", name, width)
-            why = self.why_missing(name)
+            why, giver = self.why_missing(name), self.giver(name)
+            if giver in self.state["done"] and name not in self.values:
+                rows += map(bold, text.wrap(f"Step {giver} has to be run again for it: its value is not known any more. p goes back "
+                                            "to it, or fill the value in here.", width))
             if why == UNSAFE:
                 rows += labelled("Found, not used", text.clip(self.values[name], 300), width)
             rows += text.wrap(f"{why} {YOURSELF}", width) if why else []
@@ -418,13 +426,13 @@ class Steps(EntryView):
         if not shell.fillable(self.step["run"], name):
             self.message = f"{BAD_PLACE} {YOURSELF}"
             return
-        source = next((n for n, s in enumerate(self.entry.steps[:self.at], 1)
-                       if s.get("gives") and "$" + s["gives"]["name"] == name), 0)
+        source = self.giver(name)
         where = f"step {source} should have printed it" if source else "no step says where it comes from"
         found = self.app.words(self.page, f"The value for {text.clean(name)}; {where}", "put it in", self.pager, paste=False,
                                check=self.keep_odd(name))
         if found:
             self.values[name] = found
+            self.state["sources"] = {k: n for k, n in self.state.get("sources", {}).items() if k != name}  # the user's own
             self.save()
         self.touch()
 
@@ -461,6 +469,7 @@ class Steps(EntryView):
                 return False
             value = found(typed)
         self.values[name] = value
+        self.state["sources"] = {**self.state.get("sources", {}), name: self.at + 1}
         if self.result:
             self.result["value"] = f"{name} = {value}"
         self.save()
