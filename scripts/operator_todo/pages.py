@@ -942,10 +942,10 @@ class Others(View):
             rows += [bold(row) if on else row for row in led(f"{'>' if on else ' '} {number}  ", entry.title, width, 5)]
             rows += [dim("     " + row) for row in quote(told, width - 5)[:None if on else 2]]
         held = [a for a in self.app.acts if not a.sending]
-        waiting = self.app.waiting()
+        waiting = [r for r in self.app.waiting() if not r["undo"]]
         if waiting:
             rows += ([""] if rows else []) + ["Kept here, sent when the server answers; u on the list takes back the last one"]
-            rows += [row for r in waiting for row in led("     ", f"{r['title']}: {'taken back' if r['undo'] else r['words']}", width, 5)]
+            rows += [row for r in waiting for row in led("     ", f"{r['title']}: {r['words']}", width, 5)]
         if held:
             rows += ([""] if rows else []) + ["Just done, and sent in a few seconds; u on the list takes back the last one"]
             rows += [row for a in held for row in led("     ", f"{a.entry.title}: {a.words}", width, 5)]

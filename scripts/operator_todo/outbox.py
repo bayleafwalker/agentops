@@ -157,7 +157,7 @@ class Outbox:
             except Unreachable:
                 break
             except Exception as exc:  # noqa: BLE001 - one odd act must not stop the others
-                why = "" if getattr(exc, "code", "") in OVER else text.clean(exc) or type(exc).__name__
+                why = self._why_gone(row) if getattr(exc, "code", "") in OVER else text.clean(exc) or type(exc).__name__
                 self.mark(row["id"], trouble=why or "changed")
                 found.append((row, "refused", why))
                 continue
@@ -165,6 +165,14 @@ class Outbox:
                 continue
             found.append((row, how, ""))
         return found
+
+    def _why_gone(self, row: dict[str, Any]) -> str:
+        """Why its entry is not on the list any more; "" if it only changed."""
+        from .store import StoreError
+        try:
+            return self.store.gone(self.store.fetch(row["request_id"]))
+        except StoreError:
+            return ""
 
     def _again(self, row: dict[str, Any]) -> str:
         from .store import StoreError

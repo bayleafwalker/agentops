@@ -118,6 +118,7 @@ class App:
         self.acts: list[Act] = []
         self.sent: list[Act] = []  # what the server has, to be opened again
         self.held_back: dict[str, Act] = {}  # what this session did and the server has not, by its place in the outbox
+        self._ends: dict[str, str] = {}  # by act: its row in `farewell`, which a later one replaces
         self._heard: set[str] = set()  # acts whose arrival is told
         self.kept = store.outbox.read()  # what waits until the server answers
         self.over: dict[str, str] = {}  # by request: why an entry whose page is open is not on the list any more
@@ -237,7 +238,9 @@ class App:
             if how == "sent":
                 self._arrived(row)
             elif how == "reopened":
-                self.news.append(f"Opened again: {' '.join(text.clean(row['title']).split())}")
+                title = " ".join(text.clean(row["title"]).split())
+                self.news.append(f"It had reached its author before you took it back, so it stays: {title}: {row['words']}"
+                                 if row["what"] in ("ask", "partly") else f"Opened again: {title}")
         self.read_kept()
         if rows:
             self._writes += 1
@@ -257,10 +260,10 @@ class App:
             return  # told already, or by the act itself
         self._heard.add(row["id"])
         title = " ".join(text.clean(row["title"]).split())
-        self.farewell.append(f"Recorded: {title}: {row['words']}.")
+        self.end(row["id"], f"Recorded: {title}: {row['words']}.")
         self.news.append(f"Sent now: {title}: {row['words']}")
         if row["leaves"]:
-            self.gone.add(row["request_id"])
+            self.leave(row["request_id"], row["what"], row["args"])
         entry = next((e for e in self.entries if e.request_id == row["request_id"]), None)
         act = self.held_back.pop(row["id"], None) or entry and Act(
             entry, row["words"], row["what"], row["args"], row["leaves"], 0.0, row=row)
@@ -268,6 +271,28 @@ class App:
             self.sent.append(act)
         else:  # it cannot be opened from here, and u must not pass over it to an older one
             self.sent.clear()
+
+    def leave(self, request_id: str, what: str, args: dict[str, Any]) -> None:
+        """The entry is not the user's any more, with an act that the server has. What waits stays under `o`."""
+        if what == "later":
+            for entry in self.entries:
+                if entry.request_id == request_id:
+                    entry.later = args["until"]
+        else:
+            self.entries = [e for e in self.entries if e.request_id != request_id]
+        if what in ("later", "delegate"):
+            self._asked = 0.0  # read again, for the rest of what is known about it
+        else:
+            self.gone.add(request_id)
+
+    def end(self, row_id: str, told: str = "") -> None:
+        """What is told of this act when the program ends, in place of what was to be told before."""
+        old = self._ends.pop(row_id, "")
+        if old in self.farewell:
+            self.farewell.remove(old)
+        if told:
+            self.farewell.append(told)
+            self._ends[row_id] = told
 
     def tell_refused(self) -> None:
         """What the server refused later, perhaps while the list was closed. It is told once."""
@@ -282,7 +307,7 @@ class App:
             if row["typed"] and now:
                 self.unsent.setdefault(now.request_id, row["typed"])
             self.news.append(told + self._words(row["typed"], bool(now)))
-            self.farewell.append(told + (f" Your words were: {row['typed']}" if row["typed"] else ""))
+            self.end(row["id"], told + (f" Your words were: {row['typed']}" if row["typed"] else ""))
 
     def closed_ones(self, found: list[tuple[Entry, str]] | None, error: BaseException | None) -> None:
         for entry, news in found or []:
@@ -393,15 +418,14 @@ class App:
         title = " ".join(text.clean(act.entry.title).split())
         if act.kept:
             self.held_back[act.row["id"]] = act
-            self.farewell.append(f"Kept here, sent when the server answers: {title}: {act.words}.")
+            self.end(act.row["id"], f"Kept here, sent when the server answers: {title}: {act.words}.")
             return
         if act.trouble is None:
             self.sent.append(act)
             self._heard.add(act.row["id"])
-            self.farewell.append(f"Recorded: {title}: {act.words}.")
+            self.end(act.row["id"], f"Recorded: {title}: {act.words}.")
             if act.leaves:
-                self.gone.add(act.entry.request_id)
-                self.entries = [e for e in self.entries if e.request_id != act.entry.request_id]
+                self.leave(act.entry.request_id, act.what, act.args)
             else:
                 self._asked = self._asked if now else 0.0
                 now = now or act.entry
@@ -439,7 +463,7 @@ class App:
         title = " ".join(text.clean(act.entry.title).split())
         if any(row["id"] == act.row.get("id") for row in self.kept):
             self.held_back[act.row["id"]] = act
-            self.farewell.append(f"Kept here, sent when the server answers: {title}: {act.words}.")
+            self.end(act.row["id"], f"Kept here, sent when the server answers: {title}: {act.words}.")
         else:
             self._not_sent(act, f"NOT KNOWN whether it was recorded: {title}: {act.words}. "
                                 "Look at the entry again before you repeat it.")
@@ -484,9 +508,16 @@ class App:
                 self.message = f"This was sent just now: {' '.join(text.clean(row['title']).split())}. u opens it again."
                 return
             self.read_kept()
+            self.end(row["id"])
+            act = self.held_back.pop(row["id"], None)
+            typed = act.typed if act else row["typed"]
+            if typed:
+                self.unsent[row["request_id"]] = typed
             self.chosen = row["request_id"]
+            stays = row["what"] in ("ask", "partly")
             self.message = (f"Taken back: {' '.join(text.clean(row['title']).split())}. If it did reach the server, "
-                            "it is opened again when the server answers.")
+                            f"it {'stays with its author' if stays else 'is opened again when the server answers'}."
+                            + self._words(typed, True))
             return
         act = self.sent[-1] if self.sent else None
         if act is None:
@@ -508,6 +539,7 @@ class App:
             self.message = f"It cannot be opened again: {text.clean(exc)}."
             return
         self.sent.pop()
+        self.end(act.row["id"], f"Open again: {title}.")
         self.gone.discard(now.request_id)
         if act.what in ("done", "drop") and act.place.get("done"):
             self.store.save_walk(now, act.place)
