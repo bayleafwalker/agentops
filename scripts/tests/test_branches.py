@@ -371,10 +371,13 @@ def test_server_branches_of_others_and_unread_pull_requests(world, look):
     world.branch("open", "b", push=True)
     world.forge.ours = False
     assert set(removable(look())) == {("local", "done")}
-    world.forge = branches.Problem("no network")
-    report = look()
-    assert world.code == 1 and "no network" in report["problems"][0]
-    assert set(removable(report)) == {("local", "done")} and not report["decide"]
+    world.tree("done")
+    for unread in branches.Problem("no network"), branches.NotServed("repository-unregistered"):
+        world.forge = unread  # an open pull request could need the branch, even if main has its commits
+        report = look()
+        assert (world.code, report["not_served"]) == ((0, True) if unread.args[0] != "no network" else (1, False))
+        assert set(removable(report)) == {("worktree", "done")} and not report["decide"]
+        assert report["kept"]["its pull requests could not be read"] == 1
 
 
 # Moving targets
@@ -580,17 +583,19 @@ def test_the_forges_answers(tmp_path, monkeypatch):
     tools = {"credctl": f"""#!{sys.executable}
 import json, os, sys
 open({str(tmp_path / 'credctl')!r}, "a").write(json.dumps(sys.argv[1:7]) + "\\n")
-if "o/excluded" in sys.argv[4]: sys.exit("credctl: broker request failed: repository-unregistered")
+if "o/unknown" in sys.argv[4]: sys.exit("error: denied: the broker has no registered repository matching this "
+    "request (repository-unregistered)\\n  fix: check the spelling, or ask the broker operator to register it")
+if "o/excluded" in sys.argv[4]: sys.exit("broker request failed: forgejo-authorized-integration-unconfigured")
 os.environ["FJ_TOKEN"] = "s3cret"; os.execvp(sys.argv[6], sys.argv[6:])
 """, "curl": f"""#!{sys.executable}
 import json, sys
 assert sys.stdin.read() == 'header = "Authorization: token s3cret"\\n' and "s3cret" not in " ".join(sys.argv)
-row = lambda n: dict(number=n, state="closed", merged=True, head=dict(ref="b"), base=dict(ref="main"))
+row = lambda n: dict(number=n, state="closed", merged=True, title="a\\u0085b\\u2028c", head=dict(ref="b"), base=dict(ref="main"))
 url = sys.argv[-1]
 if "o/broken" in url and url.endswith("page=2"): sys.exit("curl: (22) The requested URL returned error: 502")
 pages = dict([("1", [row(1)]), ("2", [row(2)])])
 print(json.dumps(pages.get(url.rpartition("page=")[2], []) if "pulls?" in url else dict(
-    permissions=dict(admin=True), archived=False, default_delete_branch_after_merge=False)))
+    permissions=dict(admin=True), archived=False, default_delete_branch_after_merge=False), ensure_ascii=False))
 """}
     (tmp_path / "bin").mkdir()
     for name in ("credctl", "curl"):
@@ -613,9 +618,11 @@ print(json.dumps(pages.get(url.rpartition("page=")[2], []) if "pulls?" in url el
     assert branches.ask_forge("https://git.example.org/o/r.git") == branches.Forge(True, False, [pull, {**pull, "number": 2}])
     assert [json.loads(line) for line in (tmp_path / "credctl").read_text().splitlines()] == [
         ["exec", "repo.read", "--repository", "forgejo:o/r", "--", "bash"]]  # one credential for all pages
-    for bad, said in (("excluded", "repository-unregistered"), ("broken", "502")):
-        with pytest.raises(branches.Problem, match=said):
+    for bad, said, kind in (("unknown", "repository-unregistered", branches.NotServed), ("broken", "502", branches.Problem),
+                            ("excluded", "integration-unconfigured", branches.NotServed)):
+        with pytest.raises(branches.Problem, match=said) as caught:
             branches.ask_forge(f"https://git.example.org/o/{bad}.git")
+        assert type(caught.value) is kind
     assert branches.ask_forge("https://elsewhere.example/o/r") is None
 
 

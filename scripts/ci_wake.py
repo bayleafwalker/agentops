@@ -548,6 +548,7 @@ SEEN_KEPT = 3 * 86400  # seconds a session's record of named runs is kept
 # A background command that will end, and wake the session, when CI does.
 POLLS_CI = re.compile(r"ci-wake(?!.* guard)|\bgh\s+(?:pr\s+(?:checks|view)|run)\b"
                       r"|\bfj\s[^;&|\n]*\bpr\s+status\b"
+                      r"|\bcredctl\s+forge\s+(?:pr\.show|actions\.(?:runs|jobs|tasks))\b"
                       r"|actions/(?:runs|tasks)|commits/[^/\s]+/status")
 
 # A command that writes to a forge. Matched at a command position, also inside
@@ -559,8 +560,8 @@ _AT = r"(?:^|[;&|('\"\n]|\$\()[ \t]*(?:\w+=" + _VALUE + r"*[ \t]+){0,8}"
 _REST = r"(?P<args>[^;&|\n'\")]*)"
 GIT_PUSH = re.compile(_AT + r"git(?P<opts>(?:[ \t]+-[Cc][ \t]+" + _VALUE + r"+"
                       r"|[ \t]+(?!-[Cc](?![\w-]))-[\w-]+(?:=\S+)?){0,12})[ \t]+push\b" + _REST)
-PR_CREATE = re.compile(_AT + r"(?:gh|fj)[ \t]+pr[ \t]+create\b")
-PR_CHANGE = re.compile(_AT + r"(?:gh|fj)[ \t]+pr[ \t]+(?:merge|ready)\b"
+PR_CREATE = re.compile(_AT + r"(?:(?:gh|fj)[ \t]+pr[ \t]+create|credctl[ \t]+forge[ \t]+pr\.create)\b")
+PR_CHANGE = re.compile(_AT + r"(?:(?:gh|fj)[ \t]+pr[ \t]+(?:merge|ready)|credctl[ \t]+merge)\b"
                        r"(?P<args>(?:\"[^\"\n]*\"|'[^'\n]*'|[^;&|\n'\")])*)")
 REPO_FLAG = re.compile(r"(?:^|\s)(?:--repo(?:sitory)?|-R)(?:[ \t]+|=)[\"']?"
                        r"(?:(forgejo|github):)?([\w.-]+/[\w.-]+)?")
@@ -682,7 +683,8 @@ def targets_of(command: str, cwd: str, output: str, failed: bool, when: float) -
 
     posted = re.search(r"/pulls(?![\w/])", command) and re.search(r"-X ?POST|--data|\s-d\s", command)
     if PR_CREATE.search(command) or posted:
-        urls(output)
+        # credctl also repeats the description, which may name other pull requests
+        urls("\n".join(re.findall(r'"html_url": "([^"]+)"', output)) or output)
     for m in PR_CHANGE.finditer(command):
         args = m.group("args")
         number = re.search(r"(?:^|[ \t])#?(\d+)(?=[ \t]|$)", args)
@@ -749,7 +751,7 @@ def shell_calls(lines: Iterable[bytes], cwd: str):
     calls: dict[str, tuple[list[tuple[str, str]], float]] = {}
     for raw in lines:
         is_call = (b'"tool_use"' in raw or b'_call"' in raw) and \
-            (b"push" in raw or b"pr " in raw or b"/pulls" in raw)
+            (b"push" in raw or b"pr " in raw or b"pr.create" in raw or b"/pulls" in raw)
         is_result = bool(calls) and (b'"tool_result"' in raw or b'_call_output"' in raw)
         if not (is_call or is_result):
             continue

@@ -45,7 +45,9 @@ that the work needs, say what it refused.
    credctl forge pr.show forgejo:bayleaf/<repo> --number N        # with the CI status of its head
    credctl forge issue.list forgejo:bayleaf/<repo>
    credctl forge repo.create forgejo:bayleaf/<new> --description "..." --wait
-   credctl forge actions.runs forgejo:bayleaf/<repo>              # then actions.jobs, actions.log
+   credctl forge actions.runs forgejo:bayleaf/<repo>              # each run has an "id": that is the ID below
+   credctl forge actions.jobs forgejo:bayleaf/<repo> --run ID     # each job has an "id" too
+   credctl forge actions.log forgejo:bayleaf/<repo> --job ID --output job.log
    ```
    `--explain` at the end says whether it is allowed and changes nothing. Exit code 3
    with `approval-required` prints the `credctl approve` command: signing is the owner's

@@ -247,6 +247,24 @@ def forge(monkeypatch):
     return SimpleNamespace(answers=answers, asked=asked)
 
 
+OPENED = """{
+  "outcome": "succeeded",
+  "result": {
+    "body": "Follows https://git.apps.kotona.app/o/other/pulls/3",
+    "html_url": "https://git.apps.kotona.app/o/r/pulls/12",
+    "number": 12
+  }
+}"""
+
+
+@pytest.mark.parametrize("output", [OPENED, "https://git.apps.kotona.app/o/r/pulls/12\n"])
+def test_a_pull_request_opened_through_the_broker(tmp_path, forge, output):
+    forge.answers.update({"pulls/12": pull(), f"actions/runs?head_sha={SHA}&limit=50": runs("running")})
+    lines = shell("credctl forge pr.create forgejo:o/r --head x --title t --body-file b.md", output)
+    assert "agentops ci-wake --repo forgejo:o/r --pr 12" in hook(session(tmp_path, lines), tmp_path)["reason"]
+    assert not any("other" in path for path in forge.asked)
+
+
 def runs(*statuses):
     return {"workflow_runs": [{"id": i + 1, "status": "completed" if s == "success" else s,
                                "conclusion": "success" if s == "success" else None,
@@ -289,6 +307,9 @@ def test_a_live_waiter_passes_without_asking_the_forge(tmp_path, forge):
     {"type": "shell", "status": "running", "command": "curl -s $B/repos/o/r/actions/tasks"},
     {"type": "shell", "status": "running", "command": "fj -H host pr status o/r#7"},
     {"type": "shell", "status": "running", "command": 'curl -s "$B/commits/${sha}/status"'},
+    {"type": "shell", "status": "running",
+     "command": "until credctl forge pr.show forgejo:o/r --number 7 | grep success; do sleep 60; done"},
+    {"type": "shell", "status": "running", "command": "watch credctl forge actions.runs forgejo:o/r"},
 ])
 def test_work_that_will_wake_the_session_passes(tmp_path, forge, task):
     payload = session(tmp_path, CREATE, QUEUED)
@@ -467,6 +488,7 @@ def test_the_same_runs_are_named_to_a_session_only_once(tmp_path, forge):
     ("credctl exec repo.read --repository forgejo:o/other -- true\n"
      'gh pr merge 7 --subject "a b" --repo "o/r"', ["o/r"]),
     ('gh pr merge 7 -R "$UNSET" --merge', []),
+    ("credctl merge --repository forgejo:o/r --pr 7 --head-sha " + "1a" * 20, ["o/r"]),
 ])
 def test_a_merge_is_not_attributed_to_a_guessed_repository(command, slugs):
     assert [t.slug for t in cw.targets_of(command, "/nonexistent", "", False, NOW)] == slugs
