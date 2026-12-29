@@ -15,8 +15,8 @@ if TYPE_CHECKING:
 
 WITH, WAITS, NO_ANSWER = "with", "waits", "no-answer"
 LAPSES = timedelta(minutes=10)  # a question that was picked up is free again after this
-CORRECTED = "Its steps were corrected after your question: "  # a corrected entry is a new request and has only this of the answer
-QUIET = timedelta(minutes=3)  # so long may pass before a missing sign means that nobody is there
+QUIET = timedelta(minutes=3)  # a new question that nobody noted for so long: nobody is there
+LATE = timedelta(minutes=1)  # so much later than it said may a wait end
 
 
 class Status(NamedTuple):
@@ -59,7 +59,7 @@ def clock(stamp: str, now: datetime) -> str:
 def status(entry: Entry, now: datetime | None = None) -> Status | None:
     now = now or text.now()
     if not entry.questions:
-        return Status("answered", "answered") if entry.again.startswith(CORRECTED) else None
+        return None
     last = entry.open_question
     if last is None:
         return Status("answered", "answered")
@@ -70,7 +70,7 @@ def status(entry: Entry, now: datetime | None = None) -> Status | None:
     who, since, until, why = kept["who"], kept["since"], kept["until"], kept["why"]
     if kept["state"] == NO_ANSWER:
         return Status(NO_ANSWER, "no answer found" + (f": {why}" if why else ""), who, since, "", why)
-    if now - text.parse_time(until) > QUIET:
+    if now > text.parse_time(until) + (LATE if kept["state"] == WAITS else timedelta()):
         return Status("nobody", "nobody is listening", since=since)
     if kept["state"] == WITH:
         return Status(WITH, f"with {who} since {clock(since, now)}", who, since, until)

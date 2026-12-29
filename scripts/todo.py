@@ -393,7 +393,8 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "listen" and args.what:
             from operator_todo.listen import TIMER
             print("\n".join(TIMER.act(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
-            return 0
+            if args.what != "remove":
+                return 0
         library = library or Library(Config.load())
         if args.command == "practice":
             found = [_read(args.file)] if args.file else practice.examples()
@@ -436,7 +437,10 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             print("it is yours for 10 minutes; do this again if you need longer")
             return 0
         if args.command == "listen":
-            from operator_todo.listen import listen
+            from operator_todo.listen import listen, silence
+            if args.what:
+                print(silence(store, library.config))
+                return 0
             return listen(store, library.config, args.minutes)
         if args.command == "withdraw":
             reason = text.clean(args.reason).strip()

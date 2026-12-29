@@ -14,15 +14,11 @@ from operator_requests import RequestClientError, _check_content
 
 from . import entry as entries
 from . import faults, shell, text
-from .question import CORRECTED
-from .entry import Entry, EntryError
+from .entry import Entry
 
-LIMITS = {"do": 300, "command": 700, "see": 300, "different": 300, "because": 400, "cannot": 300}
-SCHEMA = {"type": "object", "additionalProperties": False, "required": [*LIMITS, "steps"], "properties": {
-    **{name: {"type": "string"} for name in LIMITS},
-    "steps": {"type": "array", "maxItems": 24, "items": {
-        "type": "object", "additionalProperties": False, "required": ["say", "run", "expect", "if_wrong"],
-        "properties": {name: {"type": "string"} for name in ("say", "run", "expect", "if_wrong")}}}}}
+LIMITS = {"do": 300, "command": 700, "see": 300, "different": 300, "because": 400, "cannot": 700, "who_knows": 200}
+SCHEMA = {"type": "object", "additionalProperties": False, "required": list(LIMITS),
+          "properties": {name: {"type": "string"} for name in LIMITS}}
 NOT_REVIEWED = "(NOT REVIEWED: an agent wrote this command and did not run it.)"
 
 _UNSEEN = re.compile(r"\|\s*(?:sudo\s+)?(?:\S*/)?(?:env\s+)?(?:ba|z|da|fi)?sh\b|\|\s*(?:sudo\s+)?(?:\S*/)?(?:python|perl|ruby|node)[\d.]*\b"
@@ -61,21 +57,19 @@ def cautions(entry: Entry, command: str, told: str = "") -> list[str]:
     return found
 
 
-def _command(entry: Entry, steps: list[dict[str, str]], base: Entry) -> list[str]:
-    """The checks of a new entry, on these steps."""
-    probe = dataclasses.replace(base, steps=steps, open="", action=None)
-    problems = entries.step_problems(probe) + faults.refused(probe)
-    for step in steps:
-        command = step.get("run", "")
-        odd = text.odd_characters(command)
-        if odd:
-            problems.append(f"the command has {', '.join(odd)}")
-        if _UNSEEN.search(command):
-            problems.append("the command runs something that the user cannot see before it runs")
-        if re.search(r"<[A-Za-z][^<>]*>", command):
-            problems.append("the command has something to fill in: put the real value there, or say how to find it")
-        if shell.mask(command) != command:
-            problems.append("the command holds something that looks like a secret")
+def _command(entry: Entry, step: dict[str, str]) -> list[str]:
+    """The checks of a new entry, on this as its only step."""
+    probe = dataclasses.replace(entry, steps=[step], open="", action=None)
+    problems, command = entries.step_problems(probe) + faults.refused(probe), step.get("run", "")
+    odd = text.odd_characters(command)
+    if odd:
+        problems.append(f"the command has {', '.join(odd)}")
+    if _UNSEEN.search(command):
+        problems.append("the command runs something that the user cannot see before it runs")
+    if re.search(r"<[A-Za-z][^<>]*>", command):
+        problems.append("the command has something to fill in: put the real value there, or say how to find it")
+    if shell.mask(command) != command:
+        problems.append("the command holds something that looks like a secret")
     return problems
 
 
@@ -95,18 +89,20 @@ def check(entry: Entry, doc: Any) -> dict[str, Any]:
             problems.append(f"`{name}` is longer than {most} characters")
         if name != "command" and _IN_WORDS.search(text.clean(value, multiline=True)):
             problems.append(f"`{name}` holds a command: put the one command in `command`")
-    if clean["cannot"]:
-        raise Refused(clean["cannot"])
-    if clean["command"] and not clean["do"]:
+    if clean["cannot"]:  # that is a result too: said once, whole, and nothing beside it
+        clean = {**dict.fromkeys(LIMITS, ""), "cannot": clean["cannot"], "who_knows": clean["who_knows"]}
+        if not clean["who_knows"]:
+            problems.append("`cannot` needs `who_knows`: who or what could tell")
+    elif clean["command"] and not clean["do"]:
         problems.append("a command needs `do`: what it is for")
-    if not clean["do"] and not clean["because"] and not clean["see"]:
+    if not any(clean[name] for name in ("do", "because", "see", "cannot")):
         problems.append("it answers nothing")
     if clean["do"] and not (clean["see"] and clean["different"]):
         problems.append("an answer with something to do needs `see` and `different`")
     step = {"say": clean["do"] or "Nothing.", **({"run": clean["command"]} if clean["command"] else {})}
     # The words are looked at alone too: with a command beside them, a second one in words would pass.
-    problems += _command(entry, [step], entry) + (_command(entry, [{"say": step["say"]}], entry) if "run" in step else [])
-    for name in ("see", "different", "because"):  # a command told in words would get past the user's eye
+    problems += _command(entry, step) + (_command(entry, {"say": step["say"]}) if "run" in step else [])
+    for name in ("see", "different", "because", "cannot", "who_knows"):  # a command told in words would get past the user's eye
         told = faults._TICKED.search(clean[name]) or faults._SPOKEN.search(clean[name])
         if told:
             problems.append(f"`{name}` tells a command in words ({text.clean(told[1])[:60]}): only `command` may hold one")
@@ -117,14 +113,16 @@ def check(entry: Entry, doc: Any) -> dict[str, Any]:
 
 def words(entry: Entry, clean: dict[str, Any]) -> str:
     """The answer as the user reads it: what to do, what to see, what if not, and the causes last."""
-    rows = [f"Do this: {clean['do']}" if clean["do"] else "Nothing for you to do."]
+    rows = [f"Do this: {clean['do']}" if clean["do"] else f"This cannot be told from here: {clean['cannot']}" if clean["cannot"]
+            else "Nothing for you to do."]
     if clean["command"]:
         rows += [f"$ {clean['command']}", NOT_REVIEWED]
-    careful = cautions(entry, clean["command"], " ".join(clean[name] for name in ("do", "see", "different", "because")))
+    careful = cautions(entry, clean["command"], " ".join(clean[name] for name in LIMITS if name != "command"))
     if careful:
         rows.append(f"Careful: {'; '.join(careful)}.")
     rows += [f"{head}: {clean[name]}" for head, name in (
-        ("You should see", "see"), ("If it looks different", "different"), ("Why", "because")) if clean[name]]
+        ("You should see", "see"), ("If it looks different", "different"), ("Why", "because"), ("Who could tell", "who_knows"))
+             if clean[name] and (name != "who_knows" or clean["cannot"])]
     told = "\n".join(rows)
     if len(told) > 1500:
         raise Refused("the answer is longer than 1500 characters: shorten it")
@@ -133,42 +131,6 @@ def words(entry: Entry, clean: dict[str, Any]) -> str:
     except RequestClientError:
         raise Refused("the answer resembles a secret, which the server does not take") from None
     return told
-
-
-def correction(entry: Entry, doc: dict[str, Any]) -> Entry | None:
-    """The entry with the corrected steps, if they pass everything that a new entry must pass; otherwise None.
-
-    Only steps change, and only ones that need no caution: whatever is doubtful is told in the answer, where the
-    caution stands beside it.
-    """
-    given = doc.get("steps")
-    if not given or not entry.steps or entry.action or entry.kind in ("decide", "session"):
-        return None
-    try:
-        steps = [{name: step[name].strip() for name in ("say", "run", "expect", "if_wrong") if step.get(name, "").strip()}
-                 for step in given]
-        if steps == entry.steps or any(cautions(entry, step.get("run", "")) for step in steps):
-            return None
-        fresh = entries.from_input({
-            "key": entry.key, "title": entry.title, "why": entry.why, "kind": entry.kind, "minutes": entry.minutes,
-            "waiting": entry.waiting, "where": entry.where, "precondition": entry.precondition, "expected": entry.expected,
-            "way_back": entry.way_back, "items": entry.items, "steps": steps, "fresh_days": entry.fresh_days,
-            "done_when": entry.done_when, "no_routine": entry.no_routine,
-            **({"by": entry.by} if entry.by else {}), **({"check": entry.check} if entry.check else {})})
-        _check_content(entries.to_packet(fresh))
-    except (EntryError, RequestClientError, AttributeError, TypeError, KeyError):
-        return None
-    return None if _command(entry, steps, fresh) else fresh
-
-
-def corrected(clean: dict[str, Any]) -> str:
-    """What stands at the top of the corrected entry, cut after a whole sentence."""
-    told = CORRECTED
-    for sentence in re.split(r"(?<=[.!?])\s+", f"{clean['do']} {clean['because']}".strip()):
-        if len(told) + len(sentence) >= 300:
-            break
-        told += sentence + " "
-    return told.rstrip(" :") + ("." if told == CORRECTED else "")
 
 
 def explanation(entry: Entry, told: str, until: str) -> str:

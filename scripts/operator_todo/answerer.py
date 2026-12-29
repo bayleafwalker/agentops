@@ -125,6 +125,14 @@ def contained(program: str, arguments: list[str], files: Path, login: dict[Path,
     return command, stop
 
 
+def stop_leftovers() -> None:
+    """End what a listener left behind that was killed: its answer would reach nobody."""
+    try:
+        subprocess.run(["systemctl", "--user", "stop", "agentops-todo-answer-*"], capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 # Claude Code
 
 def _claude_login(limit: int) -> Path:

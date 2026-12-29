@@ -330,8 +330,8 @@ def badge(entry: Entry) -> str:
         return "probably not needed" if entry.doubt["reason"].startswith("Probably") else "may be out of date"
     if entry.at_step:
         at = min(entry.at_step + 1, len(entry.steps))
-        return ("answered, " if question.status(entry) else "") + f"step {at} of {len(entry.steps)}"
-    if question.status(entry):
+        return ("answered, " if entry.questions else "") + f"step {at} of {len(entry.steps)}"
+    if entry.questions:
         return "answered"
     if entry.stale:
         return "may be out of date"

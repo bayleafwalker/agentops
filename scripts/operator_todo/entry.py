@@ -162,7 +162,7 @@ class Entry:
         if self.by:
             left = (datetime.fromisoformat(self.by).date() - at.astimezone().date()).days
             value += 12 if left <= 1 else 8 if left <= 3 else 4 if left <= 7 else 0
-        if (asked := question.status(self, at)) and asked.state == "answered":
+        if self.questions and not self.open_question:
             value += 3
         if self.stale:
             value -= 2
