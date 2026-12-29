@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import origin, question, settled, shell, text
+from . import origin, question, settled, shell, text, turn
 
 VERSION = "agentops-todo/1"
 KINDS = {"hands": "perform", "sign": "authorize", "decide": "decide", "sign-in": "perform", "look": "perform",
@@ -123,6 +123,7 @@ class Entry:
     author: dict[str, dict[str, str]] = field(default_factory=dict)  # who `added` and last `changed` it, by their own word
     blanks: list[str] = field(default_factory=list)  # fields that hold only `<...>`, in a stored entry
     kept: bool = False  # the user brought it back, so no program takes it off again
+    adopts: str = ""  # the request of another tool that this entry stands for
     request_id: str = ""
     revision: int = 0
     state: str = "open"
@@ -423,7 +424,7 @@ def to_packet(entry: Entry) -> dict[str, Any]:
     meta = {"key": entry.key, "kind": entry.kind, "minutes": entry.minutes, "by": entry.by,
             "action": entry.action, "options": entry.options, "check": entry.check, "again": entry.again,
             "fresh_days": entry.fresh_days}
-    for name in ("done_when", "no_routine", "ready", "open", "doubt", "kept", "author"):  # entries without them keep the packet they had
+    for name in ("done_when", "no_routine", "ready", "open", "doubt", "kept", "author", "adopts"):  # entries without them keep the packet they had
         if getattr(entry, name):
             meta[name] = getattr(entry, name)
     if entry.action:
@@ -518,6 +519,7 @@ def from_snapshot(snapshot: dict[str, Any]) -> Entry | None:
             entry.doubt = {"reason": text.clean(meta["doubt"]["reason"])[:600],
                            "at": text.stamp(text.parse_time(meta["doubt"]["at"]))}
         entry.kept = meta.get("kept") is True
+        entry.adopts = text.clean(str(meta.get("adopts") or ""))[:200]
         entry.author = _author(meta.get("author"))
         entry.again = text.clean(meta.get("again", ""))[:300]
         entry.answers = [{"to": a["to"], "answer": a["answer"], "at": a["at"]} for a in answers]
@@ -602,8 +604,9 @@ def as_json(entry: Entry) -> dict[str, Any]:
             return [tidy(v) for v in value]
         return value
 
-    asked = question.status(entry)
+    asked, move = question.status(entry), turn.of(entry)
     return tidy({
+        "turn": move.who, "turn_why": move.words or None, "turn_until": move.until or None, "stands_for": entry.adopts or None,
         "key": entry.key, "title": entry.title, "why": entry.why, "kind": entry.kind, "minutes": entry.minutes,
         "waiting": entry.waiting, "waiting_items": entry.items, "by": entry.by or None,
         "since": text.stamp(entry.created) if entry.created else None, "state": entry.state,

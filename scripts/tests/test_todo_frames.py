@@ -673,7 +673,7 @@ def test_a_failure_stays_on_the_page_and_can_be_told_after_a_change(world, tmp_p
     told = entry.open_question["question"]
     assert told.startswith("Step 2 of 3 failed: exit status 3\nThis was before you changed it. The step said: Open the tap.\n$ echo")
     assert "went dry" in told and not (world.bed / "by-hand").exists()
-    play = Play(world, size=(30, 90)).until("read").do("\r", ("Step 1 is kept, step 2 is new.", "Open it by hand.", "step 2 of 3"))
+    play = Play(world, size=(30, 90)).until("read").do("o", "With agents", "1", "Enter open", "\r", ("Step 1 is kept, step 2 is new.", "Open it by hand.", "step 2 of 3"))
     play.kill()
 
 
@@ -793,6 +793,7 @@ def test_a_change_after_an_answer_leaves_the_answer_on_the_page(world, tmp_path,
     new = {"say": "Look at the left bed.", "run": "echo left"}
     play = meanwhile(world, tmp_path, monkeypatch, lambda: world.store.answer(world.store.load().entries[0], "The left one."),
                      lambda: steps(world, PIN, use, new))
+    play.do("o", "With agents", "1", "Enter open")
     works(play.press("\r"), 1).until("No answer yet", "step 2 of 3")
     play.now().until("There is a new answer", "| The left one.", "Enter run")
     play.now().until(CHANGED, "| The left one.", "Which tap?", "step 2 of 3")

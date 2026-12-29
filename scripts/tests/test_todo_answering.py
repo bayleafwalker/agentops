@@ -636,7 +636,7 @@ def test_an_open_page_shows_the_answer_by_itself(ear, monkeypatch):
     entry = ear.load()[0]
     ear.store.save_walk(entry, {**ear.store.walk(entry), "at": 1, "done": [1]})
     ear.ask()
-    play = Play(ear, size=(24, 80), before=answers_later(ear, monkeypatch, go)).until("read").do("\r", ("step 2 of 3", "No answer yet", "Enter run"))
+    play = Play(ear, size=(24, 80), before=answers_later(ear, monkeypatch, go)).until("read").do("o", "With agents", "1", "Enter open", "\r", ("step 2 of 3", "No answer yet", "Enter run"))
     pause(2.2)  # long enough for an Enter to count on the page as it was
     go.touch()
     play.fresh = False
@@ -652,7 +652,7 @@ def test_an_open_page_shows_the_answer_by_itself(ear, monkeypatch):
 def test_an_answer_that_comes_while_the_user_types_takes_no_word_away(ear, monkeypatch):
     go = ear.tmp / "go"
     ear.ask()
-    play = Play(ear, size=(24, 80), before=answers_later(ear, monkeypatch, go)).until("read").do("\r", "No answer yet", "a", "Another one to its author")
+    play = Play(ear, size=(24, 80), before=answers_later(ear, monkeypatch, go)).until("read").do("o", "With agents", "1", "Enter open", "\r", "No answer yet", "a", "Another one to its author")
     play.do("Which of the", "> Which of the")
     go.touch()
     pause(1.5)
