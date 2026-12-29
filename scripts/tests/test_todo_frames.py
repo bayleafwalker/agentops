@@ -227,7 +227,7 @@ def test_an_act_is_sent_after_its_time_and_not_before(world, monkeypatch, tmp_pa
     play.until("Nothing for you.", gone=["takes it back"])
     assert log.read_text() == "defer\n"
     play.do("u", "Open again: Water the herb bed").press("q").end()
-    assert "Recorded: Water the herb bed: not now" in play.screen.text
+    assert "Open again: Water the herb bed." in play.screen.text and "Recorded" not in play.screen.text
 
 
 def writes(world, log):  # noqa: F811
