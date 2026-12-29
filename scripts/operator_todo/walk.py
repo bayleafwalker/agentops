@@ -381,11 +381,7 @@ class Steps(EntryView):
             proof = "Closed by the user although not every step worked. " + proof
         facts = {"how": "hand", "checked": "no" if checked is None else "failed" if checked else "passed", **facts}
 
-        def send(e: Entry) -> None:
-            self.app.store.done(e, proof + words, by_user=True, facts=facts)
-            self.app.store.forget_walk(e)
-
-        return self.app.hold(self.entry, "done" + (", with steps left out" if words else ""), send)
+        return self.app.hold(self.entry, "done" + (", with steps left out" if words else ""), "done", note=proof + words, facts=facts)
 
     def finished(self, note: str = "") -> str | None:
         """From `d`: all of it is done, or with a note this step."""
@@ -412,11 +408,11 @@ class Steps(EntryView):
             self.ask_value(missing[0])
             self.message = self.message or "Press c again to copy the command as it is now."
             return
-        self.busy("Reading the entry again...")
-        self.app.current(self.entry)
+        self.as_read("c", agreed=True)
         said = self.app.term.copy(command)
         self.message = said + (" Fill in what is missing." if missing else "") + " Run it, then say how it went: d it worked, x it did not." + (
-            "" if self.pager.command(command) else " Not all of it was on the screen: read the rest before you use it.")
+            "" if self.pager.command(command) else " Not all of it was on the screen: read the rest before you use it.") + (
+            f" {self.app.old_copy()}" if self.unread else "")
         self.state["last"] = {"step": self.at + 1, "how": "copied", "at": text.stamp(text.now())}
         self.result, self.copied = {}, True
         self.save()
@@ -500,8 +496,8 @@ class Steps(EntryView):
             return None
         if not asked and not self.still_needed():
             return None
-        self.busy("Reading the entry again...")
-        self.app.current(self.entry)
+        if not self.as_read("r" if asked and self.mode() != "run" else "Enter"):
+            return None
         assert self.folder
         self.execute(command, self.folder)
         return None
@@ -542,8 +538,7 @@ class Steps(EntryView):
                 self.app.newer(self.entry)):
             return self.sub(self.reporting(head, output))
         words = self.reporting(head, output).composed()
-        return self.app.hold(self.entry, "reported", lambda e: self.app.store.ask(e, words), leaves=False,
-                             typed=words)
+        return self.app.hold(self.entry, "reported", "ask", question=words, leaves=False, typed=words)
 
     def named_here(self) -> str:
         return "The check" if self.is_check else f"Step {self.at + 1} of {self.total}"

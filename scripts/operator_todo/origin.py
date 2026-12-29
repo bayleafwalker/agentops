@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,17 @@ _AGENT = re.compile(r"\.?(claude|codex|opencode)(?!-desktop)(?:[-.].*)?")
 _SIGNED = re.compile(r"\n\[recorded by (user|author|program)(?:: ([^\n\]]*))?\]\Z")
 _FACTS = re.compile(r"\n\[facts: (\{[^\n]*\})\]\Z")
 USER, AUTHOR, PROGRAM = "user", "author", "program"
+_then: ContextVar[list[str] | None] = ContextVar("then", default=None)
+
+
+@contextmanager
+def recorded_from(chain: list[str]) -> Iterator[None]:
+    """What is signed for the user in here was done under these processes, and is only sent now."""
+    token = _then.set([str(name) for name in chain])
+    try:
+        yield
+    finally:
+        _then.reset(token)
 
 
 def ancestors() -> list[str]:
@@ -75,7 +88,8 @@ def signed(note: str, who: str, detail: str = "", room: int = 2048, facts: dict[
     `facts` is for programs: what was run and how it was checked, without anything that was typed or printed.
     """
     if who == USER:
-        detail = " < ".join(ancestors())
+        then = _then.get()
+        detail = " < ".join(ancestors() if then is None else then)
     detail = re.sub(r"[\[\]\n]", "", detail)
     # The end of a long chain is only the system; an agent in it must stay readable.
     if len(detail) > 120:

@@ -52,9 +52,9 @@ class Sitting(EntryView):
         return "It has no command to copy." if key == "c" else super().why(key)
 
     def copy(self) -> None:
-        self.busy("Reading the entry again...")
-        self.app.current(self.entry)
-        self.message = self.app.term.copy(self.entry.open) + " When you stop, d says how far you got."
+        self.as_read("c", agreed=True)
+        self.message = self.app.term.copy(self.entry.open) + " When you stop, d says how far you got." + (
+            f" {self.app.old_copy()}" if self.unread else "")
 
     def enter(self) -> str | None:
         app, entry = self.app, self.entry
@@ -63,9 +63,10 @@ class Sitting(EntryView):
             self.pager.top += self.pager.down
             self.message = "The whole command must be on the screen before it runs. Read on, then press Enter."
             return None
-        self.busy("Reading the entry again...")
-        app.current(entry)
-        app.store.begin(entry)
+        if not self.as_read("Enter"):
+            return None
+        if not self.unread:  # that it began is worth no waiting
+            app.store.begin(entry)
         if not self.can_open:
             self.message = "Started. Take your time. When you stop, d says how far you got."
             self.touch()
@@ -78,8 +79,8 @@ class Sitting(EntryView):
         return ended
 
     def finished(self, note: str = "") -> str:
-        return self.app.hold(self.entry, "done", lambda e: self.app.store.done(
-            e, "Done, on the user's word." + (f"\nThe user's note: {note}" if note else ""), by_user=True,
-            facts={"how": "session", "checked": "no", **({"note": True} if note else {})}))
+        return self.app.hold(self.entry, "done", "done",
+                             note="Done, on the user's word." + (f"\nThe user's note: {note}" if note else ""),
+                             facts={"how": "session", "checked": "no", **({"note": True} if note else {})})
 
 

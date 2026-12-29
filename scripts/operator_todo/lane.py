@@ -13,7 +13,7 @@ from typing import Any
 
 from . import origin, pages, screen, text
 from .entry import Entry, from_snapshot
-from .store import Store, follow
+from .store import REOPENED, Store, follow
 
 MARK = "VIEW FOR AGENTS: what the user sees at the terminal. No key works here, and nothing is run or recorded."
 _LEFT = ("could_have_decided", "find_another_way", "remark")
@@ -85,7 +85,7 @@ WHAT = {"decided": "decided", "done": "done", "settled": "settled by a program, 
         "delegated": "left to you",
         "withdrawn": "withdrawn", "question": "the user asks, no answer yet", "failed": "a try failed",
         "partly": "partly done",
-        "later": "put off", "doubt": "may no longer be needed",
+        "reopened": "reopened by the user, so what was recorded before does not count", "later": "put off", "doubt": "may no longer be needed",
         "incomplete": "left incomplete, only you can fill it in"}
 
 
@@ -99,6 +99,7 @@ NEXT = {
     "failed": "find out why, correct the entry under the same key, or agentops todo withdraw {key} --reason TEXT",
     "partly": "do yourself what is left if you can; the rest stays with the user, so do not add it again",
     "later": "nothing until then",
+    "reopened": "undo or stop what you did on the earlier outcome, and wait: the user has not decided it yet",
     "doubt": "look whether it is still needed: add it again to confirm it, or agentops todo withdraw {key} --reason TEXT",
     "incomplete": "fill in the blank fields and add it again",
 }
@@ -155,6 +156,8 @@ def results(store: Store, start: datetime, session: str = "") -> list[dict[str, 
             row(entry, sessions, "partly", entry.left["at"], entry.left["note"], entry.left["by"])
         if entry.later:
             row(entry, sessions, "later", "", "", None, until=entry.later)
+        if entry.again.startswith(REOPENED) and entry.created and entry.created >= start:
+            row(entry, sessions, "reopened", text.stamp(entry.created), entry.again, None)
         if entry.doubt:
             row(entry, sessions, "doubt", entry.doubt["at"], entry.doubt["reason"], None)
         if entry.delegated:
