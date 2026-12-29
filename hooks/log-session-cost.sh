@@ -443,7 +443,7 @@ if [[ -n "$TRANSCRIPT" && -f "$TRANSCRIPT" ]]; then
   # external too, so its absence breaks the loop rather than spinning it.
   for ((_i = 0; _i < 30; _i++)); do
     closed="$(tail -n 12 -- "$TRANSCRIPT" 2>/dev/null \
-      | jq -s -r '[.[] | select(.type == "assistant" or .type == "user")] | last
+      | jq -Rrn '[inputs | fromjson? | objects | select(.type == "assistant" or .type == "user")] | last
                   | if (.type == "assistant" and .message.usage != null) then "yes" else "no" end' \
       2>/dev/null || echo no)"
     [[ "$closed" == "yes" ]] && break
@@ -473,14 +473,17 @@ fi
 #   haiku:                                 1 / 1.25 / 0.10 / 5
 # An unmatched model prices to null, not to a guess. Silently applying Sonnet
 # rates to everything unrecognised is what made the old ladder overstate spend.
-RECORD="$(jq -rcs \
+#
+# Read line by line: a full disk or a killed session leaves a cut-off line in the
+# transcript for good, and one such line must not cost every later record.
+RECORD="$(jq -Rrcn \
   --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg proj "$PROJ" \
   --arg session "$SESSION" \
   --arg runtime_session "$RUNTIME_SESSION" \
   --arg host "$HOST" \
   '
-  . as $rows
+  [inputs | fromjson? | objects] as $rows
   # Counters are derived from the transcript: the Stop payload carries none of them.
   # A turn is a user message the person actually sent — not a tool_result (array content)
   # and not a harness-injected meta entry.
