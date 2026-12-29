@@ -14,6 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import todo_support as support  # noqa: E402
 from operator_todo import entry as entries, frame, lane, pages, screen, text  # noqa: E402
 from operator_todo.store import Store  # noqa: E402
 from test_todo import LONG, decision, ending, leave, with_commands, world  # noqa: E402, F401
@@ -300,6 +301,48 @@ def test_a_new_answer_does_not_undo_what_the_user_did(world):  # noqa: F811
     world.store.ask(world.load()[0], "Which pot?")
     world.store.record(entry, lambda e: world.store.done(e, "Decision: Mint", by_user=True))
     assert ending(world)["note"] == "Decision: Mint"
+
+
+def busy_author(world):  # noqa: F811
+    """Before every write of the user the revision changes, as with the notes of an agent that writes an answer."""
+    real = world.store.invoke
+    noted = set()
+
+    def invoke(operation, arguments):
+        key = (operation, arguments.get("step_id"), arguments.get("status"))
+        if operation not in ("list", "get", "events", "attention") and key not in noted:
+            noted.add(key)
+            row = world.owner.requests[arguments["request_id"]]
+            world.owner._bump(row, "revised", {"changed_steps": []})
+        return real(operation, arguments)
+
+    world.store.invoke = invoke
+
+
+@pytest.mark.parametrize("act, holds", [
+    (lambda s, e: s.done(e, "Done.", by_user=True), lambda w: ending(w)["state"] == "done"),
+    (lambda s, e: s.later(e, text.stamp(text.now() + support.timedelta(days=2))), lambda w: w.load()[0].later),
+    (lambda s, e: s.ask(e, "Which?"), lambda w: w.load()[0].questions[-1]["question"] == "Which?"),
+    (lambda s, e: s.partly(e, "The rest"), lambda w: "The rest" in w.load()[0].left["note"]),
+    (lambda s, e: s.delegate(e, person=False), lambda w: w.load()[0].delegated),
+    (lambda s, e: s.close_for_good(e, "Too wet"), lambda w: ending(w)["note"] == "Too wet"),
+    (lambda s, e: s.begin(e), lambda w: w.load()[0].started),
+    (lambda s, e: (s.start(e), s.failed(e, "No water")), lambda w: w.load()[0].failed["note"] == "No water")])
+def test_notes_of_an_answering_agent_never_stop_the_user(world, act, holds):  # noqa: F811
+    with_commands(world, "true")
+    world.store.ask(world.load()[0], "Earlier?")
+    (entry,) = world.load()
+    busy_author(world)
+    world.store.record(entry, lambda e: act(world.store, e))
+    assert holds(world)
+
+
+def test_a_failure_is_recorded_although_a_note_came_while_it_ran(world):  # noqa: F811
+    world.add()
+    (world.bed / "no-water").touch()
+    play = Play(world, before=lambda: busy_author(world)).until("read").do("\r", "Enter run", "\r", "It did not work")
+    leave(play)
+    assert "error (code 4)" in world.load()[0].failed["note"] and "could not be recorded" not in play.seen
 
 
 def test_nothing_is_recorded_on_an_entry_that_became_another_task(world):  # noqa: F811
