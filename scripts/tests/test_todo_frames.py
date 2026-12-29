@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import todo_support as support  # noqa: E402
 from operator_todo import entry as entries, frame, lane, pages, screen, text  # noqa: E402
-from operator_todo.store import Store  # noqa: E402
+from operator_todo.store import Store, StoreError  # noqa: E402
 from test_todo import LONG, decision, ending, leave, with_commands, world  # noqa: E402, F401
 from vt import Play  # noqa: E402
 
@@ -343,6 +343,84 @@ def test_a_failure_is_recorded_although_a_note_came_while_it_ran(world):  # noqa
     play = Play(world, before=lambda: busy_author(world)).until("read").do("\r", "Enter run", "\r", "It did not work")
     leave(play)
     assert "error (code 4)" in world.load()[0].failed["note"] and "could not be recorded" not in play.seen
+
+
+@pytest.mark.parametrize("kind", ["step", "action", "session"])
+def test_what_is_held_is_sent_before_anything_runs(world, tmp_path, kind):  # noqa: F811
+    """While a command has the terminal, nothing else is done here, and closing the window would lose the act."""
+    decision(world, key="which", title="Which herb")
+    ran, log = tmp_path / "ran", tmp_path / "writes"
+    if kind == "action":
+        script = world.checkout / "scripts" / "bed.py"
+        script.write_text(script.read_text().replace('print(f"watering', f'open({str(ran)!r}, "w"); import time; time.sleep(30); print(f"watering'))
+        support.push(world.checkout)
+        world.add(key="slow", title="Slow thing")
+    elif kind == "session":
+        session(world, title="Slow thing", open=f"touch {ran}; sleep 30")
+    else:
+        with_commands(world, f"touch {ran}; sleep 30", key="slow", title="Slow thing")
+    number = {e.title: str(n) for n, e in enumerate(sorted(world.load(), key=lambda e: e.kind == "session"), 1)}
+    play = Play(world, before=lambda: writes(world, log)).until("read").do(number["Which herb"], "1-3 select", "2", "record", "\r", "decided")
+    play.do(number["Slow thing"], ("Slow thing", "Enter open it" if kind == "session" else "Enter run")).press("\r")
+    end = time.monotonic() + 20
+    while not ran.exists() and time.monotonic() < end:
+        play.read(0.1)
+    assert ran.exists() and "report-performed" in log.read_text()
+    play.hang_up()
+    assert ending(world, "which")["note"] == "Decision: Mint"
+
+
+def test_an_author_cannot_take_what_the_user_took_back(world, tmp_path):  # noqa: F811
+    with_commands(world, "true")
+    world.store.delegate(world.load()[0], person=False)
+    agent = Store(world.owner, state_dir=tmp_path / "agent")
+    (stale,) = agent.load().entries
+    world.store.take_back(world.store.load().entries[0])
+    with pytest.raises(StoreError):
+        agent.take(stale, "I use mint")
+    assert ending(world)["state"] == "open" and len(world.store.load().waiting) == 1
+
+
+@pytest.mark.parametrize("left", [True, False])
+def test_an_act_is_refused_if_who_may_act_changed(world, tmp_path, left):  # noqa: F811
+    with_commands(world, "true")
+    (entry,) = world.load()
+    if left:
+        world.store.delegate(entry, person=False)
+        entry = world.store.load().entries[0]
+        world.store.take_back(world.store.load().entries[0])
+    else:
+        world.store.delegate(world.load()[0], person=False)
+    before = recorded(world)
+    with pytest.raises(StoreError, match="changed"):
+        world.store.record(entry, lambda e: world.store.done(e, "Done.", by_user=True))
+    assert recorded(world) == before
+
+
+def test_an_agent_does_not_repeat_what_was_refused(world):  # noqa: F811
+    with_commands(world, "true")
+    (entry,) = world.load()
+    world.store.ask(world.load()[0], "Which tap?")
+    with pytest.raises(StoreError, match="revision-conflict"):
+        world.store.withdraw(entry, "Not needed")
+    assert ending(world)["state"] == "open"
+
+
+def test_a_server_that_takes_too_long_is_not_told_as_recorded(world, monkeypatch):  # noqa: F811
+    decision(world)
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    gate, over = screen.threading.Event(), []
+    app.hold(app.entries[0], "decided", lambda e: (gate.wait(20), world.store.done(e, "Decision: Mint", by_user=True)))
+    act, real = app.acts[0], app.acts[0].over.wait
+    monkeypatch.setattr(act.over, "wait", lambda seconds=None: over.append(seconds) or False)
+    app.send_now(app.acts)
+    assert over == [60] and app.acts == [] and len(app.visible()) == 1 and app.farewell == app.news[-1:]
+    assert "NOT KNOWN whether it was recorded" in app.news[-1]
+    gate.set()
+    assert real(20)
+    app.tick()
+    assert not any(told.startswith("Recorded") for told in app.farewell)
 
 
 def test_nothing_is_recorded_on_an_entry_that_became_another_task(world):  # noqa: F811
