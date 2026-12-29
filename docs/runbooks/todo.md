@@ -26,7 +26,7 @@ Enter does the main thing, and the last row says what that is. A command that wo
 three keys: Enter opens the entry, Enter runs the command, Enter says that it worked. Then
 the list comes back with the next entry chosen.
 
-An Enter that runs or records something counts only after half a second without any key, on a page
+On an entry's page, a key that runs or records something counts only after half a second without any key, on a page
 that is drawn. So a key that is held down, a paste or typing ahead does nothing by accident.
 
 A key means the same on every page. The last row names those that matter most there, and `?` all.

@@ -541,7 +541,7 @@ class App:
                 if view.pager.top == before:
                     view.message = "There is nothing more in that direction."
                 continue
-            if view.acts(key) and not self.meant(view.since):
+            if view.by_accident(key):
                 view.message = f"That was quick: read this page, wait a moment, then press {'Enter' if key == 'enter' else key} again."
                 continue
             try:

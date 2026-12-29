@@ -676,3 +676,44 @@ def test_o_shows_what_the_user_finished(world):  # noqa: F811
     world.store.done(next(e for e in world.load() if e.key != "which"), "Done by hand.", by_user=True)
     play = Play(world).until("read", "1 for you").do("o", ("Finished by you in the last 7 days", "Water the herb bed", "Done by hand."))
     play.press("q").until("q quit").press("q").end()
+
+
+@pytest.mark.parametrize("key", ["d", "h", "r", "n", "\r"])
+def test_no_key_that_runs_or_records_counts_too_soon(world, tmp_path, monkeypatch, key):  # noqa: F811
+    """Right after a copy or a run; `h` is an old name of `d`."""
+    real_pauses(monkeypatch)
+    count, log = world.bed / "count", tmp_path / "writes"
+    with_commands(world, f"echo x >> {count}")
+    play = Play(world, before=lambda: writes(world, log)).until("read").do("\r", "Enter run")
+    if key in "dh":
+        play.do("c", "d it worked")
+    else:
+        time.sleep(0.7)
+        play.do("\r", "Enter it worked")
+    ran = count.read_text() if count.exists() else ""
+    time.sleep(0.7)
+    play.press("i").until("q back", gone=["a ask"]).press("q").until("a ask")
+    os.write(play.fd, key.encode())
+    play.until("That was quick")
+    assert not log.exists() and (count.read_text() if count.exists() else "") == ran
+    time.sleep(0.7)
+    play.press(key).until("r run again" if key == "r" else "u takes it back", gone=["That was quick"])
+    if key == "r":
+        play.press("q").until("q quit")
+    play.press("q").end()
+    assert ending(world)["state"] == ("open" if key == "r" else "done")
+    assert count.exists() and count.read_text() != ran if key == "r" else True
+
+
+def test_the_guard_knows_every_key_that_runs_or_records(world):  # noqa: F811
+    """An old key is guarded like the one that it stands for."""
+    with_commands(world, "true")
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    app.meant = lambda since: False
+    step = pages.view_for(app, app.entries[0])
+    assert {k for k in "enter r n c x a d h z s m i".split() if step.by_accident(k)} == {"enter", "r", "n"}
+    step.copy()
+    assert {k for k in "enter r n c x a d h z s m i".split() if step.by_accident(k)} == {"r", "n", "d", "h"}
+    report = pages.Report(app, step.entry, "It failed", "no paper", "the step", again="run again", go_on="next step all the same")
+    assert {k for k in "enter r n x a d h".split() if report.by_accident(k)} == {"enter", "r", "n"}
