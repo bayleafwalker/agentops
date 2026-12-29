@@ -44,7 +44,8 @@ network, first ask for access the normal way.
 - **Session**: for what they must sit down for, even if it is vague: creative work, a first
   try, a talk about direction. Do all the preparation first. It has no steps; `open`
   is the one command for the right place, such as `claude --resume ID`.
-- **All**: a title that makes sense alone, honest minutes, no secrets. What you say you
+- **All**: a title that makes sense alone and fits one row, `waiting` in a few words (the list shows
+  it as "Frees: ..."), honest minutes, no secrets. What you say you
   checked, you checked just now.
 
 ```sh
