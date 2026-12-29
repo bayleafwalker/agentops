@@ -576,25 +576,54 @@ def test_running_programs_and_installed_files(tmp_path, monkeypatch):
 
 
 def test_the_forges_answers(tmp_path, monkeypatch):
-    (tmp_path / "token").write_text("s3cret\n")
-    monkeypatch.setattr(branches, "TOKEN", tmp_path / "token")
+    """credctl and curl are stand-ins on PATH; what runs between them is the real thing."""
+    tools = {"credctl": f"""#!{sys.executable}
+import json, os, sys
+open({str(tmp_path / 'credctl')!r}, "a").write(json.dumps(sys.argv[1:7]) + "\\n")
+if "o/excluded" in sys.argv[4]: sys.exit("credctl: broker request failed: repository-unregistered")
+os.environ["FJ_TOKEN"] = "s3cret"; os.execvp(sys.argv[6], sys.argv[6:])
+""", "curl": f"""#!{sys.executable}
+import json, sys
+assert sys.stdin.read() == 'header = "Authorization: token s3cret"\\n' and "s3cret" not in " ".join(sys.argv)
+row = lambda n: dict(number=n, state="closed", merged=True, head=dict(ref="b"), base=dict(ref="main"))
+url = sys.argv[-1]
+if "o/broken" in url and url.endswith("page=2"): sys.exit("curl: (22) The requested URL returned error: 502")
+pages = dict([("1", [row(1)]), ("2", [row(2)])])
+print(json.dumps(pages.get(url.rpartition("page=")[2], []) if "pulls?" in url else dict(
+    permissions=dict(admin=True), archived=False, default_delete_branch_after_merge=False)))
+"""}
+    (tmp_path / "bin").mkdir()
+    for name in ("credctl", "curl"):
+        (tmp_path / "bin" / name).write_text(tools[name])
+        (tmp_path / "bin" / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     monkeypatch.setenv("AGENTOPS_FORGEJO_URL", "https://git.example.org")
-    calls = []
+    real = branches.run
 
     def run(argv, stdin="", timeout=0):
-        calls.append((argv, stdin))
         if argv[0] == "gh":
             out = {"viewerPermission": "ADMIN", "isArchived": False, "deleteBranchOnMerge": False} if argv[1] == "repo" \
                 else [{"number": 1, "state": "MERGED", "headRefName": "b", "baseRefName": "main"}]
-        elif "pulls?" in argv[-1]:
-            out = [{"number": 1, "state": "closed", "merged": True, "head": {"ref": "b"}, "base": {"ref": "main"}}] \
-                if argv[-1].endswith("page=1") else []
         else:
-            out = {"permissions": {"admin": True}, "archived": False, "default_delete_branch_after_merge": False}
+            return real(argv, stdin, timeout)
         return subprocess.CompletedProcess(argv, 0, json.dumps(out), "")
     monkeypatch.setattr(branches, "run", run)
     pull = dict(number=1, state="merged", branch="b", base="main")
     assert branches.ask_forge("https://github.com/o/r.git") == branches.Forge(True, False, [pull])
-    assert branches.ask_forge("https://git.example.org/o/r.git") == branches.Forge(True, False, [pull])
+    assert branches.ask_forge("https://git.example.org/o/r.git") == branches.Forge(True, False, [pull, {**pull, "number": 2}])
+    assert [json.loads(line) for line in (tmp_path / "credctl").read_text().splitlines()] == [
+        ["exec", "repo.read", "--repository", "forgejo:o/r", "--", "bash"]]  # one credential for all pages
+    for bad, said in (("excluded", "repository-unregistered"), ("broken", "502")):
+        with pytest.raises(branches.Problem, match=said):
+            branches.ask_forge(f"https://git.example.org/o/{bad}.git")
     assert branches.ask_forge("https://elsewhere.example/o/r") is None
-    assert all("s3cret" not in " ".join(argv) for argv, _ in calls) and any("s3cret" in text for _, text in calls)
+
+
+def test_a_repository_the_broker_does_not_serve_is_told_and_no_failure(world, capsys):
+    world.forge = branches.NotServed("the Forgejo request failed: repository-unregistered")
+    demo = world.report(capsys=capsys)["demo"]
+    assert (world.code, demo["problems"], demo["not_served"]) == (0, [], True)
+    assert branches.main(["--root", str(world.dev), "--last"]) == 0
+    assert "THE BROKER DOES NOT SERVE THESE" in capsys.readouterr().out
+    world.forge = branches.Problem("the Forgejo request failed: 502")
+    assert world.report(capsys=capsys)["demo"]["problems"] and world.code == 1

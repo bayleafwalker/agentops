@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Single indirection point for "where does a forge credential come from".
 #
-# THIS IS THE LAYER SEAM. Today it reports the direct credential stores. When
-# cred-broker's remote client lands, only this file changes -- the hooks, gates,
-# vocabulary and allowlists above it are broker-agnostic.
+# THIS IS THE LAYER SEAM: Forgejo goes through cred-broker, GitHub through gh.
+# If that changes, only this file changes -- the hooks, gates, vocabulary and
+# allowlists above it do not name a credential source.
 #
 # Prints STATUS ONLY. It must never print a secret value.
 set -uo pipefail
@@ -14,42 +14,27 @@ case "${1:-status}" in
       printf 'authenticated as %s (token in SYSTEM KEYRING, not hosts.yml)\n' \
         "$(gh api user --jq .login 2>/dev/null || echo '?')"
     else printf 'PROBE FAILED\n'; fi
-    # Forgejo has two possible paths and they fail differently. Reporting only
-    # the fj one produced a bare "forgejo: PROBE FAILED" at session start, which
-    # reads as an outage; on 2026-09-09 it meant "no OAuth token on this host",
-    # while the forge was live and the brokered path worked. Report both, and
-    # keep PROBE FAILED for the case where neither could be checked -- that is
-    # still "could not check", which is not "no access".
+    # PROBE FAILED means "could not check", which is not "no access".
+    # Deliberately no venv fallback: a copy that callers do not have on PATH
+    # would answer about something other than what they run.
     printf 'forgejo: '
-    if fj -H git.apps.kotona.app whoami >/dev/null 2>&1; then
-      printf 'fj OAuth login present for git.apps.kotona.app\n'
+    if ! command -v credctl >/dev/null 2>&1; then
+      printf 'credctl is not installed -- no forge API path. See AGENTS.md "Forge access".\n'
     else
-      printf 'no fj OAuth token; '
-      # Deliberately no venv fallback. credctl is packaged and on PATH from
-      # the system profile; probing a venv copy that consumers cannot see
-      # would report "brokered path OK" while ff-merge-pr.sh's bare
-      # `command -v credctl` still exits 1 -- a probe answering about
-      # something other than what a caller would actually run.
-      cb=""
-      if command -v credctl >/dev/null 2>&1; then cb=credctl; fi
-      if [ -z "$cb" ]; then
-        printf 'and credctl is not installed -- no forge API path. See AGENTS.md "Credential broker".\n'
-      else
-        # explain evaluates policy WITHOUT minting, so a session start costs no
-        # credential. KUBECONFIG is not needed for this call.
-        out="$(timeout 8 "$cb" explain repo.read \
-          --repository forgejo:bayleaf/cred-broker 2>&1)"
-        case "$out" in
-          *'"decision": "allow"'*)
-            printf 'cred-broker BROKERED path OK (explain repo.read = allow).\n' ;;
-          *'server CA bundle is not readable'*)
-            printf 'cred-broker present but server-ca.crt missing -- run cred-broker-refresh-identity.sh\n' ;;
-          *'certificate'*|*'expired'*|*'session'*)
-            printf 'cred-broker identity stale -- run cred-broker-refresh-identity.sh\n' ;;
-          *)
-            printf 'cred-broker PROBE FAILED (could not check, not "no access").\n' ;;
-        esac
-      fi
+      # explain evaluates policy WITHOUT minting, so a session start costs no
+      # credential. KUBECONFIG is not needed for this call.
+      out="$(timeout 8 credctl explain repo.read \
+        --repository forgejo:bayleaf/cred-broker 2>&1)"
+      case "$out" in
+        *'"decision": "allow"'*)
+          printf 'cred-broker BROKERED path OK (explain repo.read = allow). Use credctl forge, exec or merge.\n' ;;
+        *'server CA bundle is not readable'*)
+          printf 'cred-broker present but server-ca.crt missing -- run cred-broker-refresh-identity.sh\n' ;;
+        *'certificate'*|*'expired'*|*'session'*)
+          printf 'cred-broker identity stale -- run cred-broker-refresh-identity.sh\n' ;;
+        *)
+          printf 'cred-broker PROBE FAILED (could not check, not "no access").\n' ;;
+      esac
     fi
     ;;
   inventory)
@@ -66,17 +51,16 @@ case "${1:-status}" in
 
     printf 'github        gh: %s   ~/.ssh/github-agent-auth: %s\n' \
       "$(have gh)" "$(ex "${HOME}/.ssh/github-agent-auth")"
-    printf 'forgejo API   fj OAuth keys.json: %s\n' \
-      "$(ex "${HOME}/.local/share/forgejo-cli/keys.json")"
-    printf '              workstation-scope-token: %s   admin-token: %s\n' \
+    printf 'forgejo API   credctl forge OPERATION forgejo:<owner>/<repo>  (credctl forge --help lists them)\n'
+    printf '              stored tokens are being retired, do not use them: fj %s, workstation-scope %s, admin %s\n' \
+      "$(ex "${HOME}/.local/share/forgejo-cli/keys.json")" \
       "$(ex "${HOME}/.config/forgejo/workstation-scope-token")" \
       "$(ex "${HOME}/.config/forgejo/admin-token")"
     printf 'git config    ~/.gitconfig: %s   ~/.config/git/config: %s  (XDG is the real one)\n' \
       "$(ex "${HOME}/.gitconfig")" "$(ex "${HOME}/.config/git/config")"
     printf 'git push      github https: gh helper. forgejo ssh: forgejo-ssh...:2222 (works).\n'
-    printf '              forgejo https: git-credential-fj needs keys.json above -- if that\n'
-    printf '              says MISSING, plain https push to the forge CANNOT work. Use ssh,\n'
-    printf '              or the broker helper below. Do not conclude "no forge access".\n'
+    printf '              forgejo https: the broker helper; it refuses a repository that the\n'
+    printf '              broker does not serve. Use ssh there. That is not "no forge access".\n'
     printf 'cred-broker   credctl: %s\n' "$(have credctl)"
     printf '              client.crt: %s  session.json: %s  server-ca.crt: %s\n' \
       "$(ex "${cb_dir}/client.crt")" "$(ex "${cb_dir}/session.json")" \
@@ -110,7 +94,7 @@ case "${1:-status}" in
       printf '              renewal timer: %s\n' "${timer_state//$'\n'/; }"
     fi
     printf '              HOW: credctl exec <capability> --repository forgejo:<owner>/<repo> -- <cmd>\n'
-    printf '              (FJ_TOKEN is injected into the child). For git over https add BOTH\n'
+    printf '              (FJ_TOKEN is injected into the child). Where git has no helper add BOTH\n'
     printf '              -c credential.useHttpPath=true and\n'
     printf '              -c "credential.helper=!credctl git-credential --capability repo.write"\n'
     printf '              -- without useHttpPath git sends no repo path and the helper returns\n'

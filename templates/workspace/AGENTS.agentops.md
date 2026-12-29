@@ -42,17 +42,17 @@ work there.
   (operator decision, agentops#2413, 2026-09-16); vuoro-cloud alone may keep release gates.
 - Forgejo is `https://git.apps.kotona.app` (web and API). `forgejo-ssh.apps.kotona.app:2222`
   is Git-over-SSH only. `forgejo.apps.kotona.app` does not exist. An unauthenticated private
-  repo answers "The target couldn't be found": that is a 401. `fj` needs
-  `-H git.apps.kotona.app` and `EDITOR`; `fj pr search` returns 410 Gone here; a fast-forward-only
-  merge needs the REST API with `{"Do":"fast-forward-only"}`.
-- Forgejo merges go through the broker: `credctl merge --repository forgejo:<owner>/<repo> --pr N
+  repo answers "The target couldn't be found": that is a 401.
+- Work at Forgejo goes through the broker and needs no token: `credctl forge OPERATION
+  forgejo:<owner>/<repo>` creates repositories, issues, labels, pull requests, mirrors, limited
+  tokens and more; `credctl forge --help` lists the operations and which need the owner's signature.
+  Do not use `fj` or a token file for it.
+- Forgejo merges: `credctl merge --repository forgejo:<owner>/<repo> --pr N
   --head-sha <full 40-char sha> --style fast-forward-only --forgejo-url https://git.apps.kotona.app`
   (CI-gated, token stays in-process; without `--forgejo-url` or `$CREDCTL_FORGEJO_URL` it fails
-  "forgejo url must be an https origin"). Poll
-  `fj pr status N` until no line says Pending; the first job finishes minutes before the rest.
-- Forgejo Actions job logs are API-only: `/api/v1/repos/<o>/<r>/actions/runs?limit=N` (run `id`,
-  not `run_number`), then `/actions/runs/{id}/jobs` (a bare list), then
-  `/actions/jobs/{job_id}/logs`. Task ids and the web `/actions/runs/{n}/jobs/{i}/logs` route 404.
+  "forgejo url must be an https origin"). `credctl forge pr.show ... --number N` shows the CI status.
+- Forgejo Actions job logs: `credctl forge actions.runs`, then `actions.jobs` with the run's `id`
+  (not the number that the web page shows), then `actions.log`.
   vuoro-cloud release-evidence reasons are in the `vuoro-cloud-release-gate` artifact zip.
 - The workstation secret hook matches command text, so a tracker note whose prose mentions a
   decryption command is blocked. Write long note bodies to a file and pass them by path.
@@ -61,7 +61,7 @@ work there.
 - `git fetch` before trusting local state: a stale `main` plus a `[gone]` ref looks like
   "never pushed". Resolve rebase conflicts by merging intent, not by picking a side.
 - Credentials already exist; check before asking. `gh` keeps its token in the system keyring;
-  `fj` has its own OAuth login; `git push` credential helpers are wired. The FORGE CONTEXT
+  `credctl` has this host's identity; `git push` credential helpers are wired. The FORGE CONTEXT
   session-start block reports status. Check a token's audience before use: a `vuo_operator_` token is
   vuoro-cloud's, not Forgejo's.
 
