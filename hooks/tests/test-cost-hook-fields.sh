@@ -192,4 +192,15 @@ grep -q -- '--type workflow.session --source codex-hook --actor codex-hook' "$co
 grep -q '"harness":"codex"' "$codex_audit" \
   || fail "Codex observation did not identify its harness"
 
+# A full disk (2026-12-29) left cut-off lines in a transcript, one of them glued to the
+# next record. The whole lines still count, and the hook neither fails nor complains.
+cut_transcript="$tmp/cut-transcript.jsonl"
+{ head -n 3 "$transcript"; printf '%s\n' '{"type":"assistant","message":{"rol'; printf '%s' '{"type":"user","mes'
+  printf '%s\n' '{"type":"user"}'; tail -n +4 "$transcript"; } > "$cut_transcript"
+cut_log="$tmp/cut-costs.jsonl"
+whole="$(jq -c '[.in, .out, .turns, .assistant_msgs, .tool_calls, .duration_s]' <<< "$row")"
+transcript="$cut_transcript" run_stop "$cut_log" 2> "$tmp/cut-err" || fail "a cut-off line failed the Stop hook"
+[[ ! -s "$tmp/cut-err" ]] || fail "a cut-off line made noise: $(head -c 200 "$tmp/cut-err")"
+assert_eq "cut-off line" "$(tail -1 "$cut_log" | jq -c '[.in, .out, .turns, .assistant_msgs, .tool_calls, .duration_s]')" "$whole"
+
 printf 'cost hook field tests passed (incl. REQ-012 typed session identity, REQ-013 decisions key)\n'
