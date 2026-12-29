@@ -276,7 +276,7 @@ class Steps(EntryView):
                 *([("x", "went wrong")] if self.mode() == "report" else []), ("z", "not now"), ("m", "not mine")]
 
     def acts(self, key: str) -> bool:
-        return super().acts(key) or key == "d" and self.mode() == "tell"
+        return super().acts(key) or key == "d" and self.mode() == "tell" or key == "n" and self.last
 
     def why(self, key: str) -> str:
         if key == "Enter":

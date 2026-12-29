@@ -90,7 +90,15 @@ class View:
 
     def acts(self, key: str) -> bool:
         """Whether this key runs or records something at once, so that it must not come by accident."""
-        return self.careful and key == "enter"
+        return self.careful and key in ("enter", "r")
+
+    def by_accident(self, key: str) -> bool:
+        """Whether this key acts here and was not meant for the page. An old key counts as the one it stands for."""
+        key = OLD.get(key, key)
+        return self.acts(key) and ACTS["Enter" if key == "enter" else key] in self.does() and not self.app.meant(self.since)
+
+    def does(self) -> set[str]:
+        return {ACTS[k] for k, _ in [*self.keys(), *self.more()] if k in ACTS}
 
     def look(self) -> str | None:
         return None
@@ -771,6 +779,9 @@ class Report(View):
     def keys(self) -> list[tuple[str, str]]:
         return [("Enter", "send"), ("x", "in your words") if self.first else ("a", "change it"),
                 *([("r", self.again)] if self.again else []), *([("n", self.go_on)] if self.go_on else [])]
+
+    def acts(self, key: str) -> bool:
+        return super().acts(key) or key == "n"  # where it came from, n may finish the entry
 
     def enter(self) -> str | None:
         if not self.pager.whole:
