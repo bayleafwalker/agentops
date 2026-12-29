@@ -1,9 +1,9 @@
 """Start one small session that reads and answers, and nothing else.
 
 Each kind is held by how it is started, not by what it is told:
-- Claude Code and OpenCode run as a user service that sees only its programs, a copy of the tracked files of one
-  repository and its own login (the `systemd` route of docs/dispatch/verification/2026-12-24-w41-investigations.md).
-  Their only tools read files. No shell, no network tool, no server of the list.
+- Claude Code runs as a user service that sees only its program, a copy of the tracked files of one repository
+  and a copy of its login that cannot be renewed (the `systemd` route of docs/dispatch/verification/2026-12-24-w41-investigations.md).
+  Its only tools read files. No shell, no network tool, no server of the list.
 - Codex needs a shell to read, so it runs in its own kernel sandbox: that copy read-only, no network, no other path.
 The environment is made anew, so no API key can come along: only the subscriptions pay.
 """
@@ -19,17 +19,21 @@ import tempfile
 import time
 import urllib.request
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import reply, text
+from .actions import _private_directory, _private_place
 
 HOME = "/home/answerer"
 _BASE = ("/nix/store", "-/usr", "-/bin", "-/lib", "-/lib64", "/etc/resolv.conf", "/etc/ssl", "-/etc/static", "/etc/passwd",
          "/etc/nsswitch.conf", "/etc/hosts", "-/run/systemd/resolve", "-/run/current-system/sw/share/nix-ld")
 _FULL = re.compile(r"(?i)usage limit|limit reached|rate.?limit|hit your limit|quota|out of credits|insufficient")
+EXPIRED = "the Claude login has expired: start claude and sign in"
+_LOGINS = "agentops-todo-login"
 _LOGIN = re.compile(r"(?i)log ?in|authenticat|unauthori[sz]ed|\b401\b|oauth")
 CLAUDE_RULES = {"permissions": {"defaultMode": "dontAsk", "deny": ["Read(//home/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//etc/**)"]}}
 
@@ -100,7 +104,7 @@ def _refusal(words: str) -> None:
     if _FULL.search(words):
         raise Unavailable("allowance")
     if _LOGIN.search(words):
-        raise Unavailable("its login has ended")
+        raise Unavailable("its login was refused: start it and sign in")
 
 
 def contained(program: str, arguments: list[str], files: Path, login: dict[Path, str], limit: int,
@@ -126,7 +130,8 @@ def contained(program: str, arguments: list[str], files: Path, login: dict[Path,
 
 
 def stop_leftovers() -> None:
-    """End what a listener left behind that was killed: its answer would reach nobody."""
+    """End what a listener left behind that was killed: its answer would reach nobody, and its login is of no use."""
+    shutil.rmtree(_private_place() / _LOGINS, ignore_errors=True)
     try:
         subprocess.run(["systemctl", "--user", "stop", "agentops-todo-answer-*"], capture_output=True, check=False, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -135,35 +140,51 @@ def stop_leftovers() -> None:
 
 # Claude Code
 
-def _claude_login(limit: int) -> Path:
-    """The login, good for longer than one attempt. Inside it cannot be renewed, because it is read-only there."""
+@contextmanager
+def _claude_login(limit: int) -> Iterator[Path]:
+    """A copy of the login for one attempt, without what could renew it, in memory and gone afterwards.
+
+    The access token in it ends by itself within hours, so the copy is worth little even if it got out.
+    """
     place = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / ".credentials.json"
 
-    def lasts() -> bool:
+    def read() -> dict[str, Any]:
         try:
-            ends = json.loads(place.read_text(encoding="utf-8"))["claudeAiOauth"]["expiresAt"] / 1000  # nothing else is read
+            login = dict(json.loads(place.read_text(encoding="utf-8"))["claudeAiOauth"])
+            login["lasts"] = login["expiresAt"] / 1000 > time.time() + limit + 120
+            return login
         except (OSError, ValueError, KeyError, TypeError):
-            raise Unavailable("Claude Code has no subscription login here") from None
-        return bool(ends > time.time() + limit + 120)
+            raise Unavailable("Claude Code has no subscription login here: start claude and sign in") from None
 
-    if not lasts():  # Claude Code renews it by itself when it is used; this use has no tools and no foreign text
+    login = read()
+    if not login["lasts"]:  # Claude Code renews it by itself when it is used; this use has no tools and no foreign text
         keep = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_RUNTIME_DIR", "CLAUDE_CONFIG_DIR") if k in os.environ}
         with tempfile.TemporaryDirectory(prefix="todo-") as empty:
-            subprocess.run([_program("claude"), "-p", "--model", "haiku", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-                            "--no-session-persistence", "Say: ok"], cwd=empty, env=keep, capture_output=True, check=False,
-                           stdin=subprocess.DEVNULL, timeout=90)
-        if not lasts():
-            raise Unavailable("the login of Claude Code has ended")
-    return place
+            try:
+                subprocess.run([_program("claude"), "-p", "--model", "haiku", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
+                                "--no-session-persistence", "Say: ok"], cwd=empty, env=keep, capture_output=True, check=False,
+                               stdin=subprocess.DEVNULL, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        login = read()
+        if not login["lasts"]:
+            raise Unavailable(EXPIRED, datetime.now(timezone.utc) + timedelta(minutes=10))
+    short = {k: v for k, v in login.items() if k not in ("refreshToken", "refreshTokenExpiresAt", "lasts")}
+    with _private_directory(_private_place() / _LOGINS) as folder:
+        copy = folder / "login.json"
+        with open(os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
+            json.dump({"claudeAiOauth": short}, out)
+        yield copy
 
 
 def claude(prompt: str, files: Path, limit: int, tick: Tick, model: str) -> Answer:
     arguments = ["-p", "--model", model, "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--setting-sources", "",
                  "--settings", json.dumps(CLAUDE_RULES), "--strict-mcp-config", "--disable-slash-commands",
                  "--no-session-persistence", "--output-format", "json", "--verbose", "--json-schema", json.dumps(reply.SCHEMA)]
-    command, stop = contained(_program("claude"), arguments, files, {_claude_login(limit): ".claude/.credentials.json"}, limit,
-                              {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-    code, out, err = _wait(command, prompt, limit, tick, stop)
+    with _claude_login(limit) as login:
+        command, stop = contained(_program("claude"), arguments, files, {login: ".claude/.credentials.json"}, limit,
+                                  {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+        code, out, err = _wait(command, prompt, limit, tick, stop)
     try:
         rows = json.loads(out)
         first = next(r for r in rows if r.get("type") == "system" and r.get("subtype") == "init")
@@ -217,27 +238,6 @@ def codex(prompt: str, files: Path, limit: int, tick: Tick, model: str) -> Answe
             return Answer(_object(last.read_text(encoding="utf-8")), tokens)
         except OSError:
             raise Failed("it gave no answer") from None
-
-
-# OpenCode
-
-def opencode(prompt: str, files: Path, limit: int, tick: Tick, model: str) -> Answer:
-    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode" / "auth.json"
-    if not base.is_file():
-        raise Unavailable("OpenCode has no login here")
-    rules = {"$schema": "https://opencode.ai/config.json", "share": "disabled", "autoupdate": False, "mcp": {}, "plugin": [],
-             "permission": {"*": "deny", "read": "allow", "grep": "allow", "glob": "allow", "list": "allow", "external_directory": "deny"}}
-    ask = prompt + "\n\nAnswer with one JSON object that fits this schema, and nothing else:\n" + json.dumps(reply.SCHEMA)
-    command, stop = contained(_program("opencode"), ["run", "--model", model, "--format", "json"], files,
-                              {base: ".local/share/opencode/auth.json"}, limit,
-                              {"OPENCODE_CONFIG_CONTENT": json.dumps(rules), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
-    code, out, err = _wait(command, ask, limit, tick, stop)
-    if code:
-        _refusal(out[-4000:] + err[-4000:])
-        raise Unavailable(f"it could not start or ended with exit status {code}")
-    said = "".join(str((row.get("part") or {}).get("text") or "") for row in map(_object, out.splitlines())
-                   if isinstance(row, dict) and row.get("type") == "text")
-    return Answer(_object(said))
 
 
 # A model on this machine

@@ -30,6 +30,16 @@ _HARM = ((re.compile(r"\brm\s|\bshred\b|\bunlink\b|--delete\b|\bdelete\b|\bdestr
          (re.compile(r"\bchmod\b|\bchown\b|authorized_keys|\bvisudo\b|\bsetfacl\b"), "changes who may do what"),
          (re.compile(r"\.ssh\b|\.gnupg\b|\.env\b|credentials|\bprintenv\b|\bage\.key\b|secret", re.I), "touches secrets"))
 _HOST = re.compile(r"\w+://([^/\s\"':]+)|(?<![\w.-])[\w.-]+@([\w.-]+)|\b(www\.[\w.-]+)")
+# Programs that bring in and run or install something that nobody has read. A flake of this directory is not fetched.
+_FETCHED = re.compile(r"\b(?:npx|bunx|uvx|(?:pnpm|yarn)\s+dlx|npm\s+(?:exec|x|i|install)|uv\s+(?:tool|run\s+--with)|pipx\s+(?:run|install)"
+                      r"|pip[\d.]*\s+install|(?:docker|podman)\s+(?:\S+\s+)??(?:run|pull|create)|nix-shell\s+(?:-p|--packages)"
+                      r"|(?:cargo|go|gem|brew|flatpak)\s+install)(?![\w-])|\bnix-env\s+-\w*i|\bgo\s+run\s+\S+@"
+                      r"|\bnix\s+(?:-\S+\s+)*(?:run|shell|develop|build|profile\s+(?:install|add))\s(?:[^;|&\n]*?\s)??[\"']?"
+                      r"(?:[a-z][\w+-]*:(?<!path:)|[a-z][\w-]*(?:/[\w./-]+)?#)", re.I)
+# Programs that contact a host that is named without `https://`, up to the end of that command.
+_CONTACT = re.compile(r"(?<![\w.~-])(ssh|sftp|scp|rsync|mosh|ssh-copy-id|telnet|nc|ncat|curl|wget|git\s+(?:clone|remote\s+add))\s+([^;|&\n()]+)")
+_NAME = r"\$\{?\w+\}?|\[[0-9a-fA-F:]+\]|[A-Za-z0-9](?:[\w-]*\w)?(?:\.[\w-]+)*"
+_VALUED = {"curl": "oHdAbceuXFmwKTxUErC", "wget": "OoaPUeitTwQ", "ssh": "bcDEeFIiLlmOopQRSWwB", "sftp": "bcDFiloPRSsX", "nc": "eIiMmOopqsTVWwXx"}
 _IN_WORDS = re.compile(r"(?m)^\s*[$#>]\s+\S|```")
 
 
@@ -44,12 +54,43 @@ def _known(entry: Entry) -> str:
     return str(doc)
 
 
+def _contacted(command: str) -> list[str]:
+    """The hosts that a command names without a scheme."""
+    found = []
+    for match in _CONTACT.finditer(command):
+        program, skip, first = match[1].split()[0], False, True
+        valued = _VALUED.get({"ncat": "nc"}.get(program, program), "")
+        for word in (w.strip("\"'") for w in re.sub(r"-J\s+", "-J", match[2]).split()):
+            if skip:
+                skip = False
+            elif word.startswith("-J") and program in ("ssh", "scp", "sftp"):
+                found += [part.rpartition("@")[2].partition(":")[0] for part in word[2:].split(",")]
+            elif word.startswith("-"):
+                skip = len(word) == 2 and word[1] in valued
+            else:
+                if program in ("scp", "rsync", "git"):
+                    host = re.match(rf"(?:[^@\s/:]+@)?({_NAME}):(?!//)", word)
+                elif program in ("curl", "wget"):
+                    host = re.match(rf"(?:[^@\s/]+@)?({_NAME})(?=[:/?]|$)(?!://)", word)
+                else:
+                    host = re.match(rf"(?:[^@\s]+@)?({_NAME})(?=:|$)", word) if first else None
+                first = False
+                found += [host[1]] if host else []
+    return found
+
+
+def _named(host: str, known: str) -> bool:
+    return bool(re.search(rf"(?<![\w.-]){re.escape(host)}(?![\w-]|\.\w)", known))
+
+
 def cautions(entry: Entry, command: str, told: str = "") -> list[str]:
     """What a reader should know before running it, found by this program and not by the model."""
     known, asked = _known(entry), "\n".join(q["question"] for q in entry.questions)
     found = [f"it {what}" for pattern, what in _HARM if pattern.search(command)]
-    for source, what in ((command, "it contacts"), (told, "the text sends you to")):
-        hosts = [name for m in _HOST.finditer(source) if (name := (m[1] or m[2] or m[3]).rstrip(".")) not in known]
+    if _FETCHED.search(command):
+        found.append("it fetches a program from the network and runs or installs it")
+    for source, what, more in ((command, "it contacts", _contacted(command)), (told, "the text sends you to", [])):
+        hosts = [name for name in [*((m[1] or m[2] or m[3]).rstrip(".") for m in _HOST.finditer(source)), *more] if not _named(name, known)]
         found += [f"{what} {name}, which the entry does not name" for name in dict.fromkeys(hosts)]
     pasted = [word for word in dict.fromkeys(re.findall(r"[^\s\"'=|;&<>()]{5,}", command)) if word in asked and word not in known]
     if pasted:

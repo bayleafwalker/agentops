@@ -349,8 +349,7 @@ A question belongs to its entry, not to a session. The list says who has it: `re
    told which entry, without your text, and has two minutes to `pick` it. Codex gets a queued message.
    Claude Code needs `hooks/todo-question.sh` as a `PostToolUse` hook for all tools; without it, it is
    not waited for.
-2. Otherwise a small fresh session answers: Claude Code, else Codex, else OpenCode if it is set up. It
-   gets the entry, your question and a copy of the committed files of the entry's repository.
+2. Otherwise a small fresh session answers: Claude Code, else Codex. It gets the entry, your question and a copy of the committed files of the entry's repository.
 3. If all are used up, the question waits until the first is back. A model on this machine may explain
    meanwhile, but gives no steps.
 
@@ -371,16 +370,22 @@ agentops todo listen            # one look, now
 ```
 
 `todo-answering.json` beside the settings file may change `per_day`, `minutes`, `claude_model`,
-`codex_model`, `local_url` with `local_model`, and `opencode_model` with `opencode_repos`. OpenCode
-sends entries to an external provider: name only repositories whose entries may go there. What each
-answer took is in `~/.local/state/agentops/todo/answering.jsonl`.
+`codex_model`, and `local_url` with `local_model`. What each answer took is in
+`~/.local/state/agentops/todo/answering.jsonl`. If the Claude login has expired, `listen status` and a
+waiting question say so: start `claude` and sign in.
 
-What holds an answerer is how it is started. Claude Code and OpenCode run in a service that sees only
-their program, that copy and their own login, with tools that only read; Codex runs in its own sandbox
+`listen remove` leaves these behind, all harmless: in `~/.local/state/agentops/todo` the diary
+`answering.jsonl`, the notes to sessions in `told/`, and in `answers/` an answer that the server has not
+got yet; the settings file; and the hook `todo-question.sh`, if you added it to the settings of Claude
+Code. Without the listener the hook finds nothing new to say. Delete them if you want no trace.
+
+What holds an answerer is how it is started. Claude Code runs in a service that sees only
+its program, that copy and a short-lived copy of its login that cannot be renewed, with tools that only
+read; Codex runs in its own sandbox
 without a network. No API key is passed on. None of them reaches the list: they return fields, and the
 listener can only store an answer. A command passes the checks of a new entry, is
 shown whole and as not reviewed, and `Careful:` names what this program finds doubtful, for example that
-it deletes something or comes only from text you pasted. A model can still be wrong or be misled by
+it deletes something, fetches a program, contacts a host that the entry does not name, or comes only from text you pasted. A model can still be wrong or be misled by
 pasted text: read the command before you run it.
 
 ## Reviewed actions

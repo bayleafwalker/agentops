@@ -17,7 +17,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -56,8 +56,6 @@ class Settings:
     minutes: int = 5  # for one attempt; less than the ten minutes after which a question is free again
     claude_model: str = "sonnet"
     codex_model: str = ""
-    opencode_model: str = ""  # an external provider, so it answers only about these repositories, which must be public
-    opencode_repos: list[str] = field(default_factory=list)
     local_url: str = ""  # a model on this machine, only to explain
     local_model: str = ""
 
@@ -72,8 +70,8 @@ class Settings:
         except (ValueError, TypeError):
             raise ActionError(f"the settings file {path} cannot be read; known are: {', '.join(f.name for f in fields(cls))}") from None
         if (type(found.per_day) is not int or type(found.minutes) is not int or not 0 <= found.per_day <= 100
-                or not 1 <= found.minutes <= 8 or not isinstance(found.opencode_repos, list)):
-            raise ActionError(f"the settings file {path} needs per_day from 0 to 100, minutes from 1 to 8 and opencode_repos as a list")
+                or not 1 <= found.minutes <= 8):
+            raise ActionError(f"the settings file {path} needs per_day from 0 to 100 and minutes from 1 to 8")
         return found
 
 
@@ -85,16 +83,11 @@ class Kind:
     name: str
     account: str  # as `lanectl allowance` calls it
     start: Start
-    repos: list[str] | None = None  # None: any repository
 
 
 def kinds(settings: Settings) -> list[Kind]:
-    found = [Kind("claude", "anthropic", lambda p, f, n, t: answerer.claude(p, f, n, t, settings.claude_model)),
-             Kind("codex", "codex", lambda p, f, n, t: answerer.codex(p, f, n, t, settings.codex_model))]
-    if settings.opencode_model and settings.opencode_repos:
-        found.append(Kind("opencode", "opencode", lambda p, f, n, t: answerer.opencode(p, f, n, t, settings.opencode_model),
-                          settings.opencode_repos))
-    return found
+    return [Kind("claude", "anthropic", lambda p, f, n, t: answerer.claude(p, f, n, t, settings.claude_model)),
+            Kind("codex", "codex", lambda p, f, n, t: answerer.codex(p, f, n, t, settings.codex_model))]
 
 
 def alive(session: str, now: datetime) -> str:
@@ -255,7 +248,7 @@ class Listener:
             book.write(json.dumps({"at": text.stamp(self.now()), **row}, sort_keys=True) + "\n")
 
     def today(self) -> int:
-        """Starts since midnight. A line that cannot be read counts, so damage never allows more."""
+        """Attempts since midnight. A line that cannot be read counts, so damage never allows more."""
         day, count = self.now().astimezone().date(), 0
         try:
             lines = self.diary.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -264,10 +257,11 @@ class Listener:
         for line in lines:
             try:
                 row = json.loads(line)
-                count += row["what"] == "start" and text.parse_time(row["at"]).astimezone().date() == day
+                if text.parse_time(row["at"]).astimezone().date() == day:
+                    count += (row["what"] == "start") - (row.get("result") == "unavailable")  # one that could not start cost nothing
             except (ValueError, KeyError, TypeError):
                 count += 1
-        return count
+        return max(count, 0)
 
     # Looking
 
@@ -333,23 +327,22 @@ class Listener:
                 return True
         return False
 
-    def _choose(self, repo: str) -> tuple[Kind | None, datetime, str]:
+    def _choose(self) -> tuple[Kind | None, datetime, str]:
         """Who can answer now; if nobody, until when to wait and why."""
         now, used = self.now(), self.allowance()
         soon, why = now + timedelta(hours=1), "nobody can start here"
         times = []
         for kind in self.ways:
-            if kind.repos is not None and repo not in kind.repos:
-                continue
             until, reason = self.blocked.get(kind.name, (now, ""))
             if until <= now and kind.account in used:
                 until, reason = used[kind.account] or soon, "allowance"
             if until <= now:
                 return kind, now, ""
-            times.append((until, reason))
+            times.append((until, reason, kind.name))
         if times:
-            soon, why = min(times)
-            why = "allowance" if any(r == "allowance" for _, r in times) else why
+            soon, why, _ = min(times)
+            if len({reason for _, reason, _ in times}) > 1:  # an expired login must not hide behind an allowance
+                why = "; ".join(f"{name}: {reason}" for _, reason, name in times)
         return None, soon, why
 
     def look(self) -> bool:
@@ -383,7 +376,7 @@ class Listener:
             self._waits(entry, midnight, f"{self.settings.per_day} questions were worked on today")
             return False
         checkout = repository(entry, self.config)
-        kind, until, why = self._choose(checkout.name)
+        kind, until, why = self._choose()
         if kind is None:
             if self._explain(entry, until):
                 return True
@@ -395,7 +388,7 @@ class Listener:
         began = time.monotonic()
         self._note(what="start", entry=entry.key, by=kind.name)
         self.say(f"{entry.key}: {kind.name} answers, attempt {tries + 1}")
-        result, answer = "failed", Answer(None)
+        result, answer, trouble = "failed", Answer(None), ""
 
         def meanwhile() -> None:
             self._quietly(lambda: self._renew(entry, mark))
@@ -410,8 +403,8 @@ class Listener:
             result = "kept until the server is back"
             result = self._send(path)
         except Unavailable as exc:
-            result = "unavailable"
-            self.blocked[kind.name] = (exc.until or self.now() + timedelta(hours=1), text.clean(exc.why)[:200])
+            result, trouble = "unavailable", text.clean(exc.why)[:200]
+            self.blocked[kind.name] = (exc.until or self.now() + timedelta(hours=1), trouble)
             self.say(f"{entry.key}: {kind.name} cannot now: {text.clean(exc.why)}")
             self._after(entry, mark, tries, "")
         except (Failed, reply.Refused) as exc:
@@ -420,7 +413,7 @@ class Listener:
             self._after(entry, mark, tries + 1, text.clean(exc) if isinstance(exc, Failed) else UNFIT)
         finally:
             self.running = ""
-            self._note(what="end", entry=entry.key, by=kind.name, result=result, seconds=round(time.monotonic() - began),
+            self._note(what="end", entry=entry.key, by=kind.name, result=result, why=trouble, seconds=round(time.monotonic() - began),
                        tokens=answer.tokens, list_price_usd=round(answer.cost, 4))
         return True
 
@@ -601,3 +594,19 @@ def silence(store: Store, config: Config) -> str:
             return "Open questions now say that nobody is listening."
         except StoreError:
             return "The server cannot be reached, so open questions may still say who has them; that ends by itself at the time they name."
+
+
+def troubles(state_dir: Path) -> list[str]:
+    """Who could not start the last time, and why: another one may have answered since, so the list does not say it."""
+    last: dict[str, str] = {}
+    try:
+        for line in (state_dir / "answering.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+                if row["what"] == "end":
+                    last[str(row["by"])] = f"{text.clean(row['why'])} ({text.ago(text.parse_time(row['at']))})" if row.get("why") else ""
+            except (ValueError, KeyError, TypeError):
+                continue
+    except OSError:
+        return []
+    return [f"{name} could not answer: {why}" for name, why in last.items() if why]

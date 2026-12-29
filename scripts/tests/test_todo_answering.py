@@ -1,11 +1,13 @@
 """Questions in `agentops todo`: one answer each, or a plain "no answer", whoever is gone. All answerers here are invented."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
 import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -557,20 +559,47 @@ def test_after_a_failed_step_the_answer_is_on_the_first_window(ear):
         os.waitpid(play.pid, 0)
 
 
+@pytest.mark.parametrize("command", [
+    "nix run github:some/tool", "nix shell nixpkgs#jq -c jq .", "nix run --refresh 'git+https://tap.example/x'", "npx tool", "uvx tool", "pipx run tool",
+    "docker run --rm image", "podman run image", "pip install tool", "python3 -m pip install tool", "nix-shell -p jq"])
+def test_a_program_that_is_fetched_gets_a_caution(ear, command):
+    assert any("fetches a program" in c for c in reply.cautions(ear.load()[0], command))
+
+
+@pytest.mark.parametrize("command", ["nix run .#check", "nix build ./tap", "nix develop path:./tap", "docker ps", "./tap run", "git status", "ls ssh.txt",
+                                     "curl -o out.txt https://garden.example/x", "git show HEAD:plan.sh", "rsync -a one/ two/"])
+def test_a_local_command_gets_none(ear, command):
+    ear.add(why="See https://garden.example/x.")
+    assert reply.cautions(ear.load()[0], command) == []
+
+
+@pytest.mark.parametrize("command,host", [
+    ("ssh tap.example uptime", "tap.example"), ("ssh -p 22 me@tap.example", "tap.example"), ("ssh -J jump.example garden.example", "jump.example"),
+    ("scp plan tap.example:/x", "tap.example"), ("rsync -a . me@tap.example:x", "tap.example"), ("curl -sS -o out tap.example/x", "tap.example"),
+    ("wget tap.example", "tap.example"), ("curl localhost:80", "localhost"), ("bash -c 'ssh shed'", "shed"), ("curl arden.example/x", "arden.example"),
+    ("ssh $HOST", "$HOST"), ("git clone tap.example:x/y", "tap.example")])
+def test_a_host_without_a_scheme_gets_a_caution_unless_the_entry_names_it(ear, command, host):
+    ear.add(why="It is on garden.example.")
+    entry = ear.load()[0]
+    assert f"it contacts {host}, which the entry does not name" in reply.cautions(entry, command)
+    assert not [c for c in reply.cautions(entry, "ssh garden.example uptime") if "contacts" in c]
+
+
 def test_an_answerer_cannot_end_the_entry(ear):
     """Whatever it returns, only an answer comes of it: it has no other way out, and the listener calls nothing else."""
     ear.does["claude"] = {**GOOD, "state": "done", "decision": "yes", "withdraw": True, "because": "I have closed the entry."}
     ear.ask()
     settle(ear.listener())
     assert ending(ear)["state"] == "open"
-    assert not {"report-performed", "attest", "decline", "defer", "dependent-withdraw"} & set(ear.owner.calls)
+    assert not {"report-performed", "attest", "decline", "defer", "dependent-withdraw", "withdraw", "supersede"} & set(ear.owner.calls)
+    assert ear.owner.calls.count("publish") == 1  # the author's own
 
 
 # How they are started
 
 def test_what_a_contained_session_gets(monkeypatch, tmp_path):
     monkeypatch.setattr(answerer, "_program", lambda name: f"/programs/{name}")
-    monkeypatch.setattr(answerer, "_claude_login", lambda limit: tmp_path / "login")
+    monkeypatch.setattr(answerer, "_claude_login", lambda limit: contextlib.nullcontext(tmp_path / "login"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "paid")
     seen = {}
 
@@ -596,18 +625,38 @@ def test_a_used_up_or_logged_out_session_is_unavailable(monkeypatch, tmp_path):
             answerer._refusal(words)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     with pytest.raises(Unavailable, match="no subscription"):
-        answerer._claude_login(60)
+        answerer._claude_login(60).__enter__()
     monkeypatch.setattr(answerer.shutil, "which", lambda name: None)
     with pytest.raises(Unavailable, match="not installed"):
         answerer._program("claude")
 
 
-def test_an_external_provider_answers_only_about_the_repositories_that_were_named():
-    settings = listen.Settings()
-    assert [k.name for k in listen.kinds(settings)] == ["claude", "codex"]
-    settings.opencode_model, settings.opencode_repos = "some/model", ["garden"]
-    assert [k.name for k in listen.kinds(settings) if k.repos is None] == ["claude", "codex"]
-    assert listen.kinds(settings)[2].repos == ["garden"]
+def test_the_contained_login_cannot_be_renewed_and_is_gone_afterwards(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    (tmp_path / "run").mkdir(mode=0o700)
+    login = {"accessToken": "short", "refreshToken": "long", "expiresAt": (time.time() + 3600) * 1000, "scopes": ["user:inference"]}
+    (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": login, "mcpOAuth": {"other": "token"}}))
+    with answerer._claude_login(60) as copy:
+        given = json.loads(copy.read_text())
+        assert copy.stat().st_mode & 0o777 == 0o600 and copy.parent.stat().st_mode & 0o777 == 0o700
+    login.pop("refreshToken")
+    assert given == {"claudeAiOauth": login} and not copy.exists()
+    login["expiresAt"] = 1000
+    (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": login}))
+    monkeypatch.setattr(answerer, "_program", lambda name: "/bin/true")
+    monkeypatch.setattr(answerer.subprocess, "run", lambda *a, **k: None)
+    with pytest.raises(Unavailable, match="has expired: start claude and sign in"):
+        answerer._claude_login(60).__enter__()
+
+
+def test_an_expired_login_is_said_plainly_and_costs_no_attempt(ear):
+    ear.does["claude"] = ear.does["codex"] = Unavailable(answerer.EXPIRED)
+    ear.ask()
+    ears = ear.listener()
+    settle(ears)
+    assert answerer.EXPIRED in ear.words() and ears.today() == 0
+    assert any(answerer.EXPIRED in row for row in listen.troubles(ear.store.state_dir))
 
 
 def test_the_allowance_is_read_and_not_known_is_no_refusal(monkeypatch):

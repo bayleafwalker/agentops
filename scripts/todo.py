@@ -400,7 +400,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
         if args.command == "listen" and args.what:
             from operator_todo.listen import TIMER
             print("\n".join(TIMER.act(args.what, Path(__file__).resolve().parents[1] / "bin" / "agentops")))
-            if args.what != "remove":
+            if args.what == "install":
                 return 0
         library = library or Library(Config.load())
         if args.command == "practice":
@@ -444,9 +444,9 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             print("it is yours for 10 minutes; do this again if you need longer")
             return 0
         if args.command == "listen":
-            from operator_todo.listen import listen, silence
+            from operator_todo.listen import listen, silence, troubles
             if args.what:
-                print(silence(store, library.config))
+                print("\n".join(troubles(store.state_dir)) if args.what == "status" else silence(store, library.config))
                 return 0
             return listen(store, library.config, args.minutes)
         if args.command == "withdraw":
