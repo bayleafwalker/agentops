@@ -330,5 +330,4 @@ def go(args) -> int:
         if any(s.tool == "codex" and any(own(a) and not own(b) for groups in s.data["hooks"].values()
                                          for a, b in zip(groups, groups[1:])) for s, _ in changes):
             print("Codex counts hooks by position, so it may ask to trust the ones after ours again: /hooks")
-        print("Saved turns stay until they expire. On again: agentops undo switch on")
     return 0
