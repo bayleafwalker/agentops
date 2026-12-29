@@ -537,8 +537,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
             if not reason:
                 raise EntryError(["say why it is no longer needed"])
             if args.key.startswith("req_"):
-                store.withdraw_foreign(args.key, reason[:1500])
-                print("withdrawn")
+                print(store.withdraw_foreign(args.key, reason[:1500]))
                 return 0
             store.withdraw(_open_entry(store, args.key), reason[:1500])
             print("withdrawn")

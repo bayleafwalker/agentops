@@ -372,6 +372,9 @@ class EntryView(View):
             rows += labelled("Last try failed", e.failed["note"], width)
         if e.left:
             rows += labelled("Last time", e.left["note"].removeprefix(PARTLY), width)
+        if e.adopts:
+            rows += labelled("Stands for", e.adopts_title or e.adopts, width)
+            rows += text.wrap("That is a request of another tool. It hears how this ends.", width)
         return [*rows, ""] if rows else []
 
     def reason(self) -> list[str]:

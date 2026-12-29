@@ -631,7 +631,9 @@ class Store:
             raise StoreError("left-to-you", "the user left this to you: end it with `agentops todo take`, or add it again "
                                             "with --again and why it needs the user")
         entry.answers, entry.again, entry.kept = old.answers, again or old.again, old.kept
-        entry.asked, entry.adopts = old.asked, entry.adopts or old.adopts
+        entry.asked = old.asked
+        if not entry.adopts:
+            entry.adopts, entry.adopts_title = old.adopts, old.adopts_title
         for item in sorted(set(entry.items) - set(old.items)):
             old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
                 "work_item_id": item, "session_id": self.session})
@@ -849,6 +851,8 @@ class Store:
         if taken:
             raise StoreError("adopted", f"the entry {taken} stands for it already")
         entry.adopts = request_id
+        title = other["packet"].get("required_outcome") if isinstance(other.get("packet"), dict) else ""
+        entry.adopts_title = " ".join(text.clean(title if isinstance(title, str) else "").split())[:300]
         entry.items = sorted({*entry.items, *(d["work_item_id"] for d in other["dependants"] if d["state"] == "active")})
         return self.put(entry, again)
 
@@ -866,21 +870,26 @@ class Store:
             raise StoreError("request-not-open", f"that request is {text.clean(other['state'])} already")
         return dict(other)
 
-    def withdraw_foreign(self, request_id: str, reason: str) -> None:
-        """Take back the request of another tool, by the word of the agent that looked at it."""
+    def withdraw_foreign(self, request_id: str, reason: str) -> str:
+        """Take back the request of another tool, by the word of the agent that looked at it. Says what came of it."""
         who = origin.me()
-        self._end_foreign(self.foreign(request_id), origin.signed(
+        return self._end_foreign(self.foreign(request_id), origin.signed(
             WITHDRAWN + reason, origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
 
-    def _end_foreign(self, other: dict[str, Any], note: str) -> None:
+    def _end_foreign(self, other: dict[str, Any], note: str) -> str:
         """End it without a result. Its history gets the note where one of its steps can take it."""
         request_id, revision = other["request_id"], other["revision"]
         links = [d for d in other["dependants"] if d["state"] == "active"]
+        if not links:
+            raise StoreError("no-dependant", "nothing was withdrawn: no session waits for that request any more, and only such a "
+                                             "link can be withdrawn. It stays open until a person declines it")
+        noted = False
         step = next((s["step_id"] for s in (other["packet"].get("procedure") or {}).get("steps") or []), "")
         if step and links:
             try:
                 revision = self._write("progress", request_id, revision, work_item_id=links[0]["work_item_id"],
                                        session_id=links[0]["session_id"], step_id=step, status="blocked", note=note[:2048])
+                noted = True
             except Unreachable:
                 raise
             except StoreError:
@@ -888,6 +897,9 @@ class Store:
         for link in links:
             revision = self._write("dependent-withdraw", request_id, revision, work_item_id=link["work_item_id"],
                                    session_id=link["session_id"])
+        state = self.invoke("get", {"request_id": request_id})["state"]
+        return ("withdrawn" if state == "withdrawn" else f"its links are withdrawn, but the request is still {text.clean(state)}") + (
+            "" if noted else "; the reason could not be kept with it")
 
     def report_adopted(self) -> list[tuple[str, Entry, str]]:
         """Tell the requests of other tools what came of the entries that stand for them. Rows are like those of the sweep."""

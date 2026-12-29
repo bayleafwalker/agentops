@@ -203,6 +203,46 @@ def test_only_the_last_outcome_is_reported(world, capsys):  # noqa: F811
     assert [e.key for e, _ in world.store.recently_closed()[1]] == ["sign-the-order"]  # so u can bring it back
 
 
+def test_the_page_names_the_request_that_the_entry_stands_for(world, capsys):  # noqa: F811
+    request = foreign(world, title="Seed order 12: signature")
+    world.main("adopt", request, write(world))
+    world.main("add", write(world, title="Sign the order of seeds"))  # a correction keeps it
+    capsys.readouterr()
+    play = Play(world).until("read", "1 for you").do("\r", ("Stands for", "| Seed order 12: signature", "That is a request of another tool."))
+    play.press("q").until("q quit").press("q").end()
+    assert world.main("show", "sign-the-order", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["stands_for"] == {"request": request, "title": "Seed order 12: signature"}
+
+
+@pytest.mark.parametrize("case", ["no link", "no step", "no step takes it"])
+def test_withdrawing_a_request_says_what_really_happened(world, capsys, case):  # noqa: F811
+    request = foreign(world)
+    row = world.owner.requests[request]
+    if case == "no link":
+        row["dependants"][0]["state"] = "withdrawn"
+    elif case == "no step":
+        row["packet"]["procedure"]["steps"] = []
+    else:
+        real = world.store.invoke
+
+        def invoke(operation, arguments):
+            if operation == "progress":
+                raise StoreError("step-transition-refused")
+            return real(operation, arguments)
+
+        world.store.invoke = invoke
+    before = len(world.owner.history[request])
+    capsys.readouterr()
+    code = world.main("withdraw", request, "--reason", "Overtaken.")
+    out, err = capsys.readouterr()
+    if case == "no link":
+        assert code != 0 and out == "" and "nothing was withdrawn" in err and row["state"] == "open"
+        assert len(world.owner.history[request]) == before
+    else:
+        assert code == 0 and out == "withdrawn; the reason could not be kept with it\n"
+        assert world.owner.requests[request]["state"] == "withdrawn"
+
+
 def test_a_withdrawn_entry_leaves_the_request_open(world):  # noqa: F811
     request = foreign(world)
     world.main("adopt", request, write(world))
@@ -212,7 +252,9 @@ def test_a_withdrawn_entry_leaves_the_request_open(world):  # noqa: F811
 
 def test_a_request_of_another_tool_can_be_withdrawn_with_a_reason(world, capsys):  # noqa: F811
     request = foreign(world)
+    capsys.readouterr()
     assert world.main("withdraw", request, "--reason", "Overtaken by the new order.") == 0
+    assert capsys.readouterr().out == "withdrawn\n"
     assert world.owner.requests[request]["state"] == "withdrawn"
     assert any("Overtaken by the new order." in str(e["details"]) for e in world.owner.history[request])
     assert world.main("withdraw", request, "--reason", "Again.") != 0 and "withdrawn already" in capsys.readouterr().err
