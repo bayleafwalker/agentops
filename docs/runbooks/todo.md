@@ -26,33 +26,38 @@ Enter does the main thing, and the last row says what that is. A command that wo
 three keys: Enter opens the entry, Enter runs the command, Enter says that it worked. Then
 the list comes back with the next entry chosen.
 
+An Enter that runs or records something counts only after half a second without any key, on a page
+that is drawn. So a key that is held down, a paste or typing ahead does nothing by accident.
+
 A key means the same on every page. The last row names those that matter most there, and `?` all.
 
 | Key | What happens |
 | --- | --- |
-| Enter | The main thing: open, run, copy, it worked, record, send. |
+| Enter | The main thing: open, run, copy, it worked (after it ran here), record, send. |
 | `1` to `9` | Selects, or opens that entry on the list. |
 | `c`, `r` | Copy the command. Run it again, or although it was copied or done. |
 | `x` | It went wrong. The step, its command and the output are filled in; you see all that is sent. |
 | `a` | Ask its author. A paste may have several lines. The answer appears at the entry. |
-| `d` | Done, or how far you got: all of it, a part is left, go on later, done with a note. |
+| `d` | Done, or how far you got: all of it, a part is left, go on later, done with a note. After a copy: it worked. |
 | `n`, `p` | The next step without doing this one, the step before. |
 | `z` | Not now: tomorrow, in 3 days, next week, another day, or never with a reason. |
 | `m` | Not mine: leave it to its author. See below. |
 | `u` | Undo what you just did. On the page `o`: bring an entry back. |
 | `i` | All details, with the name of the entry and all that a command printed. |
-| `o` | What is with agents, for later, or left the list without you. |
+| `o` | What is with agents, for later, or left the list in the last 7 days, by you or without you. |
 | `/` | Find an entry by its name or by words from its title. |
 | `q`, Esc | Back. On the list it ends the program. |
 
 **Ten seconds to undo.** There is no "Are you sure?". What you do is kept here for ten seconds
-and only then sent; until then `u` takes it back. If you leave the list with `q` it is sent at once, and
-the terminal shows what was recorded. Ctrl-C, a closed window or a killed program sends nothing of
-it, and the entry is still on the list. A command that ran cannot be undone, only what you
+and only then sent; until then `u` takes it back. Leaving the list with `q`, or running
+a command, sends it at once; at the end the terminal shows what was recorded. Ctrl-C, a closed
+window or a killed program sends nothing of it, and the entry is still on the list. If a question
+or report does not arrive, the list says so and `a` at that entry offers your words again, until
+you quit; then the terminal shows them. A command that ran cannot be undone, only what you
 said about it. That it failed is recorded at once.
 
 **The first page** is the copy from last time, with its age. The server's answer replaces it in
-place. An entry is read again before anything of it runs. Once you press a key, entries keep
+place. An entry is read again before anything of it runs or is copied. Once you press a key, entries keep
 their place and number and new ones come last. While it is open the list reads itself again.
 
 **Steps.** Each step is a page: what to do, the whole command, what you should see and when to stop.
@@ -62,8 +67,8 @@ their place and number and new ones come last. While it is open the list reads i
   writes the report for you, and `n` goes on all the same; the record names such steps.
 - A command runs only after all of it was on the screen. If it is longer than the window, Enter
   turns the page first. After a change of the window's size it must be seen again.
-- A command for another machine, or a missing directory, can only be copied. Copy it with Enter, and Enter
-  then means that it worked.
+- A command for another machine, or a missing directory, can only be copied. Copy it with Enter or `c` and run it
+  there. Then `d` says that it worked and `x` that it did not; Enter records nothing.
 - If a step prints a value that a later one needs, it is put into that command before you see
   it. Only letters, digits and `. _ : / @ % + = , -` go in, and no `-` at the start, so a value
   cannot run as code. Any other value is shown, and you fill it in yourself with `c`.

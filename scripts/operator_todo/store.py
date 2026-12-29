@@ -708,16 +708,20 @@ class Store:
 
     def recently_settled(self, days: int = 7) -> list[tuple[Entry, str]]:
         """Entries that left the list without the user, newest first, with the evidence."""
+        return self.recently_closed(days)[0]
+
+    def recently_closed(self, days: int = 7) -> tuple[list[tuple[Entry, str]], list[tuple[Entry, str]]]:
+        """What left the list, newest first: without the user, with the evidence; and by the user, with what they said."""
         waiting = {e.key for e in self.load().entries}
-        rows = self.closed(text.now() - timedelta(days=days), "reported-performed")
-        found = []
+        rows = self.closed(text.now() - timedelta(days=days), "reported-performed", "declined")
+        settled, mine = [], []
         for snapshot in sorted(rows, key=lambda s: s["updated_at"], reverse=True):
             entry, end = entries.from_snapshot(snapshot), self.ending(snapshot)
             note = end["note"]
-            if entry and entry.key not in waiting and end["kind"] == "settled":
+            if entry and entry.key not in waiting and end["kind"] in ("settled", "done", "decided", "dropped"):
                 waiting.add(entry.key)  # only the last request of a key counts
-                found.append((entry, note))
-        return found
+                (settled if end["kind"] == "settled" else mine).append((entry, note))
+        return settled, mine
 
     def bring_back(self, entry: Entry) -> None:
         """The user says that it is still needed. No program takes it off again."""

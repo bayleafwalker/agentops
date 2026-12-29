@@ -391,7 +391,7 @@ def test_by_hand_asks_the_check_first(world):
 def test_by_hand_without_a_check_is_on_the_users_word(world):
     world.add(action=None, steps=[{"say": "Open the tap.", "run": "tap --open"}])
     play = opened(world).until("NOT REVIEWED", "tap --open", "Enter copy")
-    play.do("d", "How far did you get?", "1", "Water the herb bed: done.").press("q").end()
+    play.do("d", "How far did you get?", "1", "Water the herb bed: done, sent").press("q").end()
     assert "not checked" in ending(world)["note"]
 
 
@@ -431,7 +431,7 @@ def test_ask_answer_and_ask_again(world, capsys):
     assert world.main("answer", "water-the-herbs", "Twice") == 2
     capsys.readouterr()
     assert world.main("questions") == 0 and "No open questions" in capsys.readouterr().out
-    play = Play(world).until("answered", "read").do("\r", ("Answer", "| The left one"), "a", "Your question", "Left from where?\r", "asked.")
+    play = Play(world).until("answered", "read").do("\r", ("Answer", "| The left one"), "a", "Your question", "Left from where?\r", "asked, sent")
     play.press("q").end()
     assert [q["question"] for q in world.load()[0].questions] == ["Which tap?", "Left from where?"]
     assert world.load()[0].open_question
@@ -750,7 +750,7 @@ def test_commands_come_without_prefix_and_odd_ones_are_flagged(world, capfd):
     assert "U+0430" in capfd.readouterr().err
     page = "\n".join(screen.entry_lines(world.load()[0], 80))
     assert "CAREFUL, unusual in a command: U+0430" in page
-    play = opened(world).do("\r", ("Copied", "Enter it worked, next step"), "\r", ("U+0430", "cannot be run or copied here"))
+    play = opened(world).do("\r", ("Copied", "d it worked, next step"), "d", ("U+0430", "cannot be run or copied here"))
     play.do("c", "It is not copied")
     leave(play)
     assert play.screen.clipboard == ["52;c;dGFwIC0tb3Blbg=="]
@@ -989,7 +989,7 @@ def test_dropping_for_good_wants_a_reason_and_can_be_taken_back(world):
 def test_a_pasted_question_arrives_whole(world, marks):
     assert world.add() == 0
     play = opened(world).do("a", "Your question", marks[0] + "$ tap --open\rTraceback:\r\r  no water\rq\ry" + marks[1], "> y")
-    play.do("\r", ("this will be sent", "| no water", "Enter send"), "\r", "asked.").press("q")
+    play.do("\r", ("this will be sent", "| no water", "Enter send"), "\r", "asked, sent").press("q")
     assert play.end() == 0
     assert world.load()[0].questions[0]["question"] == "$ tap --open\nTraceback:\n\n  no water\nq\ny"
 
@@ -999,7 +999,7 @@ def test_a_very_long_paste_keeps_its_beginning_and_end(world):
     play = opened(world, size=(120, 80)).do("a", "Your question", "\x1b[200~first\r" + "row of output\r" * 200 + "last\x1b[201~", "> last")
     play.do("\r", "[...]", " ", "middle is left out")
     for _ in range(4):
-        if "asked." not in play.screen.text:
+        if "asked, sent" not in play.screen.text:
             play.press("\r").until("q ")
     play.press("q").end()
     sent = world.load()[0].questions[0]["question"]
@@ -1172,7 +1172,7 @@ def test_eight_steps_with_nothing_but_enter(world):
     for number in (6, 7, 8):
         ran(play, number)
     play.until("after the steps: the check", "test -e log").press("\r").until("without an error", "Enter it worked: done").press("\r")
-    play.until("Nothing for you.", "done. u takes it back").press("q")
+    play.until("Nothing for you.", "done, sent in 10 s; u takes it back").press("q")
     assert play.end() == 0
     assert (world.bed / "committed").read_text() == "COMMITTED\n"
     assert "exit status 0" in ending(world)["note"] and "skipped" not in ending(world)["note"]
@@ -1253,8 +1253,8 @@ def test_a_changed_entry_starts_again(world):
 
 def test_copy_stays_on_the_step_and_skip_and_back_work(world):
     put(world, eight_steps(world))
-    play = opened(world).do("c", ("Copied", "Run it, then tell how it went", "Enter it worked, next step"), "\r", "step 2 of 8", "n", "step 3 of 8")
-    play.do("c", "Copied", "\r", "A later step needs $H", f"\x1b[200~changed\rmanifest {HASH}\r\x1b[201~", HASH[:40])
+    play = opened(world).do("c", ("Copied", "Run it, then say how it went", "d it worked, next step"), "d", "step 2 of 8", "n", "step 3 of 8")
+    play.do("c", "Copied", "d", "A later step needs $H", f"\x1b[200~changed\rmanifest {HASH}\r\x1b[201~", HASH[:40])
     play.do("\r", "step 4 of 8", "p", "step 3 of 8", "p", "step 2 of 8", "p", ("step 1 of 8", "You have done this step."))
     assert leave(play) == 0 and world.store.walk(world.load()[0])["values"] == {"$H": HASH}
 
@@ -1262,8 +1262,8 @@ def test_copy_stays_on_the_step_and_skip_and_back_work(world):
 def test_a_copied_step_is_remembered_when_the_page_opens_again(world):
     with_commands(world, "tap --open")
     leave(opened(world).do("c", "Copied"))
-    play = opened(world).until("You did not say how it went.", "Enter it worked: done", "c copy again")
-    play.do("\r", "done. u takes it back", "u", "Taken back", "\r", "You did not say how it went.")
+    play = opened(world).until("You did not say how it went.", "d it worked: done", "c copy again")
+    play.do("\r", "Enter does not record it", "d", "done, sent in 10 s; u takes it back", "u", "Taken back", "\r", "You did not say how it went.")
     leave(play)
     assert ending(world)["state"] == "open"
 
@@ -1296,7 +1296,7 @@ def test_a_step_that_was_left_out_can_be_done_after_the_last_one(world):
     play = opened(world).do("n", "step 2 of 3", "\r", "It went wrong", "n", "step 3 of 3", "p", ("step 2 of 3", "You passed over this step: exit status 1"))
     (world.bed / "ready").touch()
     play.do("r", "without an error", "p", "step 1 of 3", "\r", "step 2 of 3", "\r", "without an error", "\r", ("step 3 of 3", "Enter done"),
-            "\r", "done. u takes it back")
+            "\r", "done, sent in 10 s; u takes it back")
     assert play.press("q").end() == 0
     note = ending(world)["note"]
     assert "skipped" not in note and "passed over" not in note and note.startswith("Done by hand")
@@ -1332,7 +1332,7 @@ def test_went_wrong_takes_a_pasted_error(world, marks):
     with_commands(world, "tap --open")
     pasted = marks[0] + "$ tap --open\rTraceback:\r\r  password: hunter2\rq\ry" + marks[1]
     play = opened(world).do("x", "What went wrong?", pasted, "> y", "\r", ("this will be sent", "Enter send"), "\x1b", "Enter run")
-    play.do("x", "What went wrong?", pasted, "> y", "\r", "Enter send", "\r", "reported.").press("q")
+    play.do("x", "What went wrong?", pasted, "> y", "\r", "Enter send", "\r", "reported, sent").press("q")
     assert play.end() == 0
     (question,) = world.load()[0].questions
     assert question["question"] == ("Step 1 of 1 failed\n$ tap --open\nOutput:\n$ tap --open\nTraceback:\n\n"
@@ -1341,7 +1341,7 @@ def test_went_wrong_takes_a_pasted_error(world, marks):
 
 def test_a_question_names_the_step(world):
     with_commands(world, "true", "tap --open")
-    opened(world).do("n", "step 2 of 2", "a", "Your question", "Which tap?\r", "asked.").press("q").end()
+    opened(world).do("n", "step 2 of 2", "a", "Your question", "Which tap?\r", "asked, sent").press("q").end()
     assert world.load()[0].questions[0]["question"] == "About step 2: Which tap?"
 
 

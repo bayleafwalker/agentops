@@ -36,7 +36,8 @@ UNREVIEWED = "NOT REVIEWED: an agent wrote these steps. Read each command before
 UNREVIEWED_ONE = "NOT REVIEWED: an agent wrote the command. Read it before you use it."
 HOLD = 10.0  # seconds in which an act can be taken back before the server hears of it
 AGAIN = 20.0  # seconds after which the open list reads itself again
-SOON = 0.4  # seconds; an Enter this soon was meant for the page before
+SOON = 0.5  # seconds without a key, and since the page was drawn, before an Enter that runs or records counts
+HELD = 0.1  # seconds; a key that is held down comes again this soon
 PAGE_KEYS = {"k": "up", "j": "down", " ": "page down", "left": "back", "esc": "back", "q": "back", "quit": "back",
              "backspace": "back"}
 
@@ -91,6 +92,7 @@ class Act:
     leaves: bool  # whether the entry leaves the list with it
     due: float
     lost: str = ""  # what to do if it is not known whether it was recorded
+    typed: str = ""  # a question or report, to be offered again if it does not arrive
     sending: bool = False
     over: threading.Event = field(default_factory=threading.Event)
     trouble: Exception | None = None
@@ -109,6 +111,7 @@ class App:
         self.pager = Pager()
         self.acts: list[Act] = []
         self.gone: set[str] = set()  # requests that ended here, which an older reading may still have
+        self.unsent: dict[str, str] = {}  # by request: words of the user that did not arrive
         self.farewell: list[str] = []  # told on the normal screen at the end
         self.read_at: datetime | None = None
         self.fresh = False  # whether the server answered since the list was opened
@@ -241,14 +244,17 @@ class App:
 
     # Acts that can be taken back
 
-    def hold(self, entry: Entry, words: str, send: Callable[[Entry], None], *, leaves: bool = True, lost: str = "") -> str:
+    def hold(self, entry: Entry, words: str, send: Callable[[Entry], None], *, leaves: bool = True, lost: str = "",
+             typed: str = "") -> str:
         """Keep an act for a moment before the server hears of it. The list comes back with the next entry chosen."""
         self.send_now([a for a in self.acts if a.entry.request_id == entry.request_id])
         places = self.visible()
         at = next((i for i, e in enumerate(places) if e.request_id == entry.request_id), 0)
         rest = places[at + 1:] + places[:at]
         self.chosen = rest[0].request_id if rest else "" if leaves else entry.request_id
-        self.acts.append(Act(entry, words, send, leaves, time.monotonic() + HOLD, lost))
+        self.acts.append(Act(entry, words, send, leaves, time.monotonic() + HOLD, lost, typed))
+        if typed:
+            self.unsent.pop(entry.request_id, None)
         self.message = ""
         return "done"
 
@@ -290,8 +296,7 @@ class App:
             told = "It changed since you read it, so nothing was recorded. Look at it again."
         else:
             told = f"It could not be recorded: {act.trouble or type(act.trouble).__name__}"
-        self.news.append(f"NOT RECORDED: {title}: {act.words}. {told}")
-        self.farewell.append(self.news[-1])
+        self._not_sent(act, f"NOT RECORDED: {title}: {act.words}. {told}")
         self._asked = 0.0  # so that the list is read again
 
     def send_now(self, acts: list[Act]) -> None:
@@ -310,9 +315,19 @@ class App:
         self._writes += 1
         self._asked = 0.0  # so that the list is read again
         title = " ".join(text.clean(act.entry.title).split())
-        self.news.append(f"NOT KNOWN whether it was recorded: {title}: {act.words}. "
-                         + (act.lost or "Look at the entry again before you repeat it."))
-        self.farewell.append(self.news[-1])
+        self._not_sent(act, f"NOT KNOWN whether it was recorded: {title}: {act.words}. "
+                       + (act.lost or "Look at the entry again before you repeat it."))
+
+    def _not_sent(self, act: Act, told: str) -> None:
+        """Say it on the list and at the end, and keep what the user typed."""
+        self.news.append(told + self._keep(act))
+        self.farewell.append(told + (f" Your words were: {act.typed}" if act.typed else ""))
+
+    def _keep(self, act: Act) -> str:
+        if not act.typed:
+            return ""
+        self.unsent[act.entry.request_id] = act.typed
+        return " Your words are kept until you quit: open it, and a offers them again."
 
     def undo(self) -> None:
         act = next((a for a in reversed(self.acts) if not a.sending), None)
@@ -322,14 +337,15 @@ class App:
             return
         self.acts.remove(act)
         self.chosen = act.entry.request_id
-        self.message = "Taken back. Nothing was recorded, and it is where it was."
+        self.message = "Taken back. Nothing was recorded, and it is where it was." + self._keep(act)
 
     def drop_acts(self) -> None:
         for act in list(self.acts):
             if act.sending:
                 self._sent(act) if act.over.wait(3) else self._unknown(act)
             else:
-                self.farewell.append(f"Not recorded, because the list was stopped: {' '.join(text.clean(act.entry.title).split())}")
+                self.farewell.append(f"Not recorded, because the list was stopped: {' '.join(text.clean(act.entry.title).split())}"
+                                     + (f". Your words were: {act.typed}" if act.typed else ""))
         self.acts = [a for a in self.acts if a.sending]
 
     # The list
@@ -497,16 +513,15 @@ class App:
 
     def show(self, view: View) -> str:
         """Show a page and give it the keys, until it says how it ended."""
-        fresh, view.since = True, time.monotonic()
+        view.touch()
         while True:
             self.tick()
             if (ended := view.look()) is not None:
                 return ended
-            page = view.page()
-            self.paint(page, view.pager)
-            if fresh and view.careful:  # what was typed before the page was there was not meant for it
+            if not view.since and view.careful:  # what was typed before the page was there was not meant for it
                 self.term.forget_typed()
-            fresh = False
+            self.paint(view.page(), view.pager)
+            view.since = view.since or time.monotonic()
             key = self.term.key(self.wait())
             if key == "tick":
                 if self.term.size != self.term.drawn_size:
@@ -526,17 +541,17 @@ class App:
                 if view.pager.top == before:
                     view.message = "There is nothing more in that direction."
                 continue
-            if key == "enter" and view.careful and time.monotonic() - view.since < SOON:
-                view.message = "That was quick: read this page, then press Enter again."
+            if view.acts(key) and not self.meant(view.since):
+                view.message = f"That was quick: read this page, wait a moment, then press {'Enter' if key == 'enter' else key} again."
                 continue
             try:
                 result = view.press(key)
             except Unreachable:
-                view.message = "The server did not answer, so nothing was run or recorded. Try again later."
+                view.message = "The server did not answer, so nothing was run, copied or recorded. Try again later."
                 continue
             except StoreError as exc:
                 if exc.code in ("changed", "revision-conflict", "request-not-open", "not-found"):
-                    view.message = "This entry changed since you read it. Nothing was run or recorded; go back and look at it again."
+                    view.message = "This entry changed since you read it. Nothing was run, copied or recorded; go back and look at it again."
                     self.read_again()
                 else:
                     view.message = f"It could not be recorded: {text.clean(exc)}"
@@ -544,16 +559,22 @@ class App:
             if result is not None:
                 return result
 
+    def meant(self, since: float, pause: float = 60.0) -> bool:
+        """Whether the last key was pressed for what is on the screen: not held down, typed ahead or part of a paste."""
+        pause = min(pause, SOON)
+        return not pause or self.term.pause >= pause and time.monotonic() - since >= pause and not self.term.more(HELD)
+
     def words(self, page: Callable[[], Page], label: str, verb: str, pager: Pager, *, most: int = 0, start: str = "",
               paste: bool = True, check: Callable[[str], str] | None = None, message: str = "") -> str:
         """Let the user type under a page. "" goes back. `check` says what is wrong with it, if anything."""
-        typed = Field(label, start, paste=paste)
+        typed, last, since = Field(label, start, paste=paste), "", 0.0
         while True:
             self.tick()
             under = page()
             under.field, under.message = typed, message
             under.keys = [("Enter", verb), ("Esc", "back")]
             self.paint(under, pager)
+            since = since or time.monotonic()
             try:
                 key = self.term.key(self.wait())
             except KeyboardInterrupt:  # here it only ends the typing
@@ -564,8 +585,12 @@ class App:
             if key in ("page up", "page down"):
                 pager.top += -pager.up if key == "page up" else pager.down
                 continue
-            ended = typed.press(key, self.term)
+            ended, before, last = typed.press(key, self.term), last, key
             value = typed.value.strip()
+            # Enter comes soon after typing, but not after a paste, another Enter or on words that were there already.
+            if ended == "done" and value and not self.meant(since, 0.02 if len(before) == 1 else 60.0):
+                message = "That was quick: read it, wait a moment, then press Enter again."
+                continue
             if ended == "back" or ended and value in ("q", "Q"):
                 return ""
             if not ended:
@@ -616,8 +641,8 @@ class App:
         message = self.message
         if held and not message:
             title = " ".join(text.clean(held[-1].entry.title).split())
-            back = "   u takes it back"
-            words = f": {held[-1].words}."
+            back = f", sent in {HOLD:.0f} s; u takes it back"
+            words = f": {held[-1].words}"
             message = text.clip(title, max(width - len(back) - text.cells(words), 12)) + words + back
         return Page(head, rows, [*keys, ("o", "with agents"), ("?", "keys"), ("q", "quit")], message, show=at)
 

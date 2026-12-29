@@ -380,7 +380,7 @@ def test_opening_a_settled_entry_says_so_first(world, monkeypatch, answer):  # n
     merged(world)
     monkeypatch.setattr(settled, "Sources", lambda *_: StandIn(world.library, forge=pull("closed", True)))
     play = Play(world).until("read", "q quit").do("\r", ("Settled already", "| pull request", "Enter take it off the list"))
-    play.do(answer, "settled already. u takes it back" if answer == "\r" else "1 for you").press("q").end()
+    play.do(answer, "settled already, sent in 10 s; u takes it back" if answer == "\r" else "1 for you").press("q").end()
     assert ending(world)["state"] == ("done" if answer == "\r" else "open")
 
 

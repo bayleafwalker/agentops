@@ -52,6 +52,8 @@ class Sitting(EntryView):
         return "It has no command to copy." if key == "c" else super().why(key)
 
     def copy(self) -> None:
+        self.busy("Reading the entry again...")
+        self.app.current(self.entry)
         self.message = self.app.term.copy(self.entry.open) + " When you stop, d says how far you got."
 
     def enter(self) -> str | None:

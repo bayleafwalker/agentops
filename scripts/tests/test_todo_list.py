@@ -90,7 +90,7 @@ def test_numbers_stay_when_one_is_done_and_new_ones_follow(world):  # noqa: F811
 
 def test_a_number_opens_the_same_entry_after_another_is_done(world):  # noqa: F811
     three(world)
-    play = Play(world).until("read", "q quit").do("2", "q back", "d", "How far", "1", ("2 for you", "done."))
+    play = Play(world).until("read", "q quit").do("2", "q back", "d", "How far", "1", ("2 for you", "done, sent"))
     play.do("2", "no entry with that number here", "3", ("Paint the garden fence", "q back"))
     leave(play)
 

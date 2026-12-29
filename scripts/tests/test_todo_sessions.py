@@ -36,7 +36,7 @@ def test_a_session_goes_through_start_partly_and_done(world, capsys, size):  # n
     play.do("\r", ("How far did you get?", "A good end"), "2", "What is left?", "The beds by the wall\r", "partly done").press("q").end()
     assert (world.bed / "opened").exists() and "exit status 3" in play.screen.text
     play = Play(world, size=size).until("partly done", "read").do("\r", ("Last time", "The beds by the wall", "Enter open it again"))
-    play.do("d", "How far", "4", "Your note for its author", "Herbs first, password: hunter2\r", "done.").press("q")
+    play.do("d", "How far", "4", "Your note for its author", "Herbs first, password: hunter2\r", "done, sent").press("q")
     assert play.end() == 0
     end = ending(world, "plan-garden")
     assert end["kind"] == "done" and "Herbs first" in end["note"] and "hunter2" not in end["note"] and "facts" not in end["note"]
@@ -81,7 +81,7 @@ def test_a_step_without_a_command_never_offers_that_it_failed(world):  # noqa: F
                      where={"host": "-", "directory": str(world.bed)}) == 0
     play = opened(world).until("step 1 of 3", gone=["went wrong", "error", "You should see"])
     play.do("d", "How far", "4", "Your note", "It drips\r", "step 2 of 3", "d", "How far", "2", "What is left?", "The roses\r", "partly done")
-    play.do("\r", "step 2 of 3", "\r", ("step 3 of 3", "x went wrong"), "\r", ("without an error", "step 1: It drips"), "\r", "done.")
+    play.do("\r", "step 2 of 3", "\r", ("step 3 of 3", "x went wrong"), "\r", ("without an error", "step 1: It drips"), "\r", "done, sent")
     assert play.press("q").end() == 0
     end = ending(world)
     assert "step 1: It drips" in end["note"] and end["facts"] == {"how": "hand", "checked": "no", "steps": 3, "ran": [3]}
@@ -89,7 +89,7 @@ def test_a_step_without_a_command_never_offers_that_it_failed(world):  # noqa: F
 
 def test_what_is_wrong_with_a_step_without_a_command_is_a_question(world):  # noqa: F811
     assert world.add(action=None, steps=[{"say": "Open the tap."}]) == 0
-    opened(world).do("x", "a asks its author", "a", "Your question", "Not a command\r", "asked.").press("q").end()
+    opened(world).do("x", "a asks its author", "a", "Your question", "Not a command\r", "asked, sent").press("q").end()
     assert world.load()[0].questions[0]["question"] == "About step 1: Not a command"
 
 
@@ -190,7 +190,7 @@ def test_a_note_is_found_whoever_corrects_the_entry(world, author, monkeypatch):
         if say == "One, corrected." and author == "elsewhere":
             world.store.failed(world.load()[0], "It broke again.")
     world.store = mine
-    play = opened(world).do("d", ("How far", "step 1: It drips"), "1", "done.").press("q")
+    play = opened(world).do("d", ("How far", "step 1: It drips"), "1", "done, sent").press("q")
     assert play.end() == 0 and "step 1: It drips" in ending(world)["note"]
 
 

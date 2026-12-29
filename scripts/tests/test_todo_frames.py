@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import todo_support as support  # noqa: E402
 from operator_todo import entry as entries, frame, lane, pages, screen, text  # noqa: E402
-from operator_todo.store import Store, StoreError  # noqa: E402
+from operator_todo.store import Store, StoreError, Unreachable  # noqa: E402
 from test_todo import LONG, decision, ending, leave, with_commands, world  # noqa: E402, F401
 from vt import Play  # noqa: E402
 
@@ -41,10 +41,10 @@ def recorded(world):  # noqa: F811
 def test_the_usual_outcomes_take_few_keys(world, size):  # noqa: F811
     """From the list to the list. Every key is one character here."""
     with_commands(world, "true", key="works")
-    Play(world, size=size).until("read").do("\r", "Enter run", "\r", "Enter it worked: done", "\r", "done. u takes it back").press("q").end()
+    Play(world, size=size).until("read").do("\r", "Enter run", "\r", "Enter it worked: done", "\r", "done, sent in 10 s; u takes it back").press("q").end()
     assert ending(world, "works")["state"] == "done"
     with_commands(world, "true", key="elsewhere", where={"host": "garden-pi", "directory": "-"})
-    Play(world, size=size).until("read").do("\r", "Enter copy", "\r", "Copied", "\r", "done. u takes it back").press("q").end()
+    Play(world, size=size).until("read").do("\r", "Enter copy", "\r", "Copied", "d", "done, sent in 10 s; u takes it back").press("q").end()
     assert ending(world, "elsewhere")["state"] == "done"
     decision(world, key="which")
     Play(world, size=size).until("read").do("\r", "1-3 select", "2", 'record "Mint"', "\r", "decided").press("q").end()
@@ -53,7 +53,7 @@ def test_the_usual_outcomes_take_few_keys(world, size):  # noqa: F811
     Play(world, size=size).until("read").do("z", "When does it come back?", "1", "not now").press("q").end()
     assert next(e for e in world.load() if e.key == "tomorrow").later
     session(world)
-    Play(world, size=size).until("read").do("\r", "Enter open it", "\r", "How far did you get?", "1", "done.").press("q").end()
+    Play(world, size=size).until("read").do("\r", "Enter open it", "\r", "How far did you get?", "1", "done, sent").press("q").end()
     assert ending(world, "plan-garden")["state"] == "done"
     with_commands(world, "echo no paper; exit 3", key="fails")
     Play(world, size=size).until("read").do("\r", "Enter run", "\r", "Enter tell its author", "\r", "Enter send", "\r", "reported").press("q").end()
@@ -106,7 +106,7 @@ def test_text_has_a_cursor(world):  # noqa: F811
     play.do("\x1b[D\x1b[D\x1b[D", "> tich", "\x7fWh", "> Which")
     play.do("\x1b[F", "> Which", " tap", "> Which tap", "\x1b[H", "> Which tap", "\x1b[3~w", "> which tap")
     assert play.screen.modes["25"] and play.screen.column == 3
-    play.do("\x1b[F?\r", "asked.").press("q").end()
+    play.do("\x1b[F?\r", "asked, sent").press("q").end()
     assert world.load()[0].questions[0]["question"] == "About step 1: which tap?"
 
 
@@ -540,3 +540,139 @@ def test_a_field_moves_and_folds():
     assert typed.value == "aX cd!"
     rows, row, column = typed.rows(30, 5)
     assert rows[1:] == ["> aX cd!"] and (row, column) == (1, 8)
+
+
+# No accident: a key that is held down, a paste, an old page, a server that is gone
+
+def real_pauses(monkeypatch):
+    monkeypatch.setattr(screen, "SOON", 0.5)
+
+
+def held(play, seconds, key="\r"):
+    """A key that is held down: once, after a moment again, and then 30 times a second."""
+    play.press(key).read(0.6)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        play.press(key).read(0.033)
+
+
+def test_enter_held_down_runs_and_records_nothing(world, tmp_path, monkeypatch):  # noqa: F811
+    real_pauses(monkeypatch)
+    mark, log = world.bed / "ran", tmp_path / "writes"
+    for n in range(4):
+        with_commands(world, f"touch {mark}", key=f"entry-{n}")
+    play = Play(world, before=lambda: writes(world, log)).until("read", "4 for you")
+    held(play, 4)
+    play.until("That was quick", "Enter run")
+    assert not mark.exists() and not log.exists()
+    time.sleep(0.7)
+    play.do("\r", "Enter it worked")  # one Enter after a pause counts
+    assert mark.exists()
+    time.sleep(0.7)
+    held(play, 2)  # its first press says that it worked; the next page takes none of the others
+    play.until("That was quick", "Enter run")
+    mark.unlink()
+    time.sleep(0.7)
+    play.press("\x1b").until("3 for you").press("q").end()
+    assert log.read_text().count("perform") <= 1 and not mark.exists()
+    assert sum(ending(world, f"entry-{n}")["state"] == "done" for n in range(4)) == 1
+
+
+def test_three_slow_enters_do_not_record_a_command_that_was_only_copied(world, tmp_path, monkeypatch):  # noqa: F811
+    real_pauses(monkeypatch)
+    log = tmp_path / "writes"
+    with_commands(world, "true", where={"host": "garden-pi", "directory": "-"})
+    play = Play(world, before=lambda: writes(world, log)).until("read")
+    for words in ("Enter copy", "d it worked: done", "Enter does not record it"):
+        play.press("\r").until(words)
+        time.sleep(0.8)
+    assert not log.exists() and "Enter" not in play.screen.rows[-1]
+    play.do("d", "u takes it back").press("q").end()
+    assert ending(world)["state"] == "done"
+
+
+def test_a_paste_with_enter_behind_it_sends_nothing(world, tmp_path, monkeypatch):  # noqa: F811
+    real_pauses(monkeypatch)
+    mark, log = world.bed / "ran", tmp_path / "writes"
+    with_commands(world, f"touch {mark}")
+    play = Play(world, before=lambda: writes(world, log)).until("read").do("\r", "Enter run")
+    time.sleep(0.7)
+    play.do("\x1b[200~some words\r\x1b[201~\r", "That was quick")
+    play.do("a", "Your question", "\x1b[200~Which tap?\x1b[201~\r", ("Which tap?", "That was quick"))
+    time.sleep(0.7)
+    assert not mark.exists() and not log.exists()
+    play.do("\r", "asked, sent").press("q").end()
+    assert next(iter(world.load())).questions[-1]["question"].endswith("Which tap?")
+
+
+def test_an_open_page_does_not_copy_what_its_author_has_changed(world, tmp_path):  # noqa: F811
+    where, flag = {"host": "garden-pi", "directory": "-"}, tmp_path / "changed"
+    with_commands(world, "tap --old", where=where)
+
+    def before():
+        real = world.store.reload
+
+        def reload(entry):
+            if flag.exists():
+                flag.unlink()
+                with_commands(world, "tap --new", where=where)
+            return real(entry)
+
+        world.store.reload = reload
+
+    play = Play(world, before=before).until("read").do("\r", ("tap --old", "Enter copy"))
+    flag.touch()
+    play.do("c", "This is the new version; nothing was recorded.")
+    assert play.screen.clipboard == []
+    play.do("c", "Copied")
+    assert len(play.screen.clipboard) == 1
+    play.press("q").until("q quit").press("q").end()
+    assert ending(world)["state"] == "open"
+
+
+@pytest.mark.parametrize("key, field", [("a", "Your question"), ("x", "What went wrong?")])
+def test_words_that_did_not_arrive_are_offered_again(world, tmp_path, monkeypatch, key, field):  # noqa: F811
+    monkeypatch.setattr(screen, "HOLD", 0.2)
+    down = tmp_path / "down"
+    with_commands(world, "true")
+
+    def before():
+        real = world.store.ask
+
+        def ask(entry, words):
+            if down.exists():
+                raise Unreachable("unreachable", "no answer")
+            return real(entry, words)
+
+        world.store.ask = ask
+
+    down.touch()
+    play = Play(world, before=before).until("read").do("\r", "Enter run", key, field, "The tap drips\r", ("NOT RECORDED", "a offers them again"))
+    down.unlink()
+    play.do("\r", "Enter run", "a", "The tap drips")
+    if key == "x":
+        play.do("\r", "Enter send") if "Enter send" not in play.screen.text else None
+    play.press("\r").until("q quit", gone=["Enter send", "Enter run"]).press("q").end()
+    (question,) = next(iter(world.load())).questions
+    assert "The tap drips" in question["question"] and question["question"].count("About step") == (key == "a")
+
+
+def test_words_that_never_arrive_are_shown_at_the_end(world):  # noqa: F811
+    with_commands(world, "true")
+
+    def before():
+        def ask(entry, words):
+            raise Unreachable("unreachable", "no answer")
+        world.store.ask = ask
+
+    play = Play(world, before=before).until("read").do("\r", "Enter run", "a", "Your question", "Which tap?\r", "asked, sent").press("q")
+    play.end()
+    assert "NOT RECORDED" in play.screen.text and "Which tap?" in play.screen.text
+
+
+def test_o_shows_what_the_user_finished(world):  # noqa: F811
+    with_commands(world, "true")
+    decision(world, key="which", title="Pick a herb")
+    world.store.done(next(e for e in world.load() if e.key != "which"), "Done by hand.", by_user=True)
+    play = Play(world).until("read", "1 for you").do("o", ("Finished by you in the last 7 days", "Water the herb bed", "Done by hand."))
+    play.press("q").until("q quit").press("q").end()

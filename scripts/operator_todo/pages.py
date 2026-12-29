@@ -21,7 +21,7 @@ KEYS = {
     "r": "run the command again",
     "x": "it went wrong: tell its author",
     "a": "ask its author",
-    "d": "done, or how far you got",
+    "d": "done, or how far you got; after a copy: it worked",
     "n": "next step, without doing this one",
     "p": "the step before",
     "z": "not now: tomorrow, another day or never",
@@ -36,7 +36,9 @@ KEYS = {
 # The words that a page may use for a key. A test holds every page to them.
 WORDS = {
     "c": {"copy", "copy again"}, "r": {"run again", "run it here", "run it all the same"}, "x": {"went wrong", "in your words"},
-    "a": {"ask", "change it"}, "d": {"done, or how far"}, "n": {"skip", "next step all the same", "finish all the same"},
+    "a": {"ask", "change it"},
+    "d": {"done, or how far", "it worked", "it worked, next step", "it worked: done", "it worked: record the decision next"},
+    "n": {"skip", "next step all the same", "finish all the same"},
     "p": {"step before"}, "z": {"not now"}, "m": {"not mine"}, "u": {"undo", "bring it back"}, "i": {"all details"},
     "o": {"with agents"}, "/": {"find"}, "?": {"keys", "more"}, "q": {"back", "quit"}}
 OLD = {"h": "d", "s": "z"}  # still work, and name the new key
@@ -83,8 +85,12 @@ class View:
         return self.app.term.width
 
     def touch(self) -> None:
-        """What Enter does here has just changed, or the page has."""
-        self.since = time.monotonic()
+        """What Enter does here has just changed, or the page has. It counts from when that is drawn."""
+        self.since = 0.0
+
+    def acts(self, key: str) -> bool:
+        """Whether this key runs or records something at once, so that it must not come by accident."""
+        return self.careful and key == "enter"
 
     def look(self) -> str | None:
         return None
@@ -311,14 +317,18 @@ class EntryView(View):
 
     def ask(self) -> str | None:
         again = "Your last question has no answer yet. Another one" if self.entry.open_question else "Your question"
-        words = self.app.words(self.page, f"{again} to its author; the answer appears here", "send", self.pager)
+        unsent = self.app.unsent.get(self.entry.request_id, "")
+        if "\n" in unsent or len(unsent) > QUESTION // 2:
+            return self.sub(Report(self.app, self.entry, "", unsent, "your words, not sent yet"))
+        words = self.app.words(self.page, f"{again} to its author; the answer appears here", "send", self.pager, start=unsent)
         self.touch()
         if not words:
             return None
-        words = (f"About {self.place()}: " if self.place() else "") + words
+        about = f"About {self.place()}: " if self.place() else ""
+        words = words if words.startswith(about) else about + words
         if self.app.store.notes(self.entry) or "\n" in words or shell.mask(words) != words or len(words) > QUESTION:
             return self.sub(Report(self.app, self.entry, "", words, "your question"))
-        return self.app.hold(self.entry, "asked", lambda e: self.app.store.ask(e, words), leaves=False)
+        return self.app.hold(self.entry, "asked", lambda e: self.app.store.ask(e, words), leaves=False, typed=words)
 
     def finished(self, note: str = "") -> str | None:
         """The user says that all of it is done."""
@@ -768,7 +778,8 @@ class Report(View):
             self.message = "There is more: read on. Enter sends it when you have seen all of it."
             return None
         words = self.composed()
-        return self.app.hold(self.entry, "reported" if self.first else "asked", lambda e: self.app.store.ask(e, words), leaves=False)
+        return self.app.hold(self.entry, "reported" if self.first else "asked", lambda e: self.app.store.ask(e, words),
+                             leaves=False, typed=words)
 
     def wrong(self) -> None:
         self.remark = self.app.words(self.page, "Your words", "add them", self.pager, start=self.remark, most=600) or self.remark
@@ -785,18 +796,23 @@ class Report(View):
         return "go on"
 
 
+MINE = 9  # entries that the user finished, on the page of what left the list
+
+
 class Others(View):
-    """What is not the user's move now: with agents, for later, and what left the list without them."""
+    """What is not the user's move now: with agents, for later, and what left the list, with or without them."""
 
     def __init__(self, app: App) -> None:
         super().__init__(app)
         self.chosen, self._row = 0, -1
         self.away: list[tuple[Entry, str]] | None = None
         self.trouble = ""
-        app.background(app.store.recently_settled, self.found)
+        self.mine: list[tuple[Entry, str]] = []
+        app.background(app.store.recently_closed, self.found)
 
-    def found(self, rows: list[tuple[Entry, str]] | None, error: BaseException | None) -> None:
-        self.away, self.trouble = rows or [], "That cannot be read now." if error else ""
+    def found(self, rows: tuple[list[tuple[Entry, str]], list[tuple[Entry, str]]] | None, error: BaseException | None) -> None:
+        self.away, self.mine = rows or ([], [])
+        self.trouble = "That cannot be read now." if error else ""
 
     def rows_of(self) -> list[tuple[str, Entry, str]]:
         later = [e for e in self.app.entries if e.later and e.request_id not in self.app.gone]
@@ -824,12 +840,16 @@ class Others(View):
             rows += ([""] if rows else []) + ["Just done, and sent in a few seconds; u on the list takes back the last one"]
             rows += [row for a in held for row in led("     ", f"{a.entry.title}: {a.words}", width, 5)]
         if self.away is None:
-            rows += ["", "Reading what programs took off..."]
+            rows += ["", "Reading what left the list..."]
         elif self.trouble:
             rows += ["", self.trouble]
         elif not rows:
-            rows = ["Nothing is with agents or for later, and nothing left the list without you in the last 7 days."]
-            rows = text.wrap(rows[0], width)
+            rows = text.wrap("Nothing is with agents or for later, and nothing left the list "
+                             f"{'without you ' if self.mine else ''}in the last 7 days.", width)
+        if self.mine:
+            rows += ["", "Finished by you in the last 7 days" + (f", the last {MINE} of {len(self.mine)}" if len(self.mine) > MINE else "")]
+            for entry, told in self.mine[:MINE]:
+                rows += led("     ", entry.title, width, 5) + [dim("     " + row) for row in quote(told, width - 5)[:1]]
         if self.app.others:
             count = len(self.app.others)
             rows += ["", f"{count} request{'' if count == 1 else 's'} from other tools, for reading only"]

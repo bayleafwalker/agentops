@@ -146,11 +146,11 @@ class Steps(EntryView):
         if not command or self.at + 1 in self.state["done"]:
             return "worked"
         told = self.told()
-        if told.get("how") == "copied" or told.get("good"):
+        if told.get("how") == "copied" or odd:
+            return "tell"  # nobody saw it run, so Enter must not say that it worked
+        if told.get("good"):
             return "worked"
-        if self.folder and not odd:
-            return "fill" if missing else "run"
-        return "worked" if odd else "copy"
+        return ("fill" if missing else "run") if self.folder else "copy"
 
     # The page
 
@@ -251,7 +251,7 @@ class Steps(EntryView):
         mode, (command, _) = self.mode(), self.command()
         odd, can_run = bool(text.odd_characters(command)), bool(command and self.folder and not text.odd_characters(command))
         end = "record the decision next" if self.entry.kind == "decide" else "done"
-        if mode == "worked":
+        if mode in ("worked", "tell"):
             done = self.at + 1 in self.state["done"] and not self.result
             first = "it worked" if command and not done else "done"
             enter = f"{first}: {end}" if self.last and first != end else first if self.last else "next step" if done else f"{first}, next step"
@@ -260,7 +260,7 @@ class Steps(EntryView):
                      "copy": "copy", "run": "run it a second time" if self.sure else "run"}[mode]
         again = "run it all the same" if mode == "take off" else "run again" if self.result or self.told().get("how") == "ran" or (
             self.at + 1 in self.state["done"]) else "run it here"
-        return [("Enter", enter), *([("c", "copy again" if self.told().get("how") == "copied" else "copy")]
+        return [("d" if mode == "tell" else "Enter", enter), *([("c", "copy again" if self.told().get("how") == "copied" else "copy")]
                                     if command and not odd and mode != "copy" else []),
                 *([("x", "went wrong")] if command and mode != "report" else []),
                 *([("r", again)] if can_run and mode not in ("run", "fill") else []),
@@ -271,10 +271,16 @@ class Steps(EntryView):
         can_run = bool(command and self.folder and not text.odd_characters(command))
         return [("n", "finish all the same" if self.last else "skip"),
                 *([("r", "run it here")] if can_run and self.mode() in ("run", "fill") else []), *([("p", "step before")] if self.at else []),
-                *([("d", "done, or how far")] if self.command()[0] else []),
+                *([("d", "done, or how far")] if command and self.mode() != "tell" else []),
+                *([("c", "copy")] if self.mode() == "copy" else []),
                 *([("x", "went wrong")] if self.mode() == "report" else []), ("z", "not now"), ("m", "not mine")]
 
+    def acts(self, key: str) -> bool:
+        return super().acts(key) or key == "d" and self.mode() == "tell"
+
     def why(self, key: str) -> str:
+        if key == "Enter":
+            return "It did not run here, so Enter does not record it: d says it worked, x that it did not."
         if key == "c":
             return "It is not copied, because what you see may not be what it is." if self.command()[0] else "This step has no command."
         if key == "r":
@@ -296,6 +302,9 @@ class Steps(EntryView):
         if mode == "fill":
             return self.ask_value(self.command()[1][0])
         return self.go() if mode == "run" else self.worked()
+
+    def how_far(self) -> str | None:
+        return self.worked() if self.mode() == "tell" else super().how_far()
 
     def worked(self) -> str | None:
         if self.is_check:
@@ -380,8 +389,10 @@ class Steps(EntryView):
             self.ask_value(missing[0])
             self.message = self.message or "Press c again to copy the command as it is now."
             return
+        self.busy("Reading the entry again...")
+        self.app.current(self.entry)
         said = self.app.term.copy(command)
-        self.message = said + (" Fill in what is missing." if missing else "") + " Run it, then tell how it went." + (
+        self.message = said + (" Fill in what is missing." if missing else "") + " Run it, then say how it went: d it worked, x it did not." + (
             "" if self.pager.command(command) else " Not all of it was on the screen: read the rest before you use it.")
         self.state["last"] = {"step": self.at + 1, "how": "copied", "at": text.stamp(text.now())}
         self.result, self.copied = {}, True
@@ -506,7 +517,8 @@ class Steps(EntryView):
         if "\n" in output or shell.mask(output) != output or self.app.store.notes(self.entry) or len(output) > 1000:
             return self.sub(self.reporting(head, output))
         words = self.reporting(head, output).composed()
-        return self.app.hold(self.entry, "reported", lambda e: self.app.store.ask(e, words), leaves=False)
+        return self.app.hold(self.entry, "reported", lambda e: self.app.store.ask(e, words), leaves=False,
+                             typed=words)
 
     def named_here(self) -> str:
         return "The check" if self.is_check else f"Step {self.at + 1} of {self.total}"
