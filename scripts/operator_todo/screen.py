@@ -189,6 +189,11 @@ class App:
 
         self.background(self.store.load, then)
 
+    def keep_up(self) -> None:
+        """Read again when it is time, on the list as on an open page."""
+        if time.monotonic() - self._asked > AGAIN and self.read_at:
+            self.read_again()
+
     def closed_ones(self, found: list[tuple[Entry, str]] | None, error: BaseException | None) -> None:
         for entry, news in found or []:
             self.take_off(entry, news)
@@ -376,8 +381,7 @@ class App:
         self.start()
         while True:
             self.tick()
-            if time.monotonic() - self._asked > AGAIN and self.read_at:
-                self.read_again()
+            self.keep_up()
             page = self.list_page()
             self.paint(page, self.pager)
             key = self.term.key(self.wait(reading=True))
@@ -516,13 +520,14 @@ class App:
         view.touch()
         while True:
             self.tick()
+            self.keep_up()
             if (ended := view.look()) is not None:
                 return ended
             if not view.since and view.careful:  # what was typed before the page was there was not meant for it
                 self.term.forget_typed()
             self.paint(view.page(), view.pager)
             view.since = view.since or time.monotonic()
-            key = self.term.key(self.wait())
+            key = self.term.key(self.wait(reading=True))
             if key == "tick":
                 if self.term.size != self.term.drawn_size:
                     view.touch()

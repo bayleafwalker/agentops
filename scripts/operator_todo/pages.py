@@ -246,7 +246,10 @@ class EntryView(View):
         if len(now.answers) > len(self.entry.answers):
             self.message = "There is a new answer, at the top of this page."
             self.pager.top, self.answered = 0, True
+        doubt = self.entry.doubt
         adopt(self.entry, now)
+        self.entry.doubt = self.entry.doubt or doubt  # found by this page, so the server does not know it
+        self.touch()  # what is under the finger may have moved
         return None
 
     def still_needed(self) -> bool:

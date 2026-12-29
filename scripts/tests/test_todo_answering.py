@@ -611,6 +611,55 @@ def test_a_host_without_a_scheme_gets_a_caution_unless_the_entry_names_it(ear, c
     assert not [c for c in reply.cautions(entry, "ssh garden.example uptime") if "contacts" in c]
 
 
+def pause(seconds):
+    """A real one: the fixture takes the time out of `time.sleep`."""
+    threading.Event().wait(seconds)
+
+
+def answers_later(ear, monkeypatch, go):
+    """For the program on the terminal: the answer comes from elsewhere once `go` exists."""
+    monkeypatch.setattr(screen, "AGAIN", 0.4)
+
+    def before():
+        def wait():
+            while not go.exists():
+                pause(0.02)
+            settle(ear.listener())
+        threading.Thread(target=wait, daemon=True).start()
+    return before
+
+
+def test_an_open_page_shows_the_answer_by_itself(ear, monkeypatch):
+    monkeypatch.setattr(screen, "SOON", 2.0)
+    ran, go = ear.bed / "ran", ear.tmp / "go"
+    ear.add(action=None, where={"host": "localhost", "directory": str(ear.bed)}, steps=[{"say": f"Do part {n}.", "run": f"touch {ran}{n}", "expect": "Nothing.", "if_wrong": "Stop."} for n in (1, 2, 3)])
+    entry = ear.load()[0]
+    ear.store.save_walk(entry, {**ear.store.walk(entry), "at": 1, "done": [1]})
+    ear.ask()
+    play = Play(ear, size=(24, 80), before=answers_later(ear, monkeypatch, go)).until("read").do("\r", ("step 2 of 3", "No answer yet", "Enter run"))
+    pause(2.2)  # long enough for an Enter to count on the page as it was
+    go.touch()
+    play.fresh = False
+    play.until("There is a new answer", "Do this: Turn the key", "step 2 of 3", gone=("No answer yet",))
+    play.do("\r", "That was quick")  # the page has just changed
+    assert not list(ear.bed.glob("ran*"))
+    pause(2.2)
+    play.do("\r", "Enter it worked")
+    assert [p.name for p in ear.bed.glob("ran*")] == ["ran2"]
+    play.kill()
+
+
+def test_an_answer_that_comes_while_the_user_types_takes_no_word_away(ear, monkeypatch):
+    go = ear.tmp / "go"
+    ear.ask()
+    play = Play(ear, size=(24, 80), before=answers_later(ear, monkeypatch, go)).until("read").do("\r", "No answer yet", "a", "Another one to its author")
+    play.do("Which of the", "> Which of the")
+    go.touch()
+    pause(1.5)
+    play.do(" two taps", "> Which of the two taps", "\x1b", ("There is a new answer", "Do this: Turn the key"))
+    play.kill()
+
+
 def test_an_answerer_cannot_end_the_entry(ear):
     """Whatever it returns, only an answer comes of it: it has no other way out, and the listener calls nothing else."""
     ear.does["claude"] = {**GOOD, "state": "done", "decision": "yes", "withdraw": True, "because": "I have closed the entry."}

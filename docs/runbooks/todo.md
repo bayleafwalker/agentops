@@ -37,7 +37,7 @@ A key means the same on every page. The last row names those that matter most th
 | `1` to `9` | Selects, or opens that entry on the list. |
 | `c`, `r` | Copy the command. Run it again, or although it was copied or done. |
 | `x` | It went wrong. The step, its command and the output are filled in; you see all that is sent. |
-| `a` | Ask its author. A paste may have several lines. The answer appears at the entry. |
+| `a` | Ask its author. A paste may have several lines. The answer appears at the entry, also on its open page. |
 | `d` | Done, or how far you got: all of it, a part is left, go on later, done with a note. After a copy: it worked. |
 | `n`, `p` | The next step without doing this one, the step before. |
 | `z` | Not now: tomorrow, in 3 days, next week, another day, or never with a reason. |
