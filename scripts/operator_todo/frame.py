@@ -99,6 +99,8 @@ class Terminal:
         self.colour = not self.simple and "NO_COLOR" not in os.environ
         self.ahead = b""  # typed, but not read as a key yet
         self.pasted = ""  # the text of the last "paste"
+        self.pause = 0.0  # seconds without any key before the last one
+        self._last = 0.0  # when the last key came
         self._shown: dict[int, tuple[int, object]] = {}
         self._size = os.terminal_size((0, 0))
         self._pipe: tuple[int, int] | None = None
@@ -315,6 +317,8 @@ class Terminal:
 
     def forget_typed(self) -> None:
         """Throw away what was typed before the page was there."""
+        if self.more(0):
+            self._last = time.monotonic()
         termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
         self.ahead = b""
 
@@ -343,7 +347,9 @@ class Terminal:
                 return "tick"
             else:
                 return "tick"
-        return self._next()
+        key, now = self._next(), time.monotonic()
+        self.pause, self._last = now - self._last, now
+        return key
 
     def _fill(self) -> bool:
         try:
