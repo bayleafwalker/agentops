@@ -34,6 +34,7 @@ class Outbox:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.path = store.state_dir / "outbox.json"
+        self.passed: list[tuple[dict[str, Any], str, str]] = []  # what became of acts that went along with another one
 
     @contextmanager
     def _alone(self, name: str, wait: bool = True) -> Iterator[bool]:
@@ -75,6 +76,21 @@ class Outbox:
     def drop(self, *ids: str) -> bool:
         return self._edit(lambda rows: [r for r in rows if r["id"] not in ids])
 
+    def take_back(self, row_id: str) -> bool:
+        """Mark it to be undone. False if it is not kept any more, because the server has it."""
+        found = []
+
+        def change(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            found.extend(r for r in rows if r["id"] == row_id)
+            return [{**r, "undo": True} if r["id"] == row_id else r for r in rows]
+
+        return self._edit(change) and bool(found)
+
+    def _arrived(self, row: dict[str, Any]) -> bool:
+        """The server has it, so it goes. False if the user took it back while it was sent: it stays, to be opened again."""
+        self._edit(lambda rows: [r for r in rows if r["id"] != row["id"] or r["undo"] and not row["undo"]])
+        return not any(r["id"] == row["id"] for r in self.read())
+
     def mark(self, row_id: str, **values: Any) -> bool:
         return self._edit(lambda rows: [{**r, **values} if r["id"] == row_id else r for r in rows])
 
@@ -93,14 +109,19 @@ class Outbox:
         kept = self.put(row)  # before anything can hold it up
         with self._alone("outbox.send"):
             try:
-                if any(r["id"] != row["id"] for r in self._waiting()):
-                    how, trouble = next(((h, t) for r, h, t in self._flush() if r["id"] == row["id"]), ("", ""))
-                    if how == "refused":
-                        self.drop(row["id"])
-                        raise StoreError("changed", trouble)
-                    if how:
+                if kept:
+                    # Whoever had the lock before may have sent this one too; and those that wait go first.
+                    if any(r["id"] != row["id"] for r in self._waiting()) and any(r["id"] == row["id"] for r in self._waiting()):
+                        self.passed += [found for found in self._flush() if found[0]["id"] != row["id"]]
+                        waits = any(r["id"] == row["id"] for r in self._waiting())
+                    else:
+                        waits = False
+                    mine = next((r for r in self.read() if r["id"] == row["id"]), None)
+                    if mine is None:
                         return True
-                    if any(r["id"] == row["id"] for r in self.read()):
+                    if mine["trouble"]:
+                        raise StoreError("changed" if mine["trouble"] == "changed" else "refused", mine["trouble"])
+                    if waits:
                         return False
                 with origin.recorded_from(row["by"]):
                     self.store.record(entry, lambda now: self.store.do(now, row["what"], row["args"]))
@@ -111,7 +132,7 @@ class Outbox:
             except Exception:
                 self.drop(row["id"])
                 raise
-            self.drop(row["id"])
+            self._arrived(row)
             return True
 
     def _waiting(self) -> list[dict[str, Any]]:
@@ -140,9 +161,8 @@ class Outbox:
                 self.mark(row["id"], trouble=why or "changed")
                 found.append((row, "refused", why))
                 continue
-            if not row["undo"] and any(r["id"] == row["id"] and r["undo"] for r in self.read()):
-                continue  # taken back while it was sent: the next time it is opened again
-            self.drop(row["id"])
+            if not self._arrived(row):
+                continue
             found.append((row, how, ""))
         return found
 

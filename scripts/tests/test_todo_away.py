@@ -128,7 +128,7 @@ def test_the_whole_way_without_the_server(world, tmp_path):  # noqa: F811
         world.store.invoke = invoke
 
     play = Play(world, before=before).until("NOT REACHED", "2 for you").do("1", "Enter run")
-    play.do("\r", ("The server does not answer; this was read", "Enter runs it all the same"))
+    play.do("\r", ("The server does not answer; this was read", "Enter runs it all the same; this page does not ask again."))
     assert not mark.exists()
     play.do("\r", "Enter it worked: done")
     assert mark.exists()
@@ -262,6 +262,112 @@ def test_a_report_on_a_withdrawn_entry_does_not_promise_to_open_it(world):  # no
     (news,) = app.news
     assert "It is not on the list any more. Its author withdrew it: The rain did it." in news
     assert "open it" not in news and "Your words were: Which tap?" in news
+
+
+def slow_server(world):  # noqa: F811
+    """Long enough for several acts to be on their way together."""
+    real = world.store.invoke
+
+    def invoke(operation, arguments):
+        time.sleep(0.02)
+        return real(operation, arguments)
+
+    world.store.invoke = invoke
+
+
+@pytest.mark.parametrize("what", ["ask", "done"])
+def test_acts_sent_together_are_each_recorded_once(world, what):  # noqa: F811
+    keys = ("one", "two", "three", "four")
+    for key in keys:
+        with_commands(world, "true", key=key, title=f"Water bed {key}")
+    app = app_of(world)
+    slow_server(world)
+    for entry in list(app.entries):
+        args = {"question": f"Which tap for {entry.key}?"} if what == "ask" else {"note": "Done by hand."}
+        app.hold(entry, what, what, leaves=what == "done", **args)
+    app.send_now(app.acts)
+    assert sorted(told.split(":")[0] for told in app.farewell) == ["Recorded"] * 4 and app.news == [] and len(app.sent) == 4
+    if what == "ask":
+        assert [len(e.questions) for e in world.load()] == [1] * 4
+    else:
+        assert recorded(world) == 4
+    assert world.store.outbox.read() == []
+
+
+def test_a_refusal_found_by_another_act_is_told_once_with_its_reason(world):  # noqa: F811
+    for key in ("one", "two"):
+        with_commands(world, "true", key=key, title=f"Water bed {key}")
+    app = app_of(world)
+    (entry,) = [e for e in app.entries if e.key == "two"]
+    row = world.store.outbox.row(entry, "done", {"note": "Done.", "facts": None}, "done", leaves=True, typed="")
+    real = world.store.outbox._alone
+
+    def marked_meanwhile(name, wait=True):
+        if name == "outbox.send":
+            world.store.outbox.mark(row["id"], trouble="the server says no")
+        return real(name, wait)
+
+    world.store.outbox._alone = marked_meanwhile
+    with pytest.raises(StoreError, match="the server says no"):
+        world.store.outbox.send(row, entry)
+    assert recorded(world) == 0 and world.store.outbox.read() == []
+
+
+@pytest.mark.parametrize("by", ["this list", "the sweep", "the sweep, unheard"])
+def test_u_takes_back_what_was_sent_last_also_if_it_had_to_wait(world, by):  # noqa: F811
+    for key in ("one", "two"):
+        with_commands(world, "true", key=key, title=f"Water bed {key}")
+    app = app_of(world)
+    first, second = app.entries
+    do(app, "done", {"note": "Done."}, entry=first)
+    world.owner.down = True
+    do(app, "done", {"note": "Done."}, entry=second)
+    world.owner.down = False
+    rows = world.store.outbox.flush()
+    if by != "the sweep, unheard":
+        app.flushed(rows if by == "this list" else [], None)
+        assert app.news == [f"Sent now: {second.title}: done"]
+    else:
+        app.undo()
+        assert "This was sent just now" in app.message
+    app.undo()
+    assert [e.key for e in world.load()] == [second.key] and f"Open again: {second.title}" in app.message
+    app.undo()
+    assert len(world.load()) == 2
+
+
+def test_u_waits_for_an_act_that_is_on_its_way(world):  # noqa: F811
+    for key in ("one", "two"):
+        with_commands(world, "true", key=key, title=f"Water bed {key}")
+    app = app_of(world)
+    first, second = app.entries
+    do(app, "done", {"note": "Done."}, entry=first)
+    slow_server(world)
+    app.hold(second, "done", "done", note="Done.")
+    app._send(app.acts[0])
+    app.undo()
+    assert app.message.startswith(f"This is being sent: {second.title}")
+    assert first.key not in [e.key for e in world.load()]
+    app.send_now(app.acts)
+    app.undo()
+    assert [e.key for e in world.load()] == [second.key]
+
+
+def test_taking_back_while_it_is_sent_is_not_lost(world):  # noqa: F811
+    with_commands(world, "true")
+    app, real = app_of(world), world.store.do
+    world.owner.down = True
+    do(app, "done", {"note": "Done."})
+    world.owner.down = False
+
+    def do_and_undo(*given):
+        real(*given)
+        app.undo()
+
+    world.store.do = do_and_undo
+    app.flushed(world.store.outbox.flush(), None)
+    assert [how for _, how, _ in world.store.outbox.flush()] == ["reopened"]
+    assert len(world.load()) == 1
 
 
 def test_a_damaged_outbox_is_no_obstacle(world):  # noqa: F811

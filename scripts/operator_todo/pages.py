@@ -319,7 +319,7 @@ class EntryView(View):
             if not self.unread and not agreed:
                 self.unread = True
                 self.touch()
-                self.message = f"{self.app.old_copy()} {key} runs it all the same."
+                self.message = f"{self.app.old_copy()} {key} runs it all the same; this page does not ask again."
                 return False
         return True
 

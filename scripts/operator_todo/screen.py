@@ -117,6 +117,8 @@ class App:
         self.pager = Pager()
         self.acts: list[Act] = []
         self.sent: list[Act] = []  # what the server has, to be opened again
+        self.held_back: dict[str, Act] = {}  # what this session did and the server has not, by its place in the outbox
+        self._heard: set[str] = set()  # acts whose arrival is told
         self.kept = store.outbox.read()  # what waits until the server answers
         self.over: dict[str, str] = {}  # by request: why an entry whose page is open is not on the list any more
         self.watched: Entry | None = None  # the entry whose page is open
@@ -231,25 +233,46 @@ class App:
 
     def flushed(self, rows: list[tuple[dict[str, Any], str, str]] | None, _: BaseException | None) -> None:
         """What became of the acts that had to wait."""
-        self.kept = self.store.outbox.read()
         for row, how, _why in rows or []:
-            title = " ".join(text.clean(row["title"]).split())
             if how == "sent":
-                self.farewell.append(f"Recorded: {title}: {row['words']}.")
-                self.news.append(f"Sent now: {title}: {row['words']}")
-                if row["leaves"]:
-                    self.gone.add(row["request_id"])
+                self._arrived(row)
             elif how == "reopened":
-                self.news.append(f"Opened again: {title}")
+                self.news.append(f"Opened again: {' '.join(text.clean(row['title']).split())}")
+        self.read_kept()
         if rows:
             self._writes += 1
             self._asked = 0.0
         self.tell_refused()
 
+    def read_kept(self) -> None:
+        """What is kept now. What is not there any more was sent, by this list or by the sweep."""
+        before, self.kept = self.waiting(), self.store.outbox.read()
+        for row in before:
+            if not row["undo"] and not any(r["id"] == row["id"] for r in self.kept):
+                self._arrived(row)
+
+    def _arrived(self, row: dict[str, Any]) -> None:
+        """An act that had to wait is at the server, so it is now the last one that u opens again."""
+        if row["id"] in self._heard or any(act.row.get("id") == row["id"] for act in self.acts):
+            return  # told already, or by the act itself
+        self._heard.add(row["id"])
+        title = " ".join(text.clean(row["title"]).split())
+        self.farewell.append(f"Recorded: {title}: {row['words']}.")
+        self.news.append(f"Sent now: {title}: {row['words']}")
+        if row["leaves"]:
+            self.gone.add(row["request_id"])
+        entry = next((e for e in self.entries if e.request_id == row["request_id"]), None)
+        act = self.held_back.pop(row["id"], None) or entry and Act(
+            entry, row["words"], row["what"], row["args"], row["leaves"], 0.0, row=row)
+        if act:
+            self.sent.append(act)
+        else:  # it cannot be opened from here, and u must not pass over it to an older one
+            self.sent.clear()
+
     def tell_refused(self) -> None:
         """What the server refused later, perhaps while the list was closed. It is told once."""
         for row in self.kept:
-            if not row["trouble"] or row["id"] in self._told:
+            if not row["trouble"] or row["id"] in self._told or any(row["id"] == a.row.get("id") for a in self.acts):
                 continue
             self._told.append(row["id"])
             title = " ".join(text.clean(row["title"]).split())
@@ -361,15 +384,20 @@ class App:
     def _sent(self, act: Act, now: Entry | None = None) -> None:
         if act not in self.acts:
             return
+        passed, self.store.outbox.passed = self.store.outbox.passed, []
+        if passed:  # they were sent before this one
+            self.flushed(passed, None)
+        self.read_kept()
         self.acts.remove(act)
         self._writes += 1
         title = " ".join(text.clean(act.entry.title).split())
-        self.kept = self.store.outbox.read()
         if act.kept:
+            self.held_back[act.row["id"]] = act
             self.farewell.append(f"Kept here, sent when the server answers: {title}: {act.words}.")
             return
         if act.trouble is None:
             self.sent.append(act)
+            self._heard.add(act.row["id"])
             self.farewell.append(f"Recorded: {title}: {act.words}.")
             if act.leaves:
                 self.gone.add(act.entry.request_id)
@@ -404,12 +432,13 @@ class App:
         """The server has not answered in time: it may still record the act, or have done so."""
         if act not in self.acts:
             return
+        self.read_kept()
         self.acts.remove(act)
         self._writes += 1
         self._asked = 0.0  # so that the list is read again
         title = " ".join(text.clean(act.entry.title).split())
-        self.kept = self.store.outbox.read()
         if any(row["id"] == act.row.get("id") for row in self.kept):
+            self.held_back[act.row["id"]] = act
             self.farewell.append(f"Kept here, sent when the server answers: {title}: {act.words}.")
         else:
             self._not_sent(act, f"NOT KNOWN whether it was recorded: {title}: {act.words}. "
@@ -437,7 +466,10 @@ class App:
     def undo(self) -> None:
         act = next((a for a in reversed(self.acts) if not a.sending), None)
         if act is None:
-            self.undo_later()
+            if self.acts:  # u means this one, and not one before it
+                self.message = f"This is being sent: {' '.join(text.clean(self.acts[-1].entry.title).split())}. Press u again in a moment."
+            else:
+                self.undo_later()
             return
         self.acts.remove(act)
         self.chosen = act.entry.request_id
@@ -447,8 +479,11 @@ class App:
         """Take back what waits for the server, or open again what the server has: the last one first."""
         row = next((r for r in reversed(self.waiting()) if not r["undo"]), None)
         if row:
-            self.store.outbox.mark(row["id"], undo=True)
-            self.kept = self.store.outbox.read()
+            if not self.store.outbox.take_back(row["id"]):  # it was sent a moment ago, and this list is about to hear of it
+                self.read_kept()
+                self.message = f"This was sent just now: {' '.join(text.clean(row['title']).split())}. u opens it again."
+                return
+            self.read_kept()
             self.chosen = row["request_id"]
             self.message = (f"Taken back: {' '.join(text.clean(row['title']).split())}. If it did reach the server, "
                             "it is opened again when the server answers.")
