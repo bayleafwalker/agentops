@@ -7,6 +7,7 @@ import re
 import signal
 import sys
 import termios
+import threading
 import time
 from pathlib import Path
 
@@ -605,6 +606,163 @@ def test_a_paste_with_enter_behind_it_sends_nothing(world, tmp_path, monkeypatch
     assert next(iter(world.load())).questions[-1]["question"].endswith("Which tap?")
 
 
+# The author changes an entry that is open
+
+PIN = {"say": "Read the pin.", "run": "echo pin 4711", "gives": {"name": "PIN", "pattern": "pin (.*)"}}
+OPEN = {"say": "Open the tap.", "run": 'echo "with $PIN" >> opened; echo went dry; exit 3'}
+LAST = {"say": "Look at the bed.", "run": "echo wet >> looked"}
+CHANGED = "The steps have changed since you opened this page."
+
+
+def steps(world, *given):  # noqa: F811
+    world.store.put(entries.from_input(support.entry(action=None, steps=list(given), where={"host": "-", "directory": str(world.bed)})))
+
+
+def meanwhile(world, tmp_path, monkeypatch, *acts):  # noqa: F811
+    """What its author does while the program is open: `play.now()` starts the next of these acts."""
+    monkeypatch.setattr(screen, "AGAIN", 0.3)
+    flags = [tmp_path / f"act-{n}" for n in range(len(acts))]
+
+    def before():
+        def work():
+            for flag, act in zip(flags, acts):
+                while not flag.exists():
+                    time.sleep(0.02)
+                act()
+        threading.Thread(target=work, daemon=True).start()
+
+    play, left = Play(world, size=(30, 90), before=before).until("read"), iter(flags)
+
+    def now():
+        play.fresh = False
+        next(left).touch()
+        return play
+    play.now = now
+    return play
+
+
+def works(play, number, total=3):
+    """Run this step here and say that it worked."""
+    return play.until(f"step {number} of {total}", "Enter run").do("\r", "Enter it worked").press("\r")
+
+
+def out(play):
+    return play.press("q").until("q quit").press("q").end()
+
+
+def test_a_failure_stays_on_the_page_and_can_be_told_after_a_change(world, tmp_path, monkeypatch):  # noqa: F811
+    steps(world, PIN, OPEN, LAST)
+    new = {"say": "Open it by hand.", "run": "touch by-hand"}
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, PIN, new, LAST))
+    works(play.press("\r"), 1).until("step 2 of 3").do("\r", ("It went wrong: exit status 3", "Enter tell its author"))
+    play.now().until(CHANGED, "It went wrong: exit status 3", "| went dry", "Enter tell its author", "v show the new version")
+    assert "Open it by hand." not in play.screen.text and "by-hand" not in play.seen
+    for key in "rnpdc":
+        play.do(key, "This version is out of date")
+    assert (world.bed / "opened").read_text() == "with 4711\n"
+    play.do("\r", ("Step 2 of 3 failed: exit status 3", "This was before you changed it. The step said: Open the tap.", "went dry", "Enter send"),
+            "\r", "reported, sent")
+    assert out_of_list(play) == 0
+    (entry,) = world.load()
+    told = entry.open_question["question"]
+    assert told.startswith("Step 2 of 3 failed: exit status 3\nThis was before you changed it. The step said: Open the tap.\n$ echo")
+    assert "went dry" in told and not (world.bed / "by-hand").exists()
+    play = Play(world, size=(30, 90)).until("read").do("\r", ("Step 1 is kept, step 2 is new.", "Open it by hand.", "step 2 of 3"))
+    play.kill()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_change_of_a_later_step_keeps_what_is_done_and_its_value(world, tmp_path, monkeypatch, restart, replaced):  # noqa: F811
+    use = {"say": "Use it.", "run": 'echo "$PIN" >> used'}
+    steps(world, PIN, use, LAST)
+    if replaced:  # after an attempt that failed, a change makes a new request
+        entry = world.load()[0]
+        world.store.failed(entry, "It was dry.")
+    new = {"say": "Look at the pin.", "run": 'echo "new $PIN" >> looked'}
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, PIN, use, new))
+    works(play.press("\r"), 1).until("step 2 of 3", 'echo "4711"')
+    play.now().until(CHANGED, "step 2 of 3", 'echo "4711"')
+    play.do("\r", "This version is out of date")
+    assert not (world.bed / "used").exists()
+    if restart:
+        assert out(play) == 0
+        play = Play(world, size=(30, 90)).until("read").press("\r")
+    else:
+        play.do("v", "This is the new version.")
+    play.until("Step 1 is kept, step 3 is new.", "step 2 of 3", 'echo "4711"')
+    works(play, 2).until("step 3 of 3", 'echo "new 4711"')
+    assert (world.bed / "used").read_text() == "4711\n"
+    play.do("\r", "Enter it worked: done", "\r", "done, sent").press("q").end()
+    assert len(world.store.generations("water-the-herbs")) == 1 + replaced
+    assert ending(world)["state"] == "done" and (world.bed / "looked").read_text() == "new 4711\n"
+
+
+def test_a_value_that_looks_like_a_secret_is_kept_for_the_new_version_but_not_on_disk(world, tmp_path, monkeypatch):  # noqa: F811
+    give = {"say": "Read it.", "run": "echo key ghp_" + "a1B2" * 9, "gives": {"name": "KEY", "pattern": "key (.*)"}}
+    use = {"say": "Use it.", "run": 'printf %s "$KEY" | wc -c'}
+    steps(world, give, use, LAST)
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, give, use, {**LAST, "say": "Look at the left bed."}))
+    works(play.press("\r"), 1).until("step 2 of 3")
+    play.now().until(CHANGED).do("v", ("Step 1 is kept, step 3 is new.", "step 2 of 3", "Enter run"))
+    assert "a1B2a1B2" not in "".join(p.read_text() for p in world.store.state_dir.glob("steps-*"))
+    play.kill()
+
+
+def test_a_change_of_a_step_that_was_done_opens_it_and_what_follows(world, tmp_path, monkeypatch):  # noqa: F811
+    use = {"say": "Use it.", "run": 'echo "$PIN" >> used'}
+    steps(world, PIN, use, LAST)
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, PIN, {**use, "run": 'echo "again $PIN" >> used'}, LAST))
+    works(works(play.press("\r"), 1), 2).until("step 3 of 3")
+    play.now().until(CHANGED, "step 3 of 3")
+    play.do("v", ("Step 1 is kept, step 2 is new. You had done step 2; it is open again.", "step 2 of 3", 'echo "again 4711"', "Enter run"))
+    assert not (world.bed / "looked").exists() and (world.bed / "used").read_text() == "4711\n"
+    play.kill()
+
+
+def test_a_change_after_an_answer_leaves_the_answer_on_the_page(world, tmp_path, monkeypatch):  # noqa: F811
+    use = {"say": "Use it.", "run": "echo used"}
+    steps(world, PIN, use, LAST)
+    world.store.ask(world.load()[0], "Which tap?")
+    new = {"say": "Look at the left bed.", "run": "echo left"}
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: world.store.answer(world.store.load().entries[0], "The left one."),
+                     lambda: steps(world, PIN, use, new))
+    works(play.press("\r"), 1).until("No answer yet", "step 2 of 3")
+    play.now().until("There is a new answer", "| The left one.", "Enter run")
+    play.now().until(CHANGED, "| The left one.", "Which tap?", "step 2 of 3")
+    play.do("\r", "This version is out of date", "v", ("Step 1 is kept, step 3 is new.", "step 2 of 3", "Enter run"))
+    assert "used" not in play.seen.replace("echo used", "")
+    play.kill()
+
+
+def test_a_change_while_the_user_types_keeps_the_words(world, tmp_path, monkeypatch):  # noqa: F811
+    steps(world, PIN, OPEN, LAST)
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, PIN, {**OPEN, "say": "Open the left tap."}, LAST))
+    works(play.press("\r"), 1).until("step 2 of 3").do("a", "Your question", "Which of the", "> Which of the")
+    play.now()
+    time.sleep(1.2)
+    play.do(" two taps", "> Which of the two taps", "\r", (CHANGED, "Your words are kept", "step 2 of 3"))
+    play.do("a", "This version is out of date", "v", ("Step 1 is kept, step 2 is new.", "Open the left tap."))
+    play.do("a", "Which of the two taps", "\r", "asked, sent")
+    assert out_of_list(play) == 0
+    (entry,) = world.load()
+    assert len(entry.questions) == 1 and entry.questions[0]["question"].endswith("Which of the two taps")
+
+
+def test_a_failure_that_is_being_told_while_the_entry_changes_still_arrives(world, tmp_path, monkeypatch):  # noqa: F811
+    steps(world, {**OPEN, "run": "echo went dry; exit 3"})
+    play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, LAST))
+    play.do("\r", "Enter run", "\r", "Enter tell its author", "\r", ("Enter send", "r run again"))
+    play.now().until(CHANGED, "This was before you changed it.", "Enter send", "v show the new version", gone=("run again",))
+    play.do("x", "Your words", "It was dry.", "> It was dry.", "\r", "Remark: It was dry.", "\r", "reported, sent")
+    assert out_of_list(play) == 0
+    assert "Remark: It was dry.\nThis was before you changed it." in world.load()[0].open_question["question"]
+
+
+def out_of_list(play):
+    return play.press("q").end()
+
+
 def test_an_open_page_does_not_copy_what_its_author_has_changed(world, tmp_path):  # noqa: F811
     where, flag = {"host": "garden-pi", "directory": "-"}, tmp_path / "changed"
     with_commands(world, "tap --old", where=where)
@@ -622,8 +780,10 @@ def test_an_open_page_does_not_copy_what_its_author_has_changed(world, tmp_path)
 
     play = Play(world, before=before).until("read").do("\r", ("tap --old", "Enter copy"))
     flag.touch()
-    play.do("c", "This is the new version; nothing was recorded.")
+    play.do("c", ("since you opened this page", "tap --old", "Nothing was run, copied or recorded.", "v show the new version"))
+    play.do("c", "This version is out of date")
     assert play.screen.clipboard == []
+    play.do("v", ("This is the new version.", "tap --new"))
     play.do("c", "Copied")
     assert len(play.screen.clipboard) == 1
     play.press("q").until("q quit").press("q").end()

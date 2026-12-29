@@ -44,6 +44,7 @@ A key means the same on every page. The last row names those that matter most th
 | `m` | Not mine: leave it to its author. See below. |
 | `u` | Undo what you just did. On the page `o`: bring an entry back. |
 | `i` | All details, with the name of the entry and all that a command printed. |
+| `v` | After its author changed an open entry: show the new version. |
 | `o` | What is with agents, for later, or left the list in the last 7 days, by you or without you. |
 | `/` | Find an entry by its name or by words from its title. |
 | `q`, Esc | Back. On the list it ends the program. |
@@ -73,6 +74,9 @@ their place and number and new ones come last. While it is open the list reads i
   it. Only letters, digits and `. _ : / @ % + = , -` go in, and no `-` at the start, so a value
   cannot run as code. Any other value is shown, and you fill it in yourself with `c`.
 - Every command starts anew: a `cd` or `export` does not reach the next step.
+- If its author changes an entry that you have open, the page stays as it is and says so. Nothing of it runs or
+  is recorded any more, but a failure can still be reported, with the text of the old step. `v` shows the new
+  version. The steps before the first changed one stay done, with their values; from there on all is open.
 - Your place, the values and your notes are kept on this machine. A value that looks like a
   secret is not. If the terminal closes while a command runs, the step says that it may still be
   running, and Enter runs it a second time only when you press it twice.

@@ -403,6 +403,11 @@ def steps_digest(entry: Entry) -> str:
     return hashlib.sha256(json.dumps(entry.steps, sort_keys=True).encode()).hexdigest()
 
 
+def step_digests(entry: Entry) -> list[str]:
+    """One for each step, so that it is known later which of them its author left as they were."""
+    return [hashlib.sha256(json.dumps(step, sort_keys=True).encode()).hexdigest()[:32] for step in entry.steps]
+
+
 def request_id(repo: str, key: str, generation: int) -> str:
     """The stable identity: the same key always meets the same request."""
     number = int.from_bytes(hashlib.sha256(f"agentops-todo/{repo}/{key}/{generation}".encode()).digest(), "big")

@@ -16,7 +16,7 @@ from . import shell, text
 from .entry import NO_WAY_BACK, Entry
 from .pages import EntryView, Report
 from .screen import App, badge, bold, command_rows, foreign_rows, labelled, led, titled
-from .store import NOTES_ROOM, follow
+from .store import NOTES_ROOM, StoreError, follow
 from .text import quote
 
 UNSAFE = ("It has other characters than letters, digits and . _ : / @ % + = , - or starts with -. Such a value could run "
@@ -68,12 +68,20 @@ class Steps(EntryView):
     def __init__(self, app: App, entry: Entry) -> None:
         super().__init__(app, entry)
         self.state: dict[str, Any] = app.store.walk(entry)
+        self.kept = self.state.pop("kept", "")  # what stayed after a change by its author
         self.total = len(entry.steps)
         self.folder, self.no_folder = app.folder(entry)
         self.result: dict[str, Any] = {}
         self.sure = self.copied = False
         if self.state["at"] >= self.total and not self.has_check:
             self.state["at"] = self.total - 1
+
+    def inherit(self, values: dict[str, str]) -> None:
+        """Values of kept steps that the page before had and that are not written to disk, because they look like a secret."""
+        for number in self.state["done"]:
+            name = "$" + (self.entry.steps[number - 1].get("gives") or {}).get("name", "")
+            if name in values:
+                self.values.setdefault(name, values[name])
 
     # Where the user is
 
@@ -162,7 +170,8 @@ class Steps(EntryView):
     def body(self) -> list[str]:
         e, width, step = self.entry, self.width, self.step
         command, missing = self.command()
-        rows = [*(self.newest() if self.result and self.answered else []), *self.outcome()]
+        rows = [*map(bold, text.wrap(self.kept, width)), ""] if self.kept else []
+        rows += [*(self.newest() if self.result and self.answered else []), *self.outcome()]
         if not self.result:
             rows += self.news()
             if not self.state["done"] and not self.state["failed"] and self.at == 0 or self.total == 1:
@@ -266,6 +275,10 @@ class Steps(EntryView):
                 *([("r", again)] if can_run and mode not in ("run", "fill") else []),
                 *([] if command else [("d", "done, or how far")]), ("a", "ask"), ("i", "all details")]
 
+    def old_keys(self) -> list[tuple[str, str]]:
+        tell = [("Enter", "tell its author")] if self.mode() == "report" else [("x", "went wrong")] if self.result or self.told() else []
+        return [*tell, *super().old_keys()]
+
     def more(self) -> list[tuple[str, str]]:
         command = self.command()[0]
         can_run = bool(command and self.folder and not text.odd_characters(command))
@@ -324,13 +337,15 @@ class Steps(EntryView):
         self.moved()
 
     def moved(self) -> None:
-        self.result, self.sure, self.copied = {}, False, False
+        self.result, self.sure, self.copied, self.kept = {}, False, False, ""
         self.pager.top = 0
         self.save()
         self.touch()
 
     def advance(self, *, done: bool, failed: str = "") -> str | None:
         """Go on to the next step that is not done. `failed`: how the one failed that the user passes over."""
+        if self.app.newer(self.entry):  # it came while the user typed
+            raise StoreError("changed", "the entry changed")
         number, state = self.at + 1, {**self.state, "failed": dict(self.state["failed"])}
         state["done"] = sorted({*state["done"]} - {number} | ({number} if done else set()))
         state["failed"].pop(str(number), None)
@@ -514,7 +529,8 @@ class Steps(EntryView):
         if not output:
             return None
         head = f"{self.named_here()} failed"
-        if "\n" in output or shell.mask(output) != output or self.app.store.notes(self.entry) or len(output) > 1000:
+        if "\n" in output or shell.mask(output) != output or self.app.store.notes(self.entry) or len(output) > 1000 or (
+                self.app.newer(self.entry)):
             return self.sub(self.reporting(head, output))
         words = self.reporting(head, output).composed()
         return self.app.hold(self.entry, "reported", lambda e: self.app.store.ask(e, words), leaves=False,
@@ -524,7 +540,7 @@ class Steps(EntryView):
         return "The check" if self.is_check else f"Step {self.at + 1} of {self.total}"
 
     def reporting(self, head: str, output: str, **over: str) -> Report:
-        return Report(self.app, self.entry, head, output, f"{self.place()} went wrong", command=self.command()[0], **over)
+        return Report(self.app, self.entry, head, output, f"{self.place()} went wrong", command=self.command()[0], said=self.step["say"], **over)
 
     def report(self, failed: str = "") -> str | None:
         head = f"{self.named_here()} failed: {failed or self.result['failed']}"

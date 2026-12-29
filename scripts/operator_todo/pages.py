@@ -7,8 +7,8 @@ from typing import Any
 
 from . import settled, shell, text
 from .actions import ActionError, Outcome, Ready
-from .entry import NO_WAY_BACK, PARTLY, Entry, same_task
-from .screen import (App, Page, Pager, adopt, badge, bold, command_rows, dim, entry_head, entry_lines, unanswered,
+from .entry import NO_WAY_BACK, PARTLY, Entry
+from .screen import (CHANGED, App, Page, Pager, adopt, badge, bold, command_rows, dim, entry_head, entry_lines, unanswered,
                      labelled, led, left_rows, needs_person, outside_words, reach, running, titled)
 from .store import QUESTION, StoreError
 from .text import quote
@@ -28,6 +28,7 @@ KEYS = {
     "m": "not mine: leave it to its author",
     "u": "undo what you just did (10 seconds), or bring an entry back",
     "i": "all details",
+    "v": "show the new version, after its author changed it",
     "o": "what is with agents, for later, or left the list",
     "/": "find an entry",
     "?": "all keys",
@@ -39,12 +40,13 @@ WORDS = {
     "a": {"ask", "change it"},
     "d": {"done, or how far", "it worked", "it worked, next step", "it worked: done", "it worked: record the decision next"},
     "n": {"skip", "next step all the same", "finish all the same"},
-    "p": {"step before"}, "z": {"not now"}, "m": {"not mine"}, "u": {"undo", "bring it back"}, "i": {"all details"},
+    "p": {"step before"}, "z": {"not now"}, "m": {"not mine"}, "u": {"undo", "bring it back"}, "i": {"all details"}, "v": {"show the new version"},
     "o": {"with agents"}, "/": {"find"}, "?": {"keys", "more"}, "q": {"back", "quit"}}
+OUT_OF_DATE = "This version is out of date, so that key does nothing here. v shows the new one."
 OLD = {"h": "d", "s": "z"}  # still work, and name the new key
 GONE = {"w": "d", "e": "d", "t": "r", "g": "n", "l": "o", "f": "", "b": ""}
 ACTS = {"Enter": "enter", "c": "copy", "r": "run", "x": "wrong", "a": "ask", "d": "how_far", "n": "skip", "p": "before",
-        "z": "not_now", "m": "not_mine", "i": "details", "u": "undo"}
+        "z": "not_now", "m": "not_mine", "i": "details", "u": "undo", "v": "new_version"}
 
 
 def nothing(key: str, otherwise: str = "") -> str:
@@ -79,6 +81,7 @@ class View:
 
     def __init__(self, app: App, entry: Entry | None = None) -> None:
         self.app, self.entry, self.pager, self.message, self.since = app, entry, Pager(), "", 0.0
+        self.newer: Entry | None = None  # what its author has made of it since; the page stays as it is until `v`
 
     @property
     def width(self) -> int:
@@ -98,10 +101,37 @@ class View:
         return self.acts(key) and ACTS["Enter" if key == "enter" else key] in self.does() and not self.app.meant(self.since)
 
     def does(self) -> set[str]:
-        return {ACTS[k] for k, _ in [*self.keys(), *self.more()] if k in ACTS}
+        return {ACTS[k] for k, _ in self.offered() if k in ACTS}
 
-    def look(self) -> str | None:
-        return None
+    def offered(self) -> list[tuple[str, str]]:
+        """The keys that work now. Those of a version that is out of date run and record nothing."""
+        return [*self.old_keys(), ("v", "show the new version")] if self.newer else [*self.keys(), *self.more()]
+
+    def old_keys(self) -> list[tuple[str, str]]:
+        """What still works when its author has changed the entry."""
+        return []
+
+    def look(self) -> None:
+        """Follow what the server says about the entry while the page is open."""
+        newer = self.app.newer(self.entry) if self.entry else None
+        if newer is None:
+            return
+        if self.newer is None:
+            self.touch()
+            self.message = "Nothing was run, copied or recorded." if self.message == CHANGED else self.message
+        self.newer = newer
+
+    def notice(self) -> list[str]:
+        """The first thing on the page of an entry that has changed."""
+        if not self.newer or not self.entry:
+            return []
+        what = "The steps have changed" if self.newer.steps != self.entry.steps else "Its author has changed this entry"
+        kept = " Your words are kept: there, a offers them again." if self.app.unsent.get(self.newer.request_id) else ""
+        return [*map(bold, text.wrap(f"{what} since you opened this page. v shows the new version; until then nothing "
+                                     f"here runs or is recorded.{kept}", self.width)), ""]
+
+    def new_version(self) -> str:
+        return "changed"
 
     def head(self) -> list[str]:
         return [*titled(self.entry, "", self.width), ""] if self.entry else []
@@ -121,19 +151,23 @@ class View:
         return -1
 
     def page(self) -> Page:
-        return Page(self.head(), self.body(), [*self.keys(), *([("?", "more")] if self.more() else []), ("q", "back")],
+        keys = self.offered() if self.newer else [*self.keys(), *([("?", "more")] if self.more() else [])]
+        return Page([*self.head(), *self.notice()], self.body(), [*keys, ("q", "back")],
                     self.message, show=self.show())
 
     def press(self, key: str) -> str | None:
         if key == "back":
             return "back"
         if len(key) == 1 and key.isascii() and key.isdigit():
+            if self.newer:
+                self.message = OUT_OF_DATE
+                return None
             return self.digit(int(key))
         told = ""
         if key in OLD:
             told, key = nothing(key), OLD[key]
         name = "Enter" if key == "enter" else key
-        offered = [k for k, _ in [*self.keys(), *self.more()]]
+        offered = [k for k, _ in self.offered()]
         if name == "?":
             return self.sub(Help(self.app, {*offered, "?", "q"}))
         if name == "u" and name not in offered:
@@ -141,7 +175,7 @@ class View:
             self.message, self.app.message = self.app.message, ""
             return None
         if name not in offered:
-            self.message = self.why(name)
+            self.message = OUT_OF_DATE if self.newer and name in KEYS else self.why(name)
             return None
         result = getattr(self, ACTS[name])()
         self.message = self.message or told
@@ -170,6 +204,9 @@ class View:
         """Text of the user, as it will be kept: without what looks like a secret."""
         found = self.app.words(self.page, label, verb, self.pager, **over)
         self.touch()
+        if found and self.entry and (newer := self.app.newer(self.entry)):
+            self.app.unsent[newer.request_id] = found
+            raise StoreError("changed", "the entry changed")
         return shell.mask(found)
 
     def notes(self) -> list[str]:
@@ -234,15 +271,18 @@ class EntryView(View):
         if self.verdict.settled:
             self.touch()
 
-    def look(self) -> str | None:
-        """Follow what the server says about the entry while the page is open."""
+    def old_keys(self) -> list[tuple[str, str]]:
+        return [("i", "all details")]
+
+    def look(self) -> None:
+        super().look()
+        if self.newer:
+            return
         now = next((e for e in self.app.entries if e.key == self.entry.key), None)
         if now is None or now is self.entry or (now.request_id, now.revision) == (self.entry.request_id, self.entry.revision):
-            return None
-        if now.request_id == self.entry.request_id and now.revision < self.entry.revision:
-            return None
-        if now.request_id != self.entry.request_id or not same_task(self.entry, now):
-            return "changed"
+            return
+        if now.revision < self.entry.revision:
+            return
         if len(now.answers) > len(self.entry.answers):
             self.message = "There is a new answer, at the top of this page."
             self.pager.top, self.answered = 0, True
@@ -250,7 +290,6 @@ class EntryView(View):
         adopt(self.entry, now)
         self.entry.doubt = self.entry.doubt or doubt  # found by this page, so the server does not know it
         self.touch()  # what is under the finger may have moved
-        return None
 
     def still_needed(self) -> bool:
         """Wait for the look that began when the page opened. If the entry is settled, the page says so."""
@@ -509,6 +548,9 @@ class Action(EntryView):
         return [*([("Enter", first)] if first else []), *([("r", "run it all the same")] if self.is_settled and self.runs else []),
                 ("d", "done, or how far"), *self.common()]
 
+    def old_keys(self) -> list[tuple[str, str]]:
+        return [*([("Enter", "tell its author")] if self.result else []), *super().old_keys()]
+
     def why(self, key: str) -> str:
         if key == "Enter":
             return "Still reading what it does. A moment."
@@ -760,10 +802,10 @@ class Report(View):
     careful = True
 
     def __init__(self, app: App, entry: Entry, head: str, output: str, what: str, *, command: str = "",
-                 again: str = "", go_on: str = "") -> None:
+                 again: str = "", go_on: str = "", said: str = "") -> None:
         super().__init__(app, entry)
         self.first, self.output, self.what, self.command = head, output, what, command
-        self.again, self.go_on, self.remark = again, go_on, ""
+        self.again, self.go_on, self.remark, self.said = again, go_on, "", said
 
     def head(self) -> list[str]:
         return [*titled(self.entry, "this will be sent", self.width), bold(text.clip(self.what[0].upper() + self.what[1:], self.width))]
@@ -771,6 +813,8 @@ class Report(View):
     def composed(self) -> str:
         """Masked, and short enough. Of long output the end is kept, because it says most."""
         head = self.first + (f"\nRemark: {self.remark}" if self.remark else "")
+        if self.newer:  # it goes to the new version, where the old step is gone
+            head += "\nThis was before you changed it." + (f" The step said: {text.clip(' '.join(self.said.split()), 400)}" if self.said else "")
         head += "\n$ " + text.clip(self.command, 700) if self.command else ""
         words, output = shell.mask(head)[:1500], shell.mask(self.output)
         most = QUESTION - len(self.app.store.with_notes(self.entry, "", QUESTION))
@@ -792,6 +836,15 @@ class Report(View):
         return [("Enter", "send"), ("x", "in your words") if self.first else ("a", "change it"),
                 *([("r", self.again)] if self.again else []), *([("n", self.go_on)] if self.go_on else [])]
 
+    def old_keys(self) -> list[tuple[str, str]]:
+        """What went wrong can still be told. A question about what is no longer there is kept for the new version."""
+        return [("Enter", "send"), ("x", "in your words")] if self.first else []
+
+    def look(self) -> None:
+        super().look()
+        if self.newer and not self.first and self.output:
+            self.app.unsent[self.newer.request_id] = self.output
+
     def acts(self, key: str) -> bool:
         return super().acts(key) or key == "n"  # where it came from, n may finish the entry
 
@@ -801,7 +854,7 @@ class Report(View):
             self.message = "There is more: read on. Enter sends it when you have seen all of it."
             return None
         words = self.composed()
-        return self.app.hold(self.entry, "reported" if self.first else "asked", lambda e: self.app.store.ask(e, words),
+        return self.app.hold(self.newer or self.entry, "reported" if self.first else "asked", lambda e: self.app.store.ask(e, words),
                              leaves=False, typed=words)
 
     def wrong(self) -> None:

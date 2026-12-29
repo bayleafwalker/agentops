@@ -38,6 +38,7 @@ HOLD = 10.0  # seconds in which an act can be taken back before the server hears
 AGAIN = 20.0  # seconds after which the open list reads itself again
 SOON = 0.5  # seconds without a key, and since the page was drawn, before an Enter that runs or records counts
 HELD = 0.1  # seconds; a key that is held down comes again this soon
+CHANGED = "This entry changed since you read it. Nothing was run, copied or recorded; go back and look at it again."
 PAGE_KEYS = {"k": "up", "j": "down", " ": "page down", "left": "back", "esc": "back", "q": "back", "quit": "back",
              "backspace": "back"}
 
@@ -194,6 +195,13 @@ class App:
         if time.monotonic() - self._asked > AGAIN and self.read_at:
             self.read_again()
 
+    def newer(self, entry: Entry) -> Entry | None:
+        """The version that its author has made of this entry since the page was opened, if there is something else to do."""
+        now = next((e for e in self.entries if e.key == entry.key), entry)
+        if now.request_id == entry.request_id and (now.revision <= entry.revision or same_task(entry, now)):
+            return None
+        return now
+
     def closed_ones(self, found: list[tuple[Entry, str]] | None, error: BaseException | None) -> None:
         for entry, news in found or []:
             self.take_off(entry, news)
@@ -252,6 +260,10 @@ class App:
     def hold(self, entry: Entry, words: str, send: Callable[[Entry], None], *, leaves: bool = True, lost: str = "",
              typed: str = "") -> str:
         """Keep an act for a moment before the server hears of it. The list comes back with the next entry chosen."""
+        if newer := self.newer(entry):  # known to be out of date, so it is not even tried
+            if typed:
+                self.unsent[newer.request_id] = typed
+            raise StoreError("changed", "the entry changed")
         self.send_now([a for a in self.acts if a.entry.request_id == entry.request_id])
         places = self.visible()
         at = next((i for i, e in enumerate(places) if e.request_id == entry.request_id), 0)
@@ -500,16 +512,21 @@ class App:
     # Pages
 
     def open(self, entry: Entry) -> None:
-        """The page on which the user acts on it. If its author changes it meanwhile, the new one."""
-        from . import pages
+        """The page on which the user acts on it. If its author changes it meanwhile, the new one follows when the user wants it."""
+        from . import pages, walk
         self.chosen, told = entry.request_id, ""
+        values: dict[str, str] = {}
         while True:
             view = pages.view_for(self, entry)
             view.message = told
-            result = self.show(view)
-            if result == "changed":
-                entry = next((e for e in self.entries if e.key == entry.key), entry)
-                told = "It changed since you read it. This is the new version; nothing was recorded."
+            if values and isinstance(view, walk.Steps):
+                view.inherit(values)
+            result, values = self.show(view), {}
+            if result == "changed":  # the user asked for it
+                old, entry = entry, next((e for e in self.entries if e.key == entry.key), entry)
+                told, values = "This is the new version.", view.values if isinstance(view, walk.Steps) else {}
+                if (words := self.unsent.pop(old.request_id, "")):
+                    self.unsent.setdefault(entry.request_id, words)
             elif result == "turn":  # from the steps to the decision, or back
                 told = ""
             else:
@@ -556,7 +573,7 @@ class App:
                 continue
             except StoreError as exc:
                 if exc.code in ("changed", "revision-conflict", "request-not-open", "not-found"):
-                    view.message = "This entry changed since you read it. Nothing was run, copied or recorded; go back and look at it again."
+                    view.message = CHANGED
                     self.read_again()
                 else:
                     view.message = f"It could not be recorded: {text.clean(exc)}"
@@ -575,13 +592,14 @@ class App:
         typed, last, since = Field(label, start, paste=paste), "", 0.0
         while True:
             self.tick()
+            self.keep_up()
             under = page()
             under.field, under.message = typed, message
             under.keys = [("Enter", verb), ("Esc", "back")]
             self.paint(under, pager)
             since = since or time.monotonic()
             try:
-                key = self.term.key(self.wait())
+                key = self.term.key(self.wait(reading=True))
             except KeyboardInterrupt:  # here it only ends the typing
                 return ""
             if key == "tick":

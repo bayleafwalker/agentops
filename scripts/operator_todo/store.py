@@ -168,6 +168,32 @@ def _all_notes(walk: dict[str, Any]) -> str:
     return "; ".join(_noted(walk))
 
 
+def _steps(numbers: list[int]) -> str:
+    *most, last = map(str, numbers)
+    return f"steps {', '.join(most)} and {last}" if most else f"step {last}"
+
+
+def _carried(walk: dict[str, Any], same: int, before: int, entry: Entry) -> dict[str, Any]:
+    """The place in the steps after a change by their author. The first `same` steps are as they were, and what the user
+    did there stays with its values; from the first changed one on all is open. `kept` says so in words."""
+    total, last, running = len(entry.steps), walk.get("last") or {}, walk["running"]
+    given = {"$" + s["gives"]["name"] for s in entry.steps[:same] if s.get("gives")}
+    kept, lost = [n for n in walk["done"] if n <= same], [n for n in walk["done"] if same < n <= total]
+    words = f"{_steps(kept).capitalize()} {'are' if len(kept) > 1 else 'is'} kept" if kept else ""
+    if same < total:
+        words += f", step {same + 1} is new." if kept else f"Step {same + 1} is new."
+    else:
+        words += (", and what came after is gone." if before > total else ".") if kept else ""
+    if lost:
+        words += f" You had done {_steps(lost)}; {'they are' if len(lost) > 1 else 'it is'} open again."
+    return {"at": min(walk["at"], same), "done": kept, "values": {k: v for k, v in walk["values"].items() if k in given},
+            "failed": {n: how for n, how in walk["failed"].items() if int(n) <= same},
+            "running": running if running and running["step"] <= same else None,
+            **({"last": last} if type(last.get("step")) is int and last["step"] <= same else {}),
+            **({"ran": ran} if (ran := [n for n in walk.get("ran", []) if n <= same]) else {}),
+            **({"kept": words} if words and begun(walk) else {})}
+
+
 def follow(entry: Entry, walk: dict[str, Any]) -> None:
     entry.at_step, entry.begun = walk["at"], begun(walk)
 
@@ -179,6 +205,7 @@ class Store:
         base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
         self.state_dir = state_dir or Path(base) / "agentops" / "todo"
         self.told: Callable[[], None] = lambda: None  # called after something came of an entry
+        self._gave_way: dict[str, bool] = {}  # requests that are over, and whether their author replaced them
         self._over: dict[str, list[str]] = {}  # what was recorded at requests that a later one follows
         self.quiet = False  # while the copy is read: nothing may ask the server
         self._raw: dict[str, dict[str, Any]] = {}  # the open requests as last read, with their history
@@ -642,6 +669,31 @@ class Store:
                                       if NOTES in words and REPLACED not in words.partition(NOTES)[0]]
         return self._over[request_id]
 
+    def _replaced(self, entry: Entry) -> dict[str, Any]:
+        """The place that was kept at the request before this one, if its author only replaced it."""
+        ids = []
+        for generation in range(1, 200):
+            request_id = entries.request_id(self.repo, entry.key, generation)
+            if request_id == entry.request_id:
+                break
+            ids.append(request_id)
+        else:
+            return {}
+        place = next((n for n in range(len(ids) - 1, -1, -1) if self._steps_file(ids[n]).exists()), -1)
+        if place < 0 or self.quiet:
+            return {}
+        try:
+            for request_id in ids[place:]:
+                if request_id not in self._gave_way:
+                    self._gave_way[request_id] = any(
+                        REPLACED in str(value).partition(NOTES)[0] for event in self._events(request_id)
+                        for value in (event.get("details") or {}).values())
+            if all(self._gave_way[request_id] for request_id in ids[place:]):
+                return dict(json.loads(self._steps_file(ids[place]).read_text(encoding="utf-8")))
+        except (StoreError, OSError, ValueError, TypeError):
+            pass
+        return {}
+
     def walk(self, entry: Entry) -> dict[str, Any]:
         """The next step (from 0), the numbers of the steps that are done, and the values found so far.
 
@@ -649,31 +701,38 @@ class Store:
         `ran` and `notes`, if any: the steps whose command ran from here, and what the user noted at a step.
         `earlier`: the notes at steps that its author has changed since. `last`: the step that was copied or run last
         and of which the user did not say how it went, as `step`, `how`, `at` and for one that ran `code` and `good`.
+        `kept`: after a change by its author, in words, what stayed. It is there until the place is saved again.
         """
-        earlier = ""
+        earlier, own = "", True
         try:
             try:
                 saved = self._walk_file(entry).read_text(encoding="utf-8")
             except FileNotFoundError:
-                earlier = self._before(entry)
-                raise
-            doc = json.loads(saved)
-            earlier = str(doc.get("earlier") or "")
-            if doc["steps"] != entries.steps_digest(entry):
-                earlier = _all_notes(doc)
-            if (doc["steps"] == entries.steps_digest(entry) and type(doc["at"]) is int
-                    and 0 <= doc["at"] <= len(entry.steps) and all(type(n) is int for n in doc["done"])
+                earlier, own = self._before(entry), False
+                if not (doc := self._replaced(entry)):
+                    raise
+            else:
+                doc = json.loads(saved)
+                earlier = str(doc.get("earlier") or "") if doc["steps"] == entries.steps_digest(entry) else _all_notes(doc)
+            changed, each = doc["steps"] != entries.steps_digest(entry), doc.get("each") or []
+            if ((not changed or each) and type(doc["at"]) is int
+                    and 0 <= doc["at"] <= (len(each) if changed else len(entry.steps)) and all(type(n) is int for n in doc["done"])
                     and all(isinstance(v, str) for v in doc["values"].values())):
                 failed = {str(int(n)): str(how) for n, how in doc.get("failed", {}).items()}
                 running = doc.get("running")
                 if running:
                     running = {"step": int(running["step"]), "at": text.stamp(text.parse_time(running["at"]))}
-                return {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
+                found = {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
                         "running": running or None,
                         **({"earlier": earlier} if earlier else {}),
                         **({"last": doc["last"]} if isinstance(doc.get("last"), dict) else {}),
                         **({"ran": sorted({int(n) for n in doc["ran"]})} if doc.get("ran") else {}),
                         **({"notes": {str(int(n)): str(note) for n, note in doc["notes"].items()}} if doc.get("notes") else {})}
+                if own and not changed:
+                    return found
+                same = next((n for n, (old, new) in enumerate(zip(each, entries.step_digests(entry))) if old != new),
+                            min(len(each), len(entry.steps)))
+                return {**_carried(found, same, len(each), entry), **({"earlier": earlier} if earlier else {})}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return {**_nowhere(), **({"earlier": earlier} if earlier else {})}
@@ -694,9 +753,10 @@ class Store:
 
     def save_walk(self, entry: Entry, state: dict[str, Any]) -> None:
         # A value that looks like a secret is asked for again instead of being kept.
-        state = {k: v for k, v in state.items() if v or k not in ("ran", "notes", "earlier", "last")}
+        state = {k: v for k, v in state.items() if k != "kept" and (v or k not in ("ran", "notes", "earlier", "last"))}
         kept = {k: v for k, v in state["values"].items() if shell.mask(f"{k[1:]}={v}") == f"{k[1:]}={v}"}
-        self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry)})
+        self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry),
+                                            "each": entries.step_digests(entry)})
 
     def forget_walk(self, entry: Entry) -> None:
         try:
