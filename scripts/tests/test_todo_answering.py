@@ -446,6 +446,27 @@ def test_corrected_steps_go_the_way_of_an_author_and_say_so(ear):
     assert len(reply.corrected(long)) <= 300 and reply.corrected(long).endswith("two.")
 
 
+def test_an_outage_in_the_middle_of_a_correction_does_not_lose_the_entry(ear, monkeypatch):
+    ear.store.session = SESSION
+    ear.add(**STEPS, key="cut-the-roses")
+    links = next(e for e in ear.load() if e.key == "cut-the-roses").links
+    better = [{"say": "Unlock and open the tap.", "run": "./tap open --unlock", "expect": "Water.", "if_wrong": "No water."}]
+    ear.does["claude"] = {**GOOD, "steps": better}
+    ear.ask(key="cut-the-roses")
+    ears, real, down = ear.listener(), Store._publish, []
+
+    def publish(self, *args, **over):
+        if len(down) < 2:
+            down.append(1)
+            raise Unreachable("x")
+        return real(self, *args, **over)
+    monkeypatch.setattr(Store, "_publish", publish)
+    settle(ears)
+    (entry,) = [e for e in ear.load() if e.key == "cut-the-roses"]
+    assert entry.steps == better and [d["session_id"] for d in entry.links] == [d["session_id"] for d in links] == [SESSION]
+    assert "the answering agent" in str(entry.author)
+
+
 def test_the_timer_names_its_own_way_back_and_stops_what_runs(monkeypatch, tmp_path):
     called = []
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))

@@ -166,6 +166,7 @@ class Store:
         base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
         self.state_dir = state_dir or Path(base) / "agentops" / "todo"
         self.told: Callable[[], None] = lambda: None  # called after something came of an entry
+        self.who: dict[str, str] | None = None  # who writes, where the surroundings do not tell
         self._over: dict[str, list[str]] = {}  # what was recorded at requests that a later one follows
 
     # Reading
@@ -486,7 +487,7 @@ class Store:
             if end["state"] != "withdrawn" and not again:
                 raise StoreError("closed-by-user", f"this was already closed ({end['state']}: {end['note']}). "
                                                    "Add it again only with a new reason, using --again")
-        mine = {**origin.me(), "at": text.stamp(text.now())}
+        mine = {**(self.who or origin.me()), "at": text.stamp(text.now())}
         if not history or history[-1]["state"] != "open":
             entry.author = {"added": mine}
             self._publish(entry, len(history) + 1)

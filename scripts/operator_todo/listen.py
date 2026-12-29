@@ -216,6 +216,7 @@ class Listener:
         self.store, self.config, self.settings, self.say = store, config, settings, say
         self.ways = kinds(settings) if ways is None else ways
         self.allowance = allowance
+        store.who = {"agent": "the answering agent", "session": "answering"}
         self.diary = store.state_dir / "answering.jsonl"
         self.quiet: dict[str, int] = {}  # requests without an open question, with the revision that was seen
         self.blocked: dict[str, tuple[datetime, str]] = {}  # kinds that said that they cannot now
@@ -452,16 +453,23 @@ class Listener:
         raise Failed("the entry kept changing")
 
     def _correct(self, entry: Entry, better: Entry, clean: dict[str, Any]) -> bool:
-        try:
-            now = self.store.reload(entry)
-            if now.state != "open" or now.open_question or now.steps != entry.steps:
-                return False
-            self.store.put(better, reply.corrected(clean))
-            return True
-        except Unreachable:
-            raise
-        except StoreError:  # the answer stands; the steps stay as they were
-            return False
+        """Replace the steps. Changed steps are a new request, so between taking the old one off and adding the new
+        one a failure must not end it: then the entry would be gone from the user's list."""
+        begun = False
+        for attempt in range(6):
+            try:
+                if attempt:
+                    time.sleep(5 * attempt)
+                if not begun:
+                    now = self.store.reload(entry)
+                    if now.state != "open" or now.open_question or now.steps != entry.steps:
+                        return False
+                    better.links, begun = now.links, True
+                self.store.put(better, reply.corrected(clean))
+                return True
+            except StoreError as exc:
+                self.say(f"{entry.key}: the steps are not corrected yet: {text.clean(exc)}")
+        return False
 
     def _after(self, entry: Entry, mark: str, tries: int, why: str) -> None:
         """Free the question for the next attempt, or say plainly that there is no answer."""
