@@ -655,7 +655,7 @@ def test_a_failure_stays_on_the_page_and_can_be_told_after_a_change(world, tmp_p
     new = {"say": "Open it by hand.", "run": "touch by-hand"}
     play = meanwhile(world, tmp_path, monkeypatch, lambda: steps(world, PIN, new, LAST))
     works(play.press("\r"), 1).until("step 2 of 3").do("\r", ("It went wrong: exit status 3", "Enter tell its author"))
-    play.now().until(CHANGED, "It went wrong: exit status 3", "| went dry", "Enter tell its author", "v show the new version")
+    play.now().until(CHANGED, "What the command printed leaves the page then.", "It went wrong: exit status 3", "| went dry", "Enter tell its author", "v show the new version")
     assert "Open it by hand." not in play.screen.text and "by-hand" not in play.seen
     for key in "rnpdc":
         play.do(key, "This version is out of date")

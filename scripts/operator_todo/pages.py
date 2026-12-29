@@ -127,6 +127,7 @@ class View:
             return []
         what = "The steps have changed" if self.newer.steps != self.entry.steps else "Its author has changed this entry"
         kept = " Your words are kept: there, a offers them again." if self.app.unsent.get(self.newer.request_id) else ""
+        kept += " What the command printed leaves the page then." if getattr(self, "result", None) else ""
         return [*map(bold, text.wrap(f"{what} since you opened this page. v shows the new version; until then nothing "
                                      f"here runs or is recorded.{kept}", self.width)), ""]
 
