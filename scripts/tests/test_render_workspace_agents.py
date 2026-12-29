@@ -152,7 +152,7 @@ def test_workspace_source_carries_the_forge_rules_that_the_live_file_lost() -> N
     [
         "git.apps.kotona.app",
         "forgejo-ssh.apps.kotona.app:2222",
-        "410 Gone",
+        "credctl forge OPERATION",
         "vuo_operator_",
         "`.claude/gates.json`",
     ],

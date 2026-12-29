@@ -51,7 +51,17 @@ SCHEMA = "agentops-branches/v1"
 IDLE_DAYS, DECIDE_DAYS = 3, 14
 KEEP_COPIES, KEEP_COPY_DAYS = 6, 30  # a copy goes when it is neither among the last 6 nor this young
 DAY = 86400
-TOKEN = Path.home() / ".config/forgejo/workstation-scope-token"
+# One credential for a repository and all its pull requests: the broker makes one per call. It gets
+# to curl by its input, so that it is in no command line.
+FORGEJO_READ = r"""set -euo pipefail
+ask() { printf 'header = "Authorization: token %s"\n' "$FJ_TOKEN" | curl -sfS -m 40 -K - "$1"; }
+ask "$1"
+for ((page = 1; page <= 400; page++)); do
+  rows=$(ask "$1/pulls?state=all&limit=50&page=$page")
+  if [[ $rows == "[]" ]]; then exit 0; fi
+  printf '\n%s' "$rows"
+done
+echo "more than 20000 pull requests" >&2; exit 1"""
 HOST_PID_NAMESPACE = "pid:[4026531836]"  # PROC_PID_INIT_INO; in any other one /proc hides programs
 LONG_LIVED = {"main", "master", "develop", "gh-pages", "production", "staging", "release"}
 # Ignored files that a removal may delete: caches wherever they are, build output only as a whole folder.
@@ -70,6 +80,10 @@ TIMER = UserTimer(
 
 class Problem(Exception):
     """Something could not be read or done; the text goes in the report."""
+
+
+class NotServed(Problem):
+    """The broker does not serve this repository. That is a setting, so it is told but not a failure."""
 
 
 def state_dir() -> Path:
@@ -94,7 +108,8 @@ def without_credentials(text: str) -> str:
 
 def answer(done: subprocess.CompletedProcess, what: str) -> str:
     if done.returncode:
-        said = (done.stderr.strip().splitlines() or ["no message"])[-1]
+        lines = [line for line in done.stderr.splitlines() if line.strip() and not line.startswith("  fix: ")]
+        said = (lines or ["no message"])[-1]  # credctl puts its advice below what went wrong
         raise Problem(f"{what} failed: {without_credentials(said)[:200]}")
     return done.stdout
 
@@ -119,14 +134,16 @@ class Forge:
     pulls: list[dict]  # number, state (open, merged, closed), branch, base
 
 
-def forgejo(path: str) -> object:
-    try:
-        token = TOKEN.read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise Problem(f"the Forgejo token could not be read ({exc.strerror})") from None
+def forgejo(slug: str) -> tuple[dict, list[dict]]:
+    """The repository and all its pull requests, read with a credential of the broker's."""
     web = os.environ.get("AGENTOPS_FORGEJO_URL", ci_wake.FORGEJO_URL).rstrip("/")
-    return json.loads(answer(run(["curl", "-sfS", "-m", "40", "-K", "-", f"{web}/api/v1/repos/{path}"],
-                                 f'header = "Authorization: token {token}"\n'), "the Forgejo request"))
+    done = run(["credctl", "exec", "repo.read", "--repository", f"forgejo:{slug}", "--", "bash", "-c",
+                FORGEJO_READ, "_", f"{web}/api/v1/repos/{slug}"], timeout=170)
+    if done.returncode and (no := re.search(r".*(?:repository-unregistered|integration-unconfigured).*", done.stderr)):
+        raise NotServed(without_credentials(no.group())[:200])
+    # Not splitlines(): that also splits at characters which JSON allows in a title.
+    info, *pages = [json.loads(line) for line in answer(done, "the Forgejo request").split("\n") if line.strip()]
+    return info, [row for page in pages for row in page]
 
 
 def ask_forge(url: str) -> Forge | None:
@@ -141,13 +158,10 @@ def ask_forge(url: str) -> Forge | None:
                      [dict(number=r["number"], state=r["state"].lower(), branch=r["headRefName"], base=r["baseRefName"])
                       for r in rows])
     if kind == "forgejo":
-        info, pulls, page = forgejo(slug), [], 1
-        while rows := forgejo(f"{slug}/pulls?state=all&limit=50&page={page}"):
-            pulls += [dict(number=r["number"], state="merged" if r["merged"] else r["state"], branch=r["head"]["ref"],
-                           base=r["base"]["ref"]) for r in rows]
-            page += 1
-        return Forge(info["permissions"]["admin"] and not info["archived"],
-                     info["default_delete_branch_after_merge"], pulls)
+        info, rows = forgejo(slug)
+        return Forge(info["permissions"]["admin"] and not info["archived"], info["default_delete_branch_after_merge"],
+                     [dict(number=r["number"], state="merged" if r["merged"] else r["state"], branch=r["head"]["ref"],
+                           base=r["base"]["ref"]) for r in rows])
     return None
 
 
@@ -306,6 +320,7 @@ class Report:
     kept: Counter = field(default_factory=Counter)  # in main, but not removable now: reason -> number
     decide: list[dict] = field(default_factory=list)
     leaves_merged: bool = False  # the forge does not delete a branch after merging it
+    not_served: bool = False  # the broker gives no access to its pull requests
 
 
 def log_of(file: Path | str) -> tuple[float, set[str]]:
@@ -444,6 +459,8 @@ def look(repo: Path, around: Around) -> Report:
             forge = ask_forge(url)
             if not forge:
                 report.problems.append("origin is on no known forge: its pull requests and open branches are not judged")
+        except NotServed:
+            report.not_served = True
         except (Problem, ValueError, KeyError, TypeError) as exc:
             report.problems.append(f"pull requests could not be read, so open branches are not judged ({exc})")
         main = server.heads[server.main]
@@ -552,6 +569,8 @@ def look(repo: Path, around: Around) -> Report:
             if pulls_known and name not in open_heads:
                 undecided(name, kind, made[tip], [f"pull request #{closed[name]} was closed without merging"]
                           if name in closed else [], tip=tip)
+        elif not pulls_known:
+            report.kept["its pull requests could not be read"] += 1
         elif name in needed:
             report.kept["an open pull request needs it"] += 1
         elif kind == "local" and name in busy:
@@ -727,6 +746,9 @@ def render(doc: dict) -> str:
                      + ", ".join(f"{text} {n}" for text, n in kept.most_common()) + ")")
     if broken:
         lines += ["", "COULD NOT BE READ OR DONE", *(f"  {repo}  {text}" for repo, text in broken)]
+    if closed := [r["repo"] for r in repos if r.get("not_served")]:
+        lines += ["", "THE BROKER DOES NOT SERVE THESE (pull requests not read, open branches not judged)",
+                  "  " + ", ".join(closed)]
     if leaves := [r["repo"] for r in repos if r["leaves_merged"]]:
         lines += ["", "THE FORGE KEEPS MERGED BRANCHES (switch on deletion after merging)", "  " + ", ".join(leaves)]
     lines += ["", f"NEEDS A DECISION (land it, finish it or drop it): {sum(len(r['decide']) for r in repos)}"]

@@ -480,7 +480,7 @@ def test_stale_partial_line_needs_attention(env):
 # --- protected default branch: landing through a PR ---------------------------
 #
 # The bare remote gets a pre-receive hook that refuses main with Forgejo's
-# message. fj, gh and credctl are PATH stubs (one script, dispatching on its
+# message. gh and credctl are PATH stubs (one script, dispatching on its
 # name) sharing a JSON state file with the fake Forgejo API: open PRs, the CI
 # state of every head and whether a merge is refused. A merge fast-forwards the
 # bare remote's main with update-ref, the way the forge would.
@@ -506,7 +506,7 @@ def do_merge(pr, sha):
         return False
     subprocess.run(["git", "-C", remote, "update-ref", "refs/heads/main", sha, main], check=True)
     pr["state"] = "merged"; save(); return True
-if args[:2] == ["pr", "create"]:
+if args[:2] == ["pr", "create"] or args[:2] == ["forge", "pr.create"]:
     num = len(state["prs"]) + 1
     state["prs"].append({"number": num, "branch": opt("--head"), "base": opt("--base"),
                          "state": "open", "created": state.get("created", __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
@@ -514,6 +514,10 @@ if args[:2] == ["pr", "create"]:
     save(); print(state["prs"][-1]["url"]); sys.exit(0)
 if args[:2] == ["pr", "close"]:
     find(args[2].split("#")[-1])["state"] = "closed"; save(); sys.exit(0)
+if args[:2] == ["forge", "pr.comment"]:
+    sys.exit(0)
+if args[:2] == ["forge", "pr.edit"] and opt("--state") == "closed":
+    find(opt("--number"))["state"] = "closed"; save(); sys.exit(0)
 if tool == "credctl" and args[0] == "merge":
     ok = do_merge(find(opt("--pr")), opt("--head-sha"))
     print(json.dumps({"merged": ok, "reason": "" if ok else "refused"}))
@@ -562,7 +566,7 @@ def forge(env, monkeypatch):
     bindir.mkdir()
     (bindir / "stub").write_text(STUB)
     (bindir / "stub").chmod(0o755)
-    for name in ("fj", "gh", "credctl"):
+    for name in ("gh", "credctl"):
         (bindir / name).symlink_to(bindir / "stub")
     state = tmp / "forge.json"
     state.write_text(json.dumps({"prs": [], "ci": "pending"}))
@@ -607,6 +611,9 @@ def forge(env, monkeypatch):
             rows = [json.loads(line) for line in log.read_text().splitlines()]
             return [r for r in rows if tool is None or r[0] == tool]
 
+        def merges(self):
+            return [r for r in self.calls("credctl") if r[1] == "merge"]
+
         branch = staticmethod(branch_head)
 
         def github(self):
@@ -634,10 +641,10 @@ def test_protected_rejection_pushes_branch_and_opens_pr(env, forge):
     head = git(env["work"], "rev-parse", "HEAD")
     assert forge.branch(TODAY_BRANCH) == head == res["commit"]
     assert remote_head(env) == main_before  # nothing bypassed protection
-    create = forge.calls("fj")[0]
-    assert create[:6] == ["fj", "pr", "create", "--repo", "owner/work", "--base"]
+    create = forge.calls("credctl")[0]
+    assert create[:5] == ["credctl", "forge", "pr.create", "forgejo:owner/work", "--base"]
     assert "--head" in create and TODAY_BRANCH in create
-    assert forge.calls("credctl") == []
+    assert forge.merges() == []
     assert summary["prs"] == [{"repo": "work", "url": res["pr_url"], "state": "opened",
                                "action": "pr-open", "reason": "ci-pending"}]
 
@@ -647,14 +654,14 @@ def test_protected_ci_pending_leaves_pr_then_green_merges_and_fast_forwards(env,
     run(env, "--ci-wait", "0")
     rc, results, _ = run(env, "--ci-wait", "0")  # still pending: left alone, not reopened
     assert rc == 0 and results[0]["action"] == "pr-open" and results[0]["pr_state"] == "open"
-    assert len([c for c in forge.calls("fj") if c[1:3] == ["pr", "create"]]) == 1
+    assert len([c for c in forge.calls("credctl") if c[1:3] == ["forge", "pr.create"]]) == 1
     forge.set(ci="success")
     head = git(env["work"], "rev-parse", "HEAD")
     rc, results, _ = run(env, "--ci-wait", "0")
     res = results[0]
     assert rc == 0, res
     assert (res["action"], res["pr_state"], res["commit"]) == ("merged", "merged", head)
-    assert forge.calls("credctl") == [[
+    assert forge.merges() == [[
         "credctl", "merge", "--repository", "forgejo:owner/work", "--pr", "1",
         "--head-sha", head, "--style", "fast-forward-only", "--forgejo-url", "https://forge.test"]]
     assert remote_head(env) == head
@@ -725,7 +732,7 @@ def test_protected_non_shard_diff_needs_operator(env, forge, monkeypatch):
     res = results[0]
     assert rc == 1 and res["reason"] == "needs-operator", res
     assert "code.py" in res["detail"] and res["pr_url"]
-    assert forge.calls("credctl") == []
+    assert forge.merges() == []
     assert summary["attention"] == ["work"]
 
 
@@ -738,7 +745,7 @@ def test_protected_rewritten_shard_in_pr_needs_operator(env, forge, monkeypatch)
     res = results[0]
     assert rc == 1 and res["reason"] == "needs-operator", res
     assert "rewritten" in res["detail"] or "line 1" in res["detail"]
-    assert forge.calls("credctl") == []
+    assert forge.merges() == []
 
 
 def test_protected_merge_refused_needs_operator(env, forge):
@@ -759,7 +766,7 @@ def test_protected_ci_failure_needs_operator(env, forge):
     rc, results, _ = run(env, "--ci-wait", "0")
     assert rc == 1 and results[0]["reason"] == "needs-operator"
     assert "ci / test=failure" in results[0]["detail"]
-    assert forge.calls("credctl") == []
+    assert forge.merges() == []
 
 
 def test_protected_pr_pending_for_a_day_needs_attention(env, forge):

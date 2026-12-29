@@ -56,7 +56,7 @@
     },
     {
       "step": 3,
-      "command": "fj pr merge <PR number printed in step 2> -M fast-forward-only",
+      "command": "credctl merge --repository forgejo:bayleaf/vuoro-cloud --pr <PR number printed in step 2> --head-sha <head of that PR> --style fast-forward-only --forgejo-url https://git.apps.kotona.app",
       "expected": "PR merged fast-forward, signature kept",
       "exact": false
     },
@@ -68,7 +68,7 @@
     },
     {
       "step": 5,
-      "command": "fj actions tasks --repo bayleaf/vuoro-cloud --host git.apps.kotona.app",
+      "command": "credctl forge actions.runs forgejo:bayleaf/vuoro-cloud",
       "expected": "promote-deployment run for v0.1.0-poc.82 succeeds",
       "exact": true
     }

@@ -1,27 +1,16 @@
 ---
 name: cred-broker
-description: Use when a task needs Forgejo or GitHub API access, a git push to git.apps.kotona.app over HTTPS, or a protected-branch merge. Mint a short-lived brokered credential instead of looking for a token file. Also covers setting the broker up when it is missing and diagnosing it when it fails.
+description: Use when a task needs something done at Forgejo (repositories, issues, pull requests, mirrors, tokens, Actions), Forgejo or GitHub API access, a git push to git.apps.kotona.app over HTTPS, or a protected-branch merge. Let the broker do it, or mint a short-lived credential, instead of looking for a token file. Also covers setting the broker up when it is missing and diagnosing it when it fails.
 ---
 
 ## Goal
 
-Obtain a scoped, short-lived credential from cred-broker for exactly one
-repository and one capability, instead of reading a long-lived token from disk.
+Have the broker do it (`credctl forge`), or obtain a scoped, short-lived credential
+for exactly one repository and one capability. Do not read a long-lived token from disk.
 
-On the workstation the broker is the preferred path, not the only one. This
-paragraph previously claimed the machine had no Forgejo API token at all —
-that `~/.local/share/forgejo-cli/keys.json`,
-`~/.config/forgejo/workstation-scope-token` and `~/.config/forgejo/admin-token`
-were all absent. Re-probed on 2026-09-12: all three exist (created 2026-08-11
-to 2026-08-13, so they predated the claim), and the scope token answers
-`GET /api/v1/user` with 200. The claim was a sandboxed probe's empty output
-read as absence — the exact failure mode this workspace documents elsewhere.
-
-Prefer the broker anyway: its credentials are short-lived and scoped to one
-repository and one capability, where the token files are long-lived and broad,
-and `admin-token` is break-glass. But do not plan around "no token exists".
-Confirm current state with the session-start hook's probed inventory rather
-than with this paragraph.
+Token files of `fj` and in `~/.config/forgejo/` can still exist. They are being
+retired: do not use them, and do not build on them. If the broker refuses something
+that the work needs, say what it refused.
 
 ## Inputs
 
@@ -49,14 +38,31 @@ than with this paragraph.
    and retry. If a unit is present but not loaded, run `daemon-reload`. Only a
    verified absent unit needs the runbook's timer installation steps.
 
-2. Mint for one command. The child gets `FJ_TOKEN`; nothing is written to disk:
+2. For anything at Forgejo, look here first. No token reaches you:
+   ```bash
+   credctl forge --help                                  # every operation, and which need a signature
+   credctl forge pr.create forgejo:bayleaf/<repo> --head <branch> --title "..." --body-file body.md
+   credctl forge pr.show forgejo:bayleaf/<repo> --number N        # with the CI status of its head
+   credctl forge issue.list forgejo:bayleaf/<repo>
+   credctl forge repo.create forgejo:bayleaf/<new> --description "..." --wait
+   credctl forge actions.runs forgejo:bayleaf/<repo>              # each run has an "id": that is the ID below
+   credctl forge actions.jobs forgejo:bayleaf/<repo> --run ID     # each job has an "id" too
+   credctl forge actions.log forgejo:bayleaf/<repo> --job ID --output job.log
+   ```
+   `--explain` at the end says whether it is allowed and changes nothing. Exit code 3
+   with `approval-required` prints the `credctl approve` command: signing is the owner's
+   act; repeat the request with `--step-up-decision-id` afterwards. Exit code 5 means that
+   nobody saw the answer: look before repeating. Merging is `credctl merge`.
+
+   For another program that needs a token, mint for one command. The child gets
+   `FJ_TOKEN`; nothing is written to disk:
    ```bash
    credctl exec repo.write --repository forgejo:bayleaf/<repo> -- <command>
    ```
    To evaluate policy without minting anything, `credctl explain` takes the same
    arguments.
 
-3. For git over HTTPS, **both** settings are required:
+3. For git over HTTPS, the workstation's Git configuration has the helper. Elsewhere, **both** settings are required:
    ```bash
    git -c credential.useHttpPath=true \
        -c 'credential.helper=!credctl git-credential --capability repo.write' \
@@ -77,8 +83,8 @@ than with this paragraph.
 ## Capabilities
 
 `repo.read`, `repo.write`, `pr.merge` on forgejo repositories; `pr.manage` also
-on github. A capability no binding grants for that repository is denied — that
-is policy working, not an outage. Policy lives in
+on github. Each `credctl forge` operation has a grant of its own. What no binding
+grants for that repository is denied — that is policy working, not an outage. Policy lives in
 `appservice/clusters/main/kubernetes/apps/cred-broker/app/config.yaml`; a new
 grant needs a binding, an `allow_authority_gap` flag for forgejo, and an
 Authorized Integration audience.
@@ -93,6 +99,7 @@ Each of these reads as something other than what it is.
 | `broker client unavailable: broker server CA bundle is not readable` | a broken identity | `server-ca.crt` missing; run the renewal, which installs it on every run |
 | `required command not found: openssl` | a broker problem | a host package gap; `gitops-nixos` `modules/system/devtools.nix` |
 | `identity directory must be a non-symlink directory` | corruption | the directory does not exist; `mkdir -p` then `chmod 700` (the renewal requires 0700 even though commissioning does not check) |
+| `repository-access-pending` on a new repository | a refusal | access is set up within minutes; `credctl forge repo.show ... --wait` |
 | 401 from Forgejo on a freshly minted token | broker misconfiguration | the integration's claim rules do not match the capability; run the canary |
 | `not allowed to merge [reason: Not all required status checks successful]` | a credential failure | branch protection. The credential worked — a credential failure is a 401 |
 

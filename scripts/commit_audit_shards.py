@@ -71,7 +71,7 @@ a. if an open ``audit/shards-*`` PR's head is an ancestor of it, carry that
    they go in next); otherwise push it, without force, to
    ``audit/shards-<today>`` (fast-forwarding that branch if it exists, else
    with a ``-<sha>`` suffix), and close an open shard PR it replaces;
-b. open the PR if none is open (Forgejo ``fj pr create``, GitHub
+b. open the PR if none is open (Forgejo ``credctl forge pr.create``, GitHub
    ``gh pr create``; platform and owner/repo come from the remote URL);
 c. verify that ``<default>...HEAD`` touches only shard files and only appends
    to them (the ``check_append_only_shards.py`` logic); otherwise stop with
@@ -446,11 +446,10 @@ def _tool_out(proc: subprocess.CompletedProcess) -> str:
 
 
 class Forge:
-    """The forge behind a remote URL: ``github`` (gh) or ``forgejo`` (fj, credctl).
+    """The forge behind a remote URL: ``github`` (gh) or ``forgejo`` (credctl).
 
-    Forgejo has no machine-readable ``fj`` output, so reads go to its REST API
-    (anonymously, or with ``$FORGEJO_TOKEN`` when set); writes go through
-    ``fj`` and ``credctl`` with the user's own credentials.
+    Forgejo reads go to its REST API (anonymously, or with ``$FORGEJO_TOKEN``
+    when set); writes go through the broker, which needs no token here.
     """
 
     def __init__(self, platform: str, host: str, slug: str) -> None:
@@ -546,8 +545,8 @@ class Forge:
             cmd = ["gh", "pr", "create", "--repo", self.slug, "--base", base, "--head", branch,
                    "--title", title, "--body", body]
         else:
-            cmd = ["fj", "pr", "create", "--repo", self.slug, "--base", base, "--head", branch,
-                   "--body", body, title]
+            cmd = ["credctl", "forge", "pr.create", f"forgejo:{self.slug}", "--base", base, "--head", branch,
+                   "--title", title, "--body", body]
         proc = _tool(repo, *cmd)
         if proc.returncode != 0:
             raise Skip(NEEDS_OPERATOR, f"{cmd[0]} pr create: {_tool_out(proc)}")
@@ -556,7 +555,9 @@ class Forge:
         if self.platform == "github":
             cmd = ["gh", "pr", "close", str(pr.number), "--repo", self.slug, "--comment", message]
         else:
-            cmd = ["fj", "pr", "close", f"{self.slug}#{pr.number}", "--with-msg", message]
+            target = f"forgejo:{self.slug}"
+            _tool(repo, "credctl", "forge", "pr.comment", target, "--number", str(pr.number), "--body", message)
+            cmd = ["credctl", "forge", "pr.edit", target, "--number", str(pr.number), "--state", "closed"]
         return _tool(repo, *cmd).returncode == 0
 
     def merge(self, repo: Repo, pr: PR) -> tuple[bool, str]:
