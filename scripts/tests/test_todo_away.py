@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from operator_todo import lane, origin, screen, text  # noqa: E402
+from operator_todo import lane, origin, pages, screen, text  # noqa: E402
 from operator_todo.store import REPLACED, StoreError, Unreachable  # noqa: E402
 from test_todo import decision, ending, with_commands, world  # noqa: E402, F401
 from test_todo_frames import SESSION, session  # noqa: E402, F401
@@ -262,6 +262,73 @@ def test_a_report_on_a_withdrawn_entry_does_not_promise_to_open_it(world):  # no
     (news,) = app.news
     assert "It is not on the list any more. Its author withdrew it: The rain did it." in news
     assert "open it" not in news and "Your words were: Which tap?" in news
+
+
+@pytest.mark.parametrize("arrived", [False, True])
+@pytest.mark.parametrize("typed", ["Which tap?", "Step 1 of 1 failed: exit status 3\n$ false\nOutput:\nno water"])
+def test_taken_back_while_kept_is_gone_from_everywhere_but_the_words(world, typed, arrived):  # noqa: F811
+    with_commands(world, "true")
+    app, real = app_of(world), world.store.do
+    if arrived:
+        def do_and_lose(*given):
+            real(*given)
+            raise Unreachable("no-answer", "the server did not answer")
+        world.store.do = do_and_lose
+    else:
+        world.owner.down = True
+    do(app, "ask", {"question": typed}, False, typed)
+    assert "Kept here" in app.farewell[-1]
+    app.undo()
+    request = app.entries[0].request_id
+    assert app.unsent == {request: typed} and "Your words are kept" in app.message and app.farewell == []
+    shown = "\n".join([*map(str, app.list_page().body), *map(str, pages.Others(app).body())])
+    assert "kept here" not in shown.lower() and "not sent yet" not in shown
+    world.owner.down, world.store.do = False, real
+    app.flushed(world.store.outbox.flush(), None)
+    assert app.farewell == [] and world.store.outbox.read() == []
+    assert app.news == ([f"It had reached its author before you took it back, so it stays: {app.entries[0].title}: ask"] if arrived
+                        else [])
+
+
+def test_a_farewell_tells_only_how_it_ended(world):  # noqa: F811
+    with_commands(world, "true")
+    app = app_of(world)
+    world.owner.down = True
+    do(app, "done", {"note": "Done."})
+    world.owner.down = False
+    app.flushed(world.store.outbox.flush(), None)
+    assert app.farewell == ["Recorded: Water the herb bed: done."]
+    app.undo()
+    assert app.farewell == ["Open again: Water the herb bed."]
+
+
+@pytest.mark.parametrize("away", [False, True])
+def test_not_now_stands_under_later_at_once(world, away):  # noqa: F811
+    with_commands(world, "true")
+    app = app_of(world)
+    world.owner.down = away
+    do(app, "later", {"until": text.stamp(text.now().replace(year=2099))})
+    if away:
+        world.owner.down = False
+        app.flushed(world.store.outbox.flush(), None)
+    for _ in range(2):
+        assert app.visible() == [] and "Later: 1, back on" in "\n".join(map(str, app.list_page().body))
+        assert [(part, e.key) for part, e, _ in pages.Others(app).rows_of()] == [("later", "water-the-herbs")]
+        app.refresh(keep=True)
+    app.undo()
+    assert [e.later for e in app.visible()] == [""]
+
+
+def test_what_is_refused_later_says_that_its_author_withdrew_it(world):  # noqa: F811
+    with_commands(world, "true")
+    app = app_of(world)
+    world.owner.down = True
+    do(app, "done", {"note": "Done."})
+    world.owner.down = False
+    world.store.withdraw(world.load()[0], "The rain did it.")
+    app.flushed(world.store.outbox.flush(), None)
+    assert app.news == ["NOT RECORDED: Water the herb bed: done. Its author withdrew it: The rain did it."]
+    assert app.farewell == app.news
 
 
 def slow_server(world):  # noqa: F811
