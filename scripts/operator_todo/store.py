@@ -269,15 +269,17 @@ class Store:
 
         An answer, or an agent that takes a question, changes the revision but not what the user agreed to.
         """
-        try:
-            act(entry)
-        except StoreError as exc:
-            if exc.code not in ("revision-conflict", "request-not-open"):
-                raise
+        now = entry
+        for left in (2, 1, 0):
+            try:
+                act(now)
+                return
+            except StoreError as exc:
+                if not left or exc.code not in ("revision-conflict", "request-not-open"):
+                    raise
             now = self.reload(entry)
             if now.state != "open" or not entries.same_task(entry, now):
                 raise StoreError("changed", "the entry changed") from None
-            act(now)
 
     def generations(self, key: str) -> list[dict[str, Any]]:
         """Every request that this key has had, oldest first."""
@@ -343,8 +345,12 @@ class Store:
         if not entry.links:
             raise StoreError("no-link", "this entry is not linked to any work")
         link = entry.links[0]
-        entry.revision = self._write("progress", entry.request_id, entry.revision, work_item_id=link["work_item_id"],
-                                     session_id=link["session_id"], step_id=step_id, status=status, note=note[:2048])
+
+        def write(now: Entry) -> None:
+            entry.revision = self._write("progress", entry.request_id, now.revision, work_item_id=link["work_item_id"],
+                                         session_id=link["session_id"], step_id=step_id, status=status, note=note[:2048])
+
+        self.record(entry, write)
 
     def _freshen(self, entry: Entry) -> None:
         """The owner accepts a start or a deferral only on a fresh request.

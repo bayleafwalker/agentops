@@ -10,7 +10,7 @@ from .actions import ActionError, Outcome, Ready
 from .entry import NO_WAY_BACK, PARTLY, Entry, same_task
 from .screen import (App, Page, Pager, adopt, asked_words, badge, bold, command_rows, dim, entry_head, entry_lines,
                      labelled, led, left_rows, needs_person, outside_words, reach, running, titled)
-from .store import QUESTION
+from .store import QUESTION, StoreError
 from .text import quote
 
 # What each key does, on every page. Enter does the main thing, which the last row names.
@@ -563,7 +563,10 @@ class Action(EntryView):
         state = {"done": "but the check passes", "not-done": "and the check says it is not done",
                  "unknown": "and the check gave no clear answer"}[after.state]
         self.result = f"{what[0].upper()}{what[1:]}, {state}" + (f": {after.detail}" if after.detail else ".")
-        app.store.failed(entry, self.result, facts)
+        try:
+            app.store.failed(entry, self.result, facts)
+        except StoreError as exc:
+            self.message = f"It ran, but that it failed could not be recorded: {text.clean(exc)}. Look before you run it again."
         return None
 
     def finished(self, note: str = "") -> str | None:
