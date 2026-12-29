@@ -13,6 +13,7 @@ subjects: [evidence-home]
 Status: **proposed**, 2026-12-26, for `agentops#2485` (AU-K01). Everything here is rehearsed on disposable databases
 with invented records and with shards that are already public. Nothing has been
 imported into a live service, and this note approves no import, cutover or soak.
+Updated 2026-12-29 with the accepted source: the private audit archive.
 
 ## Direction
 
@@ -25,14 +26,28 @@ it: Sprintctl owns acceptance and settlement, evidence outlives every run, and l
 submissions are kept with their provenance. It removes no part of the item. It does
 keep the work small: scripts run by an operator, no service operation, no console.
 
+## The source
+
+An independent review on 29 December 2026 accepted the source scope for the audit
+history import. The source is the private archive, which contains every committed
+shard record unchanged. Records with an empty session and rows that survive only in
+an index are imported as marked historical forms, never repaired. A trial on an
+isolated database may follow once the import tool can read the archive. No live
+import is approved.
+
+This means that no shard is committed to a project repository for the import. The
+reviews, manifests and receipts of the import are as private as the archive. This
+replaces the source inventory in the
+[preparation note](2026-10-03-s4-evidence-home-preparation.md).
+
 ## What moves and what stays
 
 | Moves to `work_evidence` | Stays |
 | --- | --- |
-| Every line of the committed shards, as exact bytes | The shard files in Git, unchanged |
-| Its original digests, repository, commit, file and line | auditctl, its release line and its local capture |
+| Every record of the private archive once, as exact bytes | The archive and the shard files in Git, unchanged |
+| Its original digests, owning name, archive commit, file and line | auditctl, its release line and its local capture |
 | Surviving old index rows, with their typed values | The private index snapshots themselves |
-| The digest of the review that lists gaps and class counts | The review file, with the private receipts if its shards are not public |
+| The digest of the review that lists gaps and class counts | The review file, with the private import receipts |
 
 `work_evidence` is a separate PostgreSQL schema that Sprintctl owns, present since
 schema version 36. The import adds no schema change. An imported record is history.
@@ -55,8 +70,8 @@ The derived-evaluation rules, including `effect_uncertain`, are in the
   renumbered, and no filler record is made.
 
 `scripts/s4_shard_compare.py` in Sprintctl shares no code with the importer. From
-Git, the review and the target it derives every row that should exist, and compares
-all columns of every record. It fails if a record is missing, extra, different,
+the archive, the review and the target it derives every row that should exist, and
+compares all columns of every record. It fails if a record is missing, extra, different,
 or also held by another import.
 
 ## Late and duplicate entries
@@ -68,7 +83,7 @@ or also held by another import.
 - The `approve` command refuses an event that another import already holds.
 - Late lines are handled by a new freeze at a later commit. Undo the old import, then
   import the new freeze, which holds old and new lines. Nothing is lost in between,
-  because Git still has all of it. This was chosen over adding a second, partial
+  because the archive still has all of it. This was chosen over adding a second, partial
   import because it is the easiest to undo and to compare.
 - History can never overwrite an accepted result or release dependent work: it has no
   claims, and the import writes only to a run of its own.
@@ -188,8 +203,9 @@ In this order. The import does not start until step 1 has passed.
      compared. Another release needs new pins and a new pass.
 2. The storage and importer login must be provisioned first. auditctl 0.4.0 must
    judge the lines.
-3. Freeze every repository at a full commit id. Lines that were never committed are
-   not covered: commit them first or list them as left out.
+3. Freeze the private archive at one full commit id, with one manifest for each owning
+   name. The archive is the only source: its own collector fills it, and nothing is
+   committed to a project repository for the import.
 4. Someone other than the preparer reads and accepts each review.
 5. Rehearse exactly that input on a disposable database. Take a backup.
 6. Approve, import, compare. Any difference: undo. If all match, close the manifests.
@@ -203,9 +219,7 @@ Needed from the operator:
 
 - a go-ahead and a time for the live import, and later for the hook change;
 - the storage owner's connection for `approve`, `undo` and the comparison, and the
-  importer's login switched on for the import only;
-- a decision on uncommitted lines, if step 3 finds any. Recommended: commit them to
-  their own repository first.
+  importer's login switched on for the import only.
 
 ## Acceptance of `agentops#2485`
 
