@@ -42,7 +42,7 @@ A key means the same on every page. The last row names those that matter most th
 | `n`, `p` | The next step without doing this one, the step before. |
 | `z` | Not now: tomorrow, in 3 days, next week, another day, or never with a reason. |
 | `m` | Not mine: leave it to its author. See below. |
-| `u` | Undo what you just did. On the page `o`: bring an entry back. |
+| `u` | Undo what you just did, also after it was sent. On the page `o`: bring an entry back. |
 | `i` | All details, with the name of the entry and all that a command printed. |
 | `v` | After its author changed an open entry: show the new version. |
 | `o` | What is with agents, for later, or left the list in the last 7 days, by you or without you. |
@@ -56,6 +56,16 @@ window or a killed program sends nothing of it, and the entry is still on the li
 or report does not arrive, the list says so and `a` at that entry offers your words again, until
 you quit; then the terminal shows them. A command that ran cannot be undone, only what you
 said about it. That it failed is recorded at once.
+
+**Undo later.** After it was sent, `u` opens the last entry again, and once more the one before.
+What you finished in the last 7 days is on the page `o`: select it, then `u`. Its author sees
+"reopened by the user" in `results`, but may have acted on it already. A question that was sent stays.
+
+**Without the server** the copy from last time is shown with its age. Steps run, after Enter a second
+time, asked once per page, and what you do is kept on this machine (`~/.local/state/agentops/todo/outbox.json`, only for you
+and masked) until the server answers. Then the open list or the hourly sweep sends it, once. The list
+says how much is kept, `o` shows it, and `u` takes the last one back. If the entry changed meanwhile,
+nothing is recorded, and `a` at the entry offers your words again. Reviewed actions need the server.
 
 **The first page** is the copy from last time, with its age. The server's answer replaces it in
 place. An entry is read again before anything of it runs or is copied. Once you press a key, entries keep
@@ -225,6 +235,8 @@ agentops todo practice entry.json       # press the keys yourself on a throwaway
   action it reads the definition from `main`, as the real page does.
 - `results` says who recorded each thing: the user at the terminal, a program, or an agent.
   A question, a wait and a doubt are told for as long as they stand, whatever `--since` says.
+- `reopened by the user`: what was recorded before does not count any more. Undo or stop what you did
+  because of it, and wait.
 - `partly done` stays on the list. Do what you can of what is left; do not add it again.
 - `left to you` (`"kind": "delegated"`) hands you the choice, not the permission: whatever
   needed the user's approval before still does. It stays open until you end it with

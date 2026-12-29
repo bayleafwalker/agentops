@@ -320,3 +320,6 @@ class MemoryOwner:
         if not self._current(row):
             raise StoreError("request-needs-refresh")
         return self._bump(row, "deferred", {"trigger": args["trigger"]})
+
+    def _defer_clear(self, args):
+        return self._bump(self._locked(args, "open"), "deferral-cleared", {})

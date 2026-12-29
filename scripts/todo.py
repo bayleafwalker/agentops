@@ -139,6 +139,7 @@ def show_list(store: Store, args: argparse.Namespace) -> int:
         print("\n".join(screen.outside_words(o, width) for o in others) or "  none")
     elif others:
         print(f"\n{len(others)} requests from other tools: agentops todo --others")
+    _tell_kept(store)
     return 0
 
 
@@ -161,7 +162,15 @@ def _show_copy(store: Store, why: Exception, as_json: bool, width: int) -> int:
         print(f"|   Name: {text.clip(text.clean(row.get('key')), width - 10)}")
     if not copy["entries"]:
         print("Nothing waited for you then.")
+    _tell_kept(store)
     return 3
+
+
+def _tell_kept(store: Store) -> None:
+    kept = [row for row in store.outbox.read() if not row["trouble"]]
+    if kept:
+        print(f"\n{len(kept)} acts of the user are kept here and sent when the server answers: "
+              + ", ".join(f"{row['key']} ({text.clean(row['words'])})" for row in kept))
 
 
 def interactive(store: Store, library: Library) -> int:
@@ -328,6 +337,9 @@ def _no_entry(store: Store, key: str, *, still_open: bool = False) -> StoreError
 
 
 def sweep(store: Store, library: Library, args: argparse.Namespace) -> int:
+    if not args.dry_run:  # what the user did while the server did not answer
+        for kept, how, why in store.outbox.flush():
+            print(f"{how}: {kept['key']}: {text.clean(kept['words'])}" + (f": {why}" if why else ""), file=sys.stderr)
     rows = settled.sweep(store, settled.Sources(library), record=not args.dry_run)
     if getattr(args, "json", False):
         _print_json({"schema": "agentops-todo-sweep/v1", "recorded": not args.dry_run,

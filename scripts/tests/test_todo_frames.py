@@ -226,8 +226,8 @@ def test_an_act_is_sent_after_its_time_and_not_before(world, monkeypatch, tmp_pa
     assert not log.exists()
     play.until("Nothing for you.", gone=["takes it back"])
     assert log.read_text() == "defer\n"
-    play.do("u", "Nothing to take back").press("q").end()
-    assert "Recorded: Water the herb bed: not now" in play.screen.text
+    play.do("u", "Open again: Water the herb bed").press("q").end()
+    assert "Open again: Water the herb bed." in play.screen.text and "Recorded" not in play.screen.text
 
 
 def writes(world, log):  # noqa: F811
@@ -412,12 +412,17 @@ def test_a_server_that_takes_too_long_is_not_told_as_recorded(world, monkeypatch
     app = screen.App(world.store, world.library)
     app.refresh()
     gate, over = screen.threading.Event(), []
-    app.hold(app.entries[0], "decided", lambda e: (gate.wait(20), world.store.done(e, "Decision: Mint", by_user=True)))
+    real_done = world.store.done
+    world.store.done = lambda e, note, **over: (gate.wait(20), real_done(e, note, **over))
+    app.hold(app.entries[0], "decided", "done", note="Decision: Mint")
     act, real = app.acts[0], app.acts[0].over.wait
+    app._send(act)
+    while not world.store.outbox.read():
+        time.sleep(0.01)
     monkeypatch.setattr(act.over, "wait", lambda seconds=None: over.append(seconds) or False)
     app.send_now(app.acts)
-    assert over == [60] and app.acts == [] and len(app.visible()) == 1 and app.farewell == app.news[-1:]
-    assert "NOT KNOWN whether it was recorded" in app.news[-1]
+    assert over == [60] and app.acts == [] and app.visible() == [] and app.news == []
+    assert app.farewell == ["Kept here, sent when the server answers: Water the herb bed: decided."]
     gate.set()
     assert real(20)
     app.tick()
@@ -430,7 +435,7 @@ def test_nothing_is_recorded_on_an_entry_that_became_another_task(world):  # noq
     app.refresh()
     (entry,) = app.entries
     decision(world, title="Which tree")
-    app.hold(entry, "decided", lambda e: world.store.done(e, "Decision: Mint", by_user=True))
+    app.hold(entry, "decided", "done", note="Decision: Mint")
     app.send_now(app.acts)
     assert ending(world)["state"] == "open" and "NOT RECORDED" in app.news[0] and "changed since you read it" in app.news[0]
 
@@ -441,7 +446,8 @@ def test_an_act_that_the_server_did_not_get_is_told(world):  # noqa: F811
     app.refresh()
     (entry,) = app.entries
     world.owner.down = True
-    app.hold(entry, "not now", lambda e: world.store.later(e, text.stamp(text.now())))
+    world.store.outbox.put = lambda row: False  # a full disk: then it cannot be kept
+    app.hold(entry, "not now", "later", until=text.stamp(text.now()))
     assert app.visible() == []
     app.send_now(app.acts)
     assert app.visible() == [entry] and "may or may not have been recorded" in app.news[0]
@@ -452,9 +458,9 @@ def test_a_second_act_sends_the_first_one(world):  # noqa: F811
     app = screen.App(world.store, world.library)
     app.refresh()
     (entry,) = app.entries
-    app.hold(entry, "asked", lambda e: world.store.ask(e, "Which?"), leaves=False)
+    app.hold(entry, "asked", "ask", question="Which?", leaves=False)
     assert app.visible() == [entry] and not world.load()[0].questions
-    app.hold(entry, "done", lambda e: world.store.done(e, "Done.", by_user=True))
+    app.hold(entry, "done", "done", note="Done.")
     assert world.load()[0].questions and len(app.acts) == 1
     app.send_now(app.acts)
     assert ending(world)["state"] == "done"
@@ -859,10 +865,10 @@ def test_words_that_did_not_arrive_are_offered_again(world, tmp_path, monkeypatc
     def before():
         real = world.store.ask
 
-        def ask(entry, words):
+        def ask(entry, question):
             if down.exists():
-                raise Unreachable("unreachable", "no answer")
-            return real(entry, words)
+                raise StoreError("refused", "not today")
+            return real(entry, question)
 
         world.store.ask = ask
 
@@ -877,17 +883,17 @@ def test_words_that_did_not_arrive_are_offered_again(world, tmp_path, monkeypatc
     assert "The tap drips" in question["question"] and question["question"].count("About step") == (key == "a")
 
 
-def test_words_that_never_arrive_are_shown_at_the_end(world):  # noqa: F811
+def test_words_that_never_arrive_are_kept_on_disk(world):  # noqa: F811
     with_commands(world, "true")
 
     def before():
-        def ask(entry, words):
+        def ask(entry, question):
             raise Unreachable("unreachable", "no answer")
         world.store.ask = ask
 
     play = Play(world, before=before).until("read").do("\r", "Enter run", "a", "Your question", "Which tap?\r", "asked, sent").press("q")
     play.end()
-    assert "NOT RECORDED" in play.screen.text and "Which tap?" in play.screen.text
+    assert "Kept here, sent when the server answers" in play.screen.text and "Which tap?" in world.store.outbox.path.read_text()
 
 
 def test_o_shows_what_the_user_finished(world):  # noqa: F811

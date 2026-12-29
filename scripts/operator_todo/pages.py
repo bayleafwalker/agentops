@@ -10,7 +10,7 @@ from .actions import ActionError, Outcome, Ready
 from .entry import NO_WAY_BACK, PARTLY, Entry
 from .screen import (CHANGED, App, Page, Pager, adopt, badge, bold, command_rows, dim, entry_head, entry_lines, unanswered,
                      labelled, led, left_rows, needs_person, outside_words, reach, running, titled)
-from .store import QUESTION, StoreError
+from .store import QUESTION, StoreError, Unreachable
 from .text import quote
 
 # What each key does, on every page. Enter does the main thing, which the last row names.
@@ -26,7 +26,7 @@ KEYS = {
     "p": "the step before",
     "z": "not now: tomorrow, another day or never",
     "m": "not mine: leave it to its author",
-    "u": "undo what you just did (10 seconds), or bring an entry back",
+    "u": "undo what you just did, also after it was sent, or bring an entry back",
     "i": "all details",
     "v": "show the new version, after its author changed it",
     "o": "what is with agents, for later, or left the list",
@@ -43,6 +43,7 @@ WORDS = {
     "p": {"step before"}, "z": {"not now"}, "m": {"not mine"}, "u": {"undo", "bring it back"}, "i": {"all details"}, "v": {"show the new version"},
     "o": {"with agents"}, "/": {"find"}, "?": {"keys", "more"}, "q": {"back", "quit"}}
 OUT_OF_DATE = "This version is out of date, so that key does nothing here. v shows the new one."
+NOT_LISTED = "This is not on the list any more, so that key does nothing here. q goes back."
 OLD = {"h": "d", "s": "z"}  # still work, and name the new key
 GONE = {"w": "d", "e": "d", "t": "r", "g": "n", "l": "o", "f": "", "b": ""}
 ACTS = {"Enter": "enter", "c": "copy", "r": "run", "x": "wrong", "a": "ask", "d": "how_far", "n": "skip", "p": "before",
@@ -82,6 +83,7 @@ class View:
     def __init__(self, app: App, entry: Entry | None = None) -> None:
         self.app, self.entry, self.pager, self.message, self.since = app, entry, Pager(), "", 0.0
         self.newer: Entry | None = None  # what its author has made of it since; the page stays as it is until `v`
+        self.over = ""  # why it is not on the list any more; the page stays, and nothing on it runs or records
 
     @property
     def width(self) -> int:
@@ -105,6 +107,8 @@ class View:
 
     def offered(self) -> list[tuple[str, str]]:
         """The keys that work now. Those of a version that is out of date run and record nothing."""
+        if self.over:
+            return [k for k in self.old_keys() if k[0] == "i"]
         return [*self.old_keys(), ("v", "show the new version")] if self.newer else [*self.keys(), *self.more()]
 
     def old_keys(self) -> list[tuple[str, str]]:
@@ -114,15 +118,24 @@ class View:
     def look(self) -> None:
         """Follow what the server says about the entry while the page is open."""
         newer = self.app.newer(self.entry) if self.entry else None
+        if self.entry and not newer and not self.over and (over := self.app.over.get(self.entry.request_id)):
+            self.touch()
+            self.over, self.pager.top = over, 0
+            self.message = "Nothing was run, copied or recorded." if self.message == CHANGED else ""
         if newer is None:
             return
+        self.over = ""
         if self.newer is None:
             self.touch()
             self.message = "Nothing was run, copied or recorded." if self.message == CHANGED else self.message
         self.newer = newer
 
     def notice(self) -> list[str]:
-        """The first thing on the page of an entry that has changed."""
+        """The first thing on the page of an entry that has changed or is gone."""
+        if self.over and self.entry:
+            typed = self.app.unsent.get(self.entry.request_id, "")
+            return [*map(bold, text.wrap("This left the list while it was open. Nothing here runs or is recorded any more.", self.width)),
+                    *quote(self.over, self.width), *(labelled("Your words", typed, self.width) if typed else []), ""]
         if not self.newer or not self.entry:
             return []
         what = "The steps have changed" if self.newer.steps != self.entry.steps else "Its author has changed this entry"
@@ -152,7 +165,7 @@ class View:
         return -1
 
     def page(self) -> Page:
-        keys = self.offered() if self.newer else [*self.keys(), *([("?", "more")] if self.more() else [])]
+        keys = self.offered() if self.newer or self.over else [*self.keys(), *([("?", "more")] if self.more() else [])]
         return Page([*self.head(), *self.notice()], self.body(), [*keys, ("q", "back")],
                     self.message, show=self.show())
 
@@ -160,8 +173,8 @@ class View:
         if key == "back":
             return "back"
         if len(key) == 1 and key.isascii() and key.isdigit():
-            if self.newer:
-                self.message = OUT_OF_DATE
+            if self.newer or self.over:
+                self.message = NOT_LISTED if self.over else OUT_OF_DATE
                 return None
             return self.digit(int(key))
         told = ""
@@ -176,7 +189,7 @@ class View:
             self.message, self.app.message = self.app.message, ""
             return None
         if name not in offered:
-            self.message = OUT_OF_DATE if self.newer and name in KEYS else self.why(name)
+            self.message = NOT_LISTED if self.over and name in KEYS else OUT_OF_DATE if self.newer and name in KEYS else self.why(name)
             return None
         result = getattr(self, ACTS[name])()
         self.message = self.message or told
@@ -208,6 +221,9 @@ class View:
         if found and self.entry and (newer := self.app.newer(self.entry)):
             self.app.unsent[newer.request_id] = found
             raise StoreError("changed", "the entry changed")
+        if found and self.entry and self.entry.request_id in self.app.over:
+            self.app.unsent[self.entry.request_id] = found
+            raise StoreError("changed", "the entry is not on the list any more")
         return shell.mask(found)
 
     def notes(self) -> list[str]:
@@ -262,6 +278,7 @@ class EntryView(View):
         super().__init__(app, entry)
         self.warnings = settled.dry_check(entry)  # looks for files only
         self.verdict: settled.Verdict | None = None
+        self.unread = False  # the user goes on with the copy, because the server does not answer
         self.answered = False  # an answer came after what the page shows as the last result
         app.background(lambda: app.judge(entry), self.judged)
 
@@ -277,7 +294,7 @@ class EntryView(View):
 
     def look(self) -> None:
         super().look()
-        if self.newer:
+        if self.newer or self.over:
             return
         now = next((e for e in self.app.entries if e.key == self.entry.key), None)
         if now is None or now is self.entry or (now.request_id, now.revision) == (self.entry.request_id, self.entry.revision):
@@ -291,6 +308,20 @@ class EntryView(View):
         adopt(self.entry, now)
         self.entry.doubt = self.entry.doubt or doubt  # found by this page, so the server does not know it
         self.touch()  # what is under the finger may have moved
+
+    def as_read(self, key: str, agreed: bool = False) -> bool:
+        """Read it again before something runs. Without the server the user decides once, by pressing the key again."""
+        self.busy("Reading the entry again...")
+        try:
+            self.app.current(self.entry)
+            self.unread = False
+        except Unreachable:
+            if not self.unread and not agreed:
+                self.unread = True
+                self.touch()
+                self.message = f"{self.app.old_copy()} {key} runs it all the same; this page does not ask again."
+                return False
+        return True
 
     def still_needed(self) -> bool:
         """Wait for the look that began when the page opened. If the entry is settled, the page says so."""
@@ -310,8 +341,8 @@ class EntryView(View):
 
     def take_off(self) -> str:
         words = self.verdict.settled
-        return self.app.hold(self.entry, "settled already", lambda e: self.app.store.done(
-            e, f"Already settled: {words}", by_user=True, facts={"how": "nothing", "checked": "passed"}))
+        return self.app.hold(self.entry, "settled already", "done", note=f"Already settled: {words}",
+                             facts={"how": "nothing", "checked": "passed"})
 
     def newest(self) -> list[str]:
         """The answer to the last question. It stands above everything, also above the output it is about."""
@@ -386,7 +417,7 @@ class EntryView(View):
         words = words if words.startswith(about) else about + words
         if self.app.store.notes(self.entry) or "\n" in words or shell.mask(words) != words or len(words) > QUESTION:
             return self.sub(Report(self.app, self.entry, "", words, "your question"))
-        return self.app.hold(self.entry, "asked", lambda e: self.app.store.ask(e, words), leaves=False, typed=words)
+        return self.app.hold(self.entry, "asked", "ask", question=words, leaves=False, typed=words)
 
     def finished(self, note: str = "") -> str | None:
         """The user says that all of it is done."""
@@ -476,12 +507,9 @@ class Decision(EntryView):
         from .walk import passed_over
         words, facts = passed_over(self.entry, self.app.store.walk(self.entry)) if self.entry.steps else ("", {})
 
-        def send(e: Entry) -> None:
-            self.app.store.done(e, f"Decision: {answer}" + (f"\n{words.strip()}" if words else ""), by_user=True,
-                                facts={"how": "decision", "option": number, **facts})
-            self.app.store.forget_walk(e)
-
-        return self.app.hold(self.entry, f'decided "{text.clip(answer, 40)}"', send)
+        return self.app.hold(self.entry, f'decided "{text.clip(answer, 40)}"', "done",
+                             note=f"Decision: {answer}" + (f"\n{words.strip()}" if words else ""),
+                             facts={"how": "decision", "option": number, **facts})
 
     def before(self) -> str:
         state = self.app.store.walk(self.entry)
@@ -607,8 +635,7 @@ class Action(EntryView):
         if outcome.state == "done":
             note = f"Already done: {outcome.detail or 'the check passes'} ({fresh.source()})"
             return app.hold(entry, f"done already ({text.clip(text.clean(outcome.detail or 'the check passes'), 40)})",
-                            lambda e: app.store.done(e, note, by_user=True, facts={
-                                "how": "nothing", "checked": "passed", "source": fresh.source()}))
+                            "done", note=note, facts={"how": "nothing", "checked": "passed", "source": fresh.source()})
         if outcome.state == "unknown":
             self.message = text.clip(f"Nothing was run: the check gave no clear answer: {text.clean(outcome.detail)}", 300)
             return None
@@ -628,10 +655,8 @@ class Action(EntryView):
         facts = {"how": "action", "status": code, "source": fresh.source(),
                  "checked": {"done": "passed", "not-done": "failed"}.get(after.state, "no clear answer")}
         if code == 0 and after.state == "done":
-            return app.hold(entry, f"done, and checked: {text.clip(text.clean(detail), 40)}", lambda e: app.store.done(
-                e, f"Done from the list, and checked: {detail} ({fresh.source()})", by_user=True, facts=facts),
-                lost="It is done, but the server did not answer. Do not run it again. When the server is back, open it "
-                     "and press Enter: the check comes first, finds it done and records it.")
+            return app.hold(entry, f"done, and checked: {text.clip(text.clean(detail), 40)}", "done",
+                            note=f"Done from the list, and checked: {detail} ({fresh.source()})", facts=facts)
         what = trouble or (f"the command ended with an error (code {code})" if code else "the command ended normally")
         state = {"done": "but the check passes", "not-done": "and the check says it is not done",
                  "unknown": "and the check gave no clear answer"}[after.state]
@@ -662,7 +687,7 @@ class Action(EntryView):
         proof = proof or "Done by hand, on the user's word; not checked."
         proof += f"\nThe user's note: {note}" if note else ""
         return self.app.hold(self.entry, "done, and checked" if facts["checked"] == "passed" else "done",
-                             lambda e: self.app.store.done(e, proof, by_user=True, facts=facts))
+                             "done", note=proof, facts=facts)
 
 
 class Menu(View):
@@ -715,14 +740,14 @@ class Later(Menu):
         if number == 5:
             reason = self.words("Never. Why not? Its author sees this, and it does not come back without a new reason", "drop it",
                                 most=600, paste=False)
-            return app.hold(entry, "dropped", lambda e: app.store.close_for_good(e, reason)) if reason else None
+            return app.hold(entry, "dropped", "drop", reason=reason) if reason else None
         word = self.DAYS[number][1] if number in self.DAYS else self.words(
             "Until when? 3d, 2w, friday or 2027-01-31", paste=False,
             check=lambda v: "" if text.until(v) else "That is not a day in the future that I understand.")
         when = text.until(word) if word else None
         if when is None:
             return None
-        return app.hold(entry, f"not now, back on {text.day(when)}", lambda e: app.store.later(e, text.stamp(when)))
+        return app.hold(entry, f"not now, back on {text.day(when)}", "later", until=text.stamp(when))
 
 
 class NotMine(Menu):
@@ -755,8 +780,8 @@ class NotMine(Menu):
         remark = self.words("Your remark to its author", most=600) if number == 3 else ""
         if number == 3 and not remark:
             return None
-        return self.app.hold(self.entry, "left to its author", lambda e: self.app.store.delegate(
-            e, person=self.person, could_have=number == 2 and not self.person, remark=remark))
+        return self.app.hold(self.entry, "left to its author", "delegate", person=self.person,
+                             could_have=number == 2 and not self.person, remark=remark)
 
 
 class HowFar(Menu):
@@ -781,8 +806,8 @@ class HowFar(Menu):
             return "leave"
         if number == 2:
             left, at = self.words("What is left? Its author sees this", most=600), self.view.place()
-            return self.app.hold(self.entry, "partly done", lambda e: self.app.store.partly(
-                e, left + (f" (at {at})" if at else ""), {"at": at} if at else None), leaves=False) if left else None
+            return self.app.hold(self.entry, "partly done", "partly", left=left + (f" (at {at})" if at else ""),
+                                 facts={"at": at} if at else None, leaves=False) if left else None
         note = ""
         if number == 4:
             most = self.view.note_room()
@@ -845,6 +870,8 @@ class Report(View):
         super().look()
         if self.newer and not self.first and self.output:
             self.app.unsent[self.newer.request_id] = self.output
+        if self.over and (typed := self.remark or "" if self.first else self.output):
+            self.app.unsent[self.entry.request_id] = typed
 
     def acts(self, key: str) -> bool:
         return super().acts(key) or key == "n"  # where it came from, n may finish the entry
@@ -855,7 +882,7 @@ class Report(View):
             self.message = "There is more: read on. Enter sends it when you have seen all of it."
             return None
         words = self.composed()
-        return self.app.hold(self.newer or self.entry, "reported" if self.first else "asked", lambda e: self.app.store.ask(e, words),
+        return self.app.hold(self.newer or self.entry, "reported" if self.first else "asked", "ask", question=words,
                              leaves=False, typed=words)
 
     def wrong(self) -> None:
@@ -871,9 +898,6 @@ class Report(View):
 
     def skip(self) -> str:
         return "go on"
-
-
-MINE = 9  # entries that the user finished, on the page of what left the list
 
 
 class Others(View):
@@ -895,7 +919,8 @@ class Others(View):
         later = [e for e in self.app.entries if e.later and e.request_id not in self.app.gone]
         return [*(("left", e, (e.delegated or {}).get("note", "")) for e in self.app.left),
                 *(("later", e, f"back on {text.day(text.parse_time(e.later))}") for e in later),
-                *(("settled", e, note) for e, note in self.away or [])][:9]
+                *(("settled", e, note) for e, note in self.away or []),
+                *(("mine", e, note) for e, note in self.mine)][:9]
 
     def head(self) -> list[str]:
         return [bold("Not your move now"), ""]
@@ -903,7 +928,7 @@ class Others(View):
     def body(self) -> list[str]:
         width, rows, before, self._row = self.width, [], "", -1
         names = {"left": "Left to their authors, who have not taken them yet", "later": "For later",
-                 "settled": "Left the list without you in the last 7 days"}
+                 "settled": "Left the list without you in the last 7 days", "mine": "Finished by you in the last 7 days"}
         for number, (part, entry, told) in enumerate(self.rows_of(), 1):
             if part != before:
                 rows += ([""] if rows else []) + [names[part]]
@@ -913,6 +938,10 @@ class Others(View):
             rows += [bold(row) if on else row for row in led(f"{'>' if on else ' '} {number}  ", entry.title, width, 5)]
             rows += [dim("     " + row) for row in quote(told, width - 5)[:None if on else 2]]
         held = [a for a in self.app.acts if not a.sending]
+        waiting = [r for r in self.app.waiting() if not r["undo"]]
+        if waiting:
+            rows += ([""] if rows else []) + ["Kept here, sent when the server answers; u on the list takes back the last one"]
+            rows += [row for r in waiting for row in led("     ", f"{r['title']}: {r['words']}", width, 5)]
         if held:
             rows += ([""] if rows else []) + ["Just done, and sent in a few seconds; u on the list takes back the last one"]
             rows += [row for a in held for row in led("     ", f"{a.entry.title}: {a.words}", width, 5)]
@@ -921,12 +950,7 @@ class Others(View):
         elif self.trouble:
             rows += ["", self.trouble]
         elif not rows:
-            rows = text.wrap("Nothing is with agents or for later, and nothing left the list "
-                             f"{'without you ' if self.mine else ''}in the last 7 days.", width)
-        if self.mine:
-            rows += ["", "Finished by you in the last 7 days" + (f", the last {MINE} of {len(self.mine)}" if len(self.mine) > MINE else "")]
-            for entry, told in self.mine[:MINE]:
-                rows += led("     ", entry.title, width, 5) + [dim("     " + row) for row in quote(told, width - 5)[:1]]
+            rows = text.wrap("Nothing is with agents or for later, and nothing left the list in the last 7 days.", width)
         if self.app.others:
             count = len(self.app.others)
             rows += ["", f"{count} request{'' if count == 1 else 's'} from other tools, for reading only"]
@@ -959,14 +983,23 @@ class Others(View):
         self.app.open(self.on()[1])
         return "back"
 
-    def undo(self) -> str:
-        part, entry, _ = self.on()
+    def undo(self) -> str | None:
+        part, entry, told = self.on()
         self.busy("Bringing it back...")
         if part == "left":
             self.app.store.take_back(entry)
+        elif part == "mine":
+            try:
+                entry = self.app.store.reopen(entry, "done", text.clip(told.split("\n")[0], 120))
+            except StoreError as exc:
+                if isinstance(exc, Unreachable):
+                    raise
+                self.message = f"It cannot be opened again: {text.clean(exc)}."
+                return None
         else:
             self.app.store.bring_back(entry)
         self.app._writes += 1
         self.app.refresh(keep=True)
-        self.app.message = "It is back on the list."
+        self.app.chosen = entry.request_id
+        self.app.message = "It is back on the list." + (" Its author may have acted on it already." if part == "mine" else "")
         return "back"

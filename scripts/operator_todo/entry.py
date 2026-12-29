@@ -577,10 +577,18 @@ def add_history(entry: Entry, events: list[dict[str, Any]], review: str, deferra
         text.parse_time(entry.later)
 
 
+_TASK = (
+    "key", "title", "why", "waiting", "ready", "kind", "where", "action", "steps", "options", "open", "check", "expected", "way_back")
+
+
 def same_task(one: Entry, other: Entry) -> bool:
     """Whether the user would read the same thing to do: not who asked, answered or confirmed it since."""
-    return all(getattr(one, name) == getattr(other, name) for name in (
-        "key", "title", "why", "waiting", "ready", "kind", "where", "action", "steps", "options", "open", "check", "expected", "way_back"))
+    return all(getattr(one, name) == getattr(other, name) for name in _TASK)
+
+
+def task_digest(entry: Entry) -> str:
+    """The same for a version that is not at hand any more."""
+    return hashlib.sha256(json.dumps([getattr(entry, name) for name in _TASK], sort_keys=True).encode()).hexdigest()
 
 
 def as_json(entry: Entry) -> dict[str, Any]:

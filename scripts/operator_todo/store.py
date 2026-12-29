@@ -1,7 +1,7 @@
 """The one durable list: operator requests at their owner, reached through the existing client.
 
-Nothing is decided locally. The copy of the last list is only for reading when the
-server cannot be reached.
+Nothing is decided locally. When the server cannot be reached, the copy of the last list
+is shown, and what the user does waits in the outbox.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 from . import entry as entries
 from . import origin, question as questions, settled, shell, text
 from .entry import Entry
+from .outbox import Outbox
 
 ROOT = Path(__file__).resolve().parents[2]
 LIMIT = ("This hands over the choice. It isn't approval to delete, publish, sign, spend or change access; "
@@ -30,6 +31,8 @@ ANOTHER_WAY = "The user has not done this. Find a way without the user, or expla
 _REMARK = "\nRemark: "
 NOTES = "\nThe user's notes: "
 REPLACED = "replaced by a corrected version"
+WITHDRAWN = "Withdrawn by its author: "
+REOPENED = "Reopened by the user. Recorded before: "
 NOTES_ROOM = 780  # characters that the notes at the steps may have together
 QUESTION = 1850  # characters of one question; the server keeps 2048, with the line that says who wrote it
 FOUND_BY_CHECK = "Already done, found by the check of:"
@@ -218,6 +221,7 @@ class Store:
         self._over: dict[str, list[str]] = {}  # what was recorded at requests that a later one follows
         self.quiet = False  # while the copy is read: nothing may ask the server
         self._raw: dict[str, dict[str, Any]] = {}  # the open requests as last read, with their history
+        self.outbox = Outbox(self)
 
     # Reading
 
@@ -295,7 +299,10 @@ class Store:
         return entry
 
     def reload(self, entry: Entry) -> Entry:
-        fresh = entries.from_snapshot(self.invoke("get", {"request_id": entry.request_id}))
+        return self.fetch(entry.request_id)
+
+    def fetch(self, request_id: str) -> Entry:
+        fresh = entries.from_snapshot(self.invoke("get", {"request_id": request_id}))
         if fresh is None:
             raise StoreError("changed", "this entry was rewritten for another tool")
         return self._with_history(fresh)
@@ -317,6 +324,31 @@ class Store:
             now = self.reload(entry)
             if now.state != "open" or now.delegated != entry.delegated or not entries.same_task(entry, now):
                 raise StoreError("changed", "the entry changed") from None
+
+    def do(self, entry: Entry, what: str, args: dict[str, Any]) -> None:
+        """An act of the user by its name, as it stands in the outbox."""
+        {"done": self.done, "ask": self.ask, "partly": self.partly, "later": self.later, "drop": self.close_for_good,
+         "delegate": self.delegate}[what](entry, **args, **({"by_user": True} if what == "done" else {}))
+        if what == "done":
+            self.forget_walk(entry)
+
+    def after(self, entry: Entry, what: str) -> None:
+        """What is left to do for an act that arrived without an answer."""
+        if what == "drop" and entry.state == "open" and entry.links and entry.skip_status == "blocked":
+            self._unlink(entry)  # it was cut off between the reason and this
+        if what == "done":
+            self.forget_walk(entry)
+
+    def gone(self, entry: Entry) -> str:
+        """Why an entry that was open is not on the list any more. "" while it is, or while its author replaces it."""
+        history = self.generations(entry.key)
+        if not history or history[-1]["state"] == "open":
+            return ""
+        end = self.ending(history[-1])
+        if end["kind"] == "withdrawn":
+            why = end["note"].removeprefix(WITHDRAWN)
+            return "" if why.startswith(REPLACED) else f"Its author withdrew it: {why or 'without a reason'}"
+        return f"It was closed ({end['state']}): {end['note']}"
 
     def generations(self, key: str) -> list[dict[str, Any]]:
         """Every request that this key has had, oldest first."""
@@ -565,7 +597,7 @@ class Store:
                 raise StoreError("taken", "somebody else was faster, or the entry changed; read it again") from None
             raise
 
-    def withdraw(self, entry: Entry, reason: str, how: str = "Withdrawn by its author: ") -> None:
+    def withdraw(self, entry: Entry, reason: str, how: str = WITHDRAWN) -> None:
         who = origin.me()
         self._step(entry, "skip", "completed", origin.signed(
             self.with_notes(entry, how + reason), origin.AUTHOR, f"{who['agent']}, session {who['session']}"), by_user=False)
@@ -837,10 +869,42 @@ class Store:
 
     def bring_back(self, entry: Entry) -> None:
         """The user says that it is still needed. No program takes it off again."""
-        entry.kept, entry.doubt, entry.again = True, None, "You brought it back after a program found it settled."
+        entry.kept = True
+        self._once_more(entry, "You brought it back after a program found it settled.", len(self.generations(entry.key)) + 1)
+
+    def _once_more(self, entry: Entry, why: str, generation: int) -> None:
+        entry.doubt, entry.again, entry.answers, entry.asked = None, why, [], None  # those belong to the old request
         packet = entries.to_packet(entry)
         packet["blocker"]["fresh_until"] = text.stamp(text.now() + timedelta(days=14))
-        self._publish(entry, len(self.generations(entry.key)) + 1, packet)
+        self._publish(entry, generation, packet)
+        entry.request_id = entries.request_id(self.repo, entry.key, generation)
+
+    def reopen(self, entry: Entry, what: str, words: str) -> Entry:
+        """Take back an act of the user that the server has. The entry as it is then."""
+        if what == "later":
+            now = self.reload(entry)
+            if now.state == "open" and now.later:
+                self._write("defer-clear", now.request_id, now.revision)
+        elif what == "delegate":
+            now = self.reload(entry)
+            if now.state != "open":
+                raise StoreError("changed", "its author has taken it already")
+            if now.delegated:
+                self.take_back(now)
+        else:
+            history = self.generations(entry.key)
+            if history[-1]["request_id"] != entry.request_id:
+                raise StoreError("changed", "its author has put it on the list again")
+            now = entries.from_snapshot(history[-1])
+            if now is None:
+                raise StoreError("changed", "this entry was rewritten for another tool")
+            if history[-1]["state"] != "open":
+                now.links = now.links or [{"work_item_id": d["work_item_id"], "session_id": d["session_id"]}
+                                          for d in history[-1]["dependants"]]
+                now.items = now.items or sorted({d["work_item_id"] for d in now.links})
+                self._once_more(now, REOPENED + words, len(history) + 1)
+        self.told()
+        return self.reload(now)
 
     # The copy for when the server is away
 
@@ -858,7 +922,8 @@ class Store:
         finally:
             self.quiet = False
 
-    def _save(self, path: Path, doc: dict[str, Any]) -> None:
+    def _save(self, path: Path, doc: Any) -> bool:
+        """Whether it could be written."""
         try:
             self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             part = path.with_suffix(f".{os.getpid()}")
@@ -866,8 +931,9 @@ class Store:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(doc, handle)
             os.replace(part, path)
+            return True
         except OSError:
-            pass  # both files are a convenience
+            return False
 
     def read_copy(self) -> dict[str, Any] | None:
         try:

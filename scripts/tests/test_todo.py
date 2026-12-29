@@ -695,10 +695,10 @@ def test_a_lost_result_says_what_really_happens(world):
     play = opened(world).until("Enter run").do("\r", "done, and checked")
     play.press("q").end()
     printed = " ".join(play.screen.text.split())
-    assert "NOT RECORDED: Water the herb bed" in printed and "Do not run it again" in printed
+    assert "Kept here, sent when the server answers: Water the herb bed: done, and checked" in printed
     world.owner._report_performed = real
-    # What it said is true: it stays, and Enter records it without running it again.
-    play = Play(world).until("started, no result yet", "read").do("\r", "Enter run", "\r", "a second time", "\r", "done already")
+    # What it said is true: the result is sent, and nothing runs again.
+    play = Play(world).until("Sent now: Water the herb bed", "Nothing for you.", "read")
     play.press("q").end()
     assert "watering" not in play.raw and ending(world)["state"] == "done"
 
