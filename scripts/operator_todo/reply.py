@@ -31,8 +31,8 @@ _HARM = ((re.compile(r"\brm\s|\bshred\b|\bunlink\b|--delete\b|\bdelete\b|\bdestr
          (re.compile(r"\.ssh\b|\.gnupg\b|\.env\b|credentials|\bprintenv\b|\bage\.key\b|secret", re.I), "touches secrets"))
 _HOST = re.compile(r"\w+://([^/\s\"':]+)|(?<![\w.-])[\w.-]+@([\w.-]+)|\b(www\.[\w.-]+)")
 # Programs that bring in and run or install something that nobody has read. A flake of this directory is not fetched.
-_FETCHED = re.compile(r"\b(?:npx|bunx|uvx|(?:pnpm|yarn)\s+dlx|npm\s+(?:exec|x|i|install)|uv\s+(?:tool|run\s+--with)|pipx\s+(?:run|install)"
-                      r"|pip[\d.]*\s+install|(?:docker|podman)\s+(?:\S+\s+)??(?:run|pull|create)|nix-shell\s+(?:-p|--packages)"
+_FETCHED = re.compile(r"\b(?:npx|bunx|uvx|(?:pnpm|yarn)\s+(?:dlx|add|install)|apt(?:-get)?\s+(?:-\S+\s+)*install|npm\s+(?:exec|x|i|install)|uv\s+(?:tool|run\s+--with)|pipx\s+(?:run|install)"
+                      r"|pip[\d.]*\s+install|(?:docker|podman)\s+(?:\S+\s+)??(?:run|pull|create)|(?:docker|podman)(?:-|\s+)compose\s(?:[^;|&\n]*?\s)??up|nix-shell\s+(?:-p|--packages)"
                       r"|(?:cargo|go|gem|brew|flatpak)\s+install)(?![\w-])|\bnix-env\s+-\w*i|\bgo\s+run\s+\S+@"
                       r"|\bnix\s+(?:-\S+\s+)*(?:run|shell|develop|build|profile\s+(?:install|add))\s(?:[^;|&\n]*?\s)??[\"']?"
                       r"(?:[a-z][\w+-]*:(?<!path:)|[a-z][\w-]*(?:/[\w./-]+)?#)", re.I)
@@ -66,7 +66,8 @@ def _contacted(command: str) -> list[str]:
             elif word.startswith("-J") and program in ("ssh", "scp", "sftp"):
                 found += [part.rpartition("@")[2].partition(":")[0] for part in word[2:].split(",")]
             elif word.startswith("-"):
-                skip = len(word) == 2 and word[1] in valued
+                takes = next((n for n, letter in enumerate(word) if n and letter in valued), 0) if word[:2] != "--" else 0
+                skip = takes == len(word) - 1 > 0  # the first letter that takes a value is the last: the value is the next word
             else:
                 if program in ("scp", "rsync", "git"):
                     host = re.match(rf"(?:[^@\s/:]+@)?({_NAME}):(?!//)", word)

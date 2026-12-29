@@ -25,6 +25,17 @@ MASK = "[masked]"
 _KEEP = 64 * 1024
 _NAMES = (r"(?:passw(?:or)?d|passphrase|passcode|secret|token|credential|authori[sz]ation|cookie|private[_-]?key"
           r"|preshared[_-]?key|api[_-]?key|access[_-]?key|key-data|\bpass(?=\s*[=:]))")
+_PLAIN = (r"(?:is|was|are|were|be|been|has|have|had|does|did|do|can|cannot|could|will|would|must|may|might|should|not|no|never|only|also|already"
+          r"|and|or|but|nor|if|when|then|than|that|this|which|who|the|a|an|its|your|their|for|of|on|to|in|at|from|by|with|without|as|into)")
+_STATE = (r"(?:needed|required|missing|wrong|right|correct|invalid|valid|expired|refused|accepted|rejected|empty|unset|set|stored|kept|used"
+          r"|unused|unchanged|changed|readable|there|here|files?|store|prompt|manager|names?|itself|option|flag)")
+_ENDS = r"[,;.!?)]*(?:\s|$)"
+# A word that also begins some passphrases, such as `correct`, is prose only at an end or before a plain word.
+_PROSE = rf"(?i:\[masked\]|{_PLAIN}{_ENDS}|{_STATE}(?:[,;.!?)]|\s*$|\s+{_PLAIN}{_ENDS}))"
+_STOP = r"(?:(?=[.!?][\"')]*\s+[A-Z(])|(?=[.!?]?$))"  # the end of a sentence or of the line
+_VALUE = rf"(?!{_PROSE})\S[^\n]*?{_STOP}"
+# In such prose still: a word of letters and digits.
+_CODE = re.compile(r"(?<![\w/.-])(?=[^\s]*[A-Za-z])(?=[^\s]*[0-9])[\w!@#$%^&*+-]{6,}(?=[\"'.,;:!?)]*(?:\s|$))")
 # Rather too much than too little: the user sees the text, and a word too many can be sent again as a question.
 _SECRETS = (
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), MASK),
@@ -37,7 +48,13 @@ _SECRETS = (
     (re.compile(r"(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1" + MASK),
     (re.compile(r"(://)[^\s\"']*@"), r"\1" + MASK + "@"),
     # The whole rest of the line. The separator goes too: the server refuses any text of the form `password: ...`.
-    (re.compile(rf"(?im)^(.*?{_NAMES}[\w-]*[\"']?)[ \t]*[ \t=:>][ \t]*\S.*$"), r"\1 " + MASK),
+    (re.compile(rf"(?im)^(.*?{_NAMES}[\w-]*[\"']?)[ \t]*[=:>][ \t]*\S.*$"), r"\1 " + MASK),
+    (re.compile(rf"(?im)^(.*?(?<!\S)--?[\w-]*{_NAMES}[\w-]*)[ \t]+(?!(?:option|flag)\b)\S.*$"), r"\1 " + MASK),
+    # Without a separator it may be prose: up to the end of the sentence, and not if an ordinary word follows.
+    (re.compile(rf"((?i:{_NAMES}[\w-]*[\"']?[ \t]+(?:(?:for|of|on|to|in|at|from)[ \t][^\n:=]{{0,80}}?)?(?:(?<=[ \t])(?:is|was)\b[ \t]*:?|[:=])))"
+                rf"[ \t]+{_VALUE}", re.M), r"\1 " + MASK),
+    (re.compile(rf"((?i:{_NAMES}[\w-]*[\"']?))[ \t]+{_VALUE}", re.M), r"\1 " + MASK),
+    (re.compile(rf"(?i:{_NAMES})[^\n]*?{_STOP}", re.M), lambda m: _CODE.sub(MASK, m[0])),
     (re.compile(r"(?im)^(.*\b(?:mysql|mariadb|sshpass)\S*\s(?:.*\s)?-p)[ \t]*\S+"), r"\1" + MASK),
     (re.compile(r"\b(?=[\w+-]*[a-z])(?=[\w+-]*[A-Z])(?=[\w+-]*[0-9])[\w+-]{32,}={0,2}"), MASK),
     (re.compile(r"(?<![\w/+=])(?=[\w/+]*[a-z])(?=[\w/+]*[A-Z])(?=[\w/+]*[0-9])[A-Za-z0-9/+]{40}(?![\w/+=])"), MASK),

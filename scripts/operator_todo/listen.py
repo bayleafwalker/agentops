@@ -34,6 +34,8 @@ EVERY = 30  # seconds between two looks
 ALIVE = timedelta(minutes=5)  # a session that wrote something since then may still answer by itself
 TOLD = timedelta(minutes=2)  # so long it has the question for itself
 TRIES = 2
+ODD = (ValueError, KeyError, TypeError, OverflowError)  # what a damaged record may raise
+KEEP = 24 * 60 * 60  # seconds that an answer waits for the server
 LEASE = timedelta(seconds=90)  # a sign of life holds so long; after a kill the list says so then
 TURN = timedelta(minutes=1)  # the same for a question that waits for its turn
 BUSY = "another question is being answered"
@@ -280,14 +282,14 @@ class Listener:
             name, revision = row["request_id"], row["revision"]
             if revision == 1 or self.quiet.get(name) == revision or not entries.is_entry(row):
                 continue
-            entry = entries.from_snapshot(row)
-            if entry is None:
-                continue
             try:
+                entry = entries.from_snapshot(row)
+                if entry is None:
+                    continue
                 entry = self.store.reload(entry)
             except Unreachable:
                 raise
-            except (StoreError, ValueError, KeyError, TypeError):
+            except (StoreError, *ODD):
                 continue  # one bad record must not stop the others
             if entry.open_question:
                 found.append(entry)
@@ -401,7 +403,10 @@ class Listener:
                                     self.settings.minutes * 60, meanwhile)
             path = self._keep(entry, reply.words(entry, reply.check(entry, answer.doc)))
             result = "kept until the server is back"
-            result = self._send(path)
+            try:
+                result = self._send(path)
+            except ODD as exc:  # what is wrong is the record and not the answer, which is tried again at the next look
+                self.say(f"{entry.key}: the answer is kept: {text.clean(exc)}")
         except Unavailable as exc:
             result, trouble = "unavailable", text.clean(exc.why)[:200]
             self.blocked[kind.name] = (exc.until or self.now() + timedelta(hours=1), trouble)
@@ -486,10 +491,14 @@ class Listener:
             if path.stem == self.running:
                 continue
             try:
+                if self.now().timestamp() - path.stat().st_mtime > KEEP:
+                    path.unlink(missing_ok=True)
+                    self.say(f"{path.stem}: a kept answer: dropped after a day")
+                    continue
                 self.say(f"{path.stem}: a kept answer: {self._send(path)}")
             except Unreachable:
                 raise
-            except (StoreError, Failed) as exc:
+            except (StoreError, Failed, *ODD) as exc:
                 self.say(f"{path.stem}: {text.clean(exc)}")
 
     def let_go(self) -> None:
@@ -589,6 +598,7 @@ def silence(store: Store, config: Config) -> str:
     with alone(store.state_dir) as free:
         if not free:
             return "Another `agentops todo listen` still runs on this machine; it goes on until its time is over."
+        answerer.stop_leftovers()
         try:
             Listener(store, config, Settings(), say=lambda row: None).let_go()
             return "Open questions now say that nobody is listening."

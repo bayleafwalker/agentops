@@ -1103,6 +1103,29 @@ def test_rather_too_much_is_masked(line):
     _check_content(shown)
 
 
+@pytest.mark.parametrize("line", [
+    "The secret is not needed. Stop the pump first.", "Your password was wrong; type it again.", "It asks for a password. Press Enter.",
+    "The token has expired. Sign in again.", "The secret in the garden file is missing. Write one.", "No credentials are needed here.",
+    "Use the --password option. Then wait."])
+def test_prose_about_secrets_stays(line):
+    from operator_requests import _check_content
+    assert shell.mask(line) == line
+    _check_content(line)
+
+
+@pytest.mark.parametrize("line,rest", [
+    ("The password is swordfish. Stop the pump first.", " Stop the pump first."), ("password swordfish", ""), ("Its secret: swordfish", ""),
+    ("The password for me@garden.example.invalid is swordfish. Wait.", " Wait."), ("password for the shed: swordfish", ""),
+    ("The password is correct swordfish battery. Wait.", ""), ("The password is not swordfish77 but swordfish78.", "."),
+    ("The token was changed to swordfish12. Wait.", " Wait."), ("The secret is needed. The password is swordfish.", "."),
+    ("tool --password in-swordfish --now", ""), ("machine shed login me password swordfish", ""), ("password is: swordfish", "")])
+def test_a_secret_in_prose_is_still_masked(line, rest):
+    from operator_requests import _check_content
+    shown = shell.mask(line)
+    assert "swordfish" not in shown and shell.MASK in shown and shown.endswith(rest) and shell.mask(shown) == shown, shown
+    _check_content(shown)
+
+
 def test_masked_text_is_accepted_by_the_client():
     from operator_requests import _check_content
     key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"

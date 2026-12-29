@@ -476,6 +476,23 @@ def test_a_long_outage_or_a_kill_keeps_the_answer_and_nobody_is_asked_twice(ear,
     assert ear.words() == "answered" and len(ear.asked_of) == 1 and not list(kept.parent.iterdir())
 
 
+def test_an_odd_record_does_not_stop_the_others_and_an_old_answer_is_dropped(ear, monkeypatch):
+    ear.ask()
+    ears = ear.listener()
+    kept = ears._keep(ear.load()[0], "Do this: wait.")
+    with monkeypatch.context() as patch:
+        for odd in (ValueError, KeyError, TypeError, OverflowError):
+            patch.setattr(ears, "_send", lambda path, odd=odd: (_ for _ in ()).throw(odd("x")))
+            assert ears.look() is False and kept.exists()
+        ear.add(**STEPS, key="cut-the-roses")
+        ear.ask(key="cut-the-roses")
+        ears.look()
+        assert len(ear.asked_of) == 1  # the other question gets its turn
+    ear.ahead(hours=25)
+    ears.send_kept()
+    assert not kept.exists()
+
+
 def test_an_answer_that_was_recorded_without_a_receipt_is_not_sent_again(ear):
     real, lost = ear.owner.__class__.__call__, []
 
@@ -561,7 +578,7 @@ def test_after_a_failed_step_the_answer_is_on_the_first_window(ear):
 
 @pytest.mark.parametrize("command", [
     "nix run github:some/tool", "nix shell nixpkgs#jq -c jq .", "nix run --refresh 'git+https://tap.example/x'", "npx tool", "uvx tool", "pipx run tool",
-    "docker run --rm image", "podman run image", "pip install tool", "python3 -m pip install tool", "nix-shell -p jq"])
+    "docker run --rm image", "docker compose -f x.yml up -d", "apt-get -y install jq", "pnpm add tool", "yarn install", "podman run image", "pip install tool", "python3 -m pip install tool", "nix-shell -p jq"])
 def test_a_program_that_is_fetched_gets_a_caution(ear, command):
     assert any("fetches a program" in c for c in reply.cautions(ear.load()[0], command))
 
@@ -576,12 +593,13 @@ def test_a_local_command_gets_none(ear, command):
 @pytest.mark.parametrize("command,host", [
     ("ssh tap.example uptime", "tap.example"), ("ssh -p 22 me@tap.example", "tap.example"), ("ssh -J jump.example garden.example", "jump.example"),
     ("scp plan tap.example:/x", "tap.example"), ("rsync -a . me@tap.example:x", "tap.example"), ("curl -sS -o out tap.example/x", "tap.example"),
-    ("wget tap.example", "tap.example"), ("curl localhost:80", "localhost"), ("bash -c 'ssh shed'", "shed"), ("curl arden.example/x", "arden.example"),
+    ("wget tap.example", "tap.example"), ("curl -XPOST tap.example/x", "tap.example"), ("curl -sSLo t tap.example/x", "tap.example"), ("curl localhost:80", "localhost"), ("bash -c 'ssh shed'", "shed"), ("curl arden.example/x", "arden.example"),
     ("ssh $HOST", "$HOST"), ("git clone tap.example:x/y", "tap.example")])
 def test_a_host_without_a_scheme_gets_a_caution_unless_the_entry_names_it(ear, command, host):
     ear.add(why="It is on garden.example.")
     entry = ear.load()[0]
     assert f"it contacts {host}, which the entry does not name" in reply.cautions(entry, command)
+    assert "it contacts t," not in " ".join(reply.cautions(entry, command))
     assert not [c for c in reply.cautions(entry, "ssh garden.example uptime") if "contacts" in c]
 
 
