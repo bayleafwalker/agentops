@@ -408,6 +408,49 @@ time.sleep(600)
 '''
 
 
+# What each unresolved effect of effect_histories() must be derived as.
+DERIVED = {'absorb-used': ('effect_uncertain', 'authorization-used-outcome-unproven'),
+           'absorb-unrecorded': ('unknown', 'authorization-use-not-established')}
+
+
+def derived_effects(h, authority, expires, tail, checkout, effects):
+    """The served derived state of each unresolved effect, by both of its reads.
+
+    Asked at the last instant the evidence is valid and after its expiry: time
+    must not change the state. Generated ids are named after their request.
+    """
+    captured = {name: file_digest(checkout / name) for name in ('harmless.txt', 'project.toml')}
+    captured['harmless.txt'] = file_digest(h.git / 'harmless.txt')
+    result = {}
+    for key, names in effects.items():
+        found = {'state-v1': authority.invoke('work.effect.state-v1', {'intent_id': names['intent_id']}, token=h.APPLIER_TOKEN)}
+        for case, as_of in (('valid', instant(expires)), ('expired', instant(expires + dt.timedelta(seconds=1)))):
+            for field, value in names.items():
+                answer = authority.invoke('work.evidence.evaluate-v2', {
+                    'run_id': h.RUN, 'subject': 'absorb-effect', 'as_of': as_of, 'current_input_digests': captured, 'expected_tail': tail,
+                    'basis': {'item_id': h.ITEM, 'expected_revision': h.REVISION, 'release_digest': h.pre['release_digest']}, field: value})
+                for receipt in ('observed_at', 'snapshot_digest'):  # the call's own time; a digest over generated ids
+                    h.check(f'{authority.name} {key} evaluation has its {receipt}', bool(answer.pop(receipt)))
+                found[f'evaluate-v2 {case} by {field}'] = answer
+        text = json.dumps(found, sort_keys=True)
+        for field, value in names.items():
+            text = text.replace(value, f'{key}-{field}')
+        result[key] = json.loads(text)
+        state, reason = DERIVED[key]
+        for read, answer in result[key].items():
+            derived = [(e['effect_state'], e['reason_code']) for e in answer['effects']]
+            h.check(f'{authority.name} {key} {read} derives {state}', derived == [(state, reason)])
+            if read != 'state-v1':
+                h.check(f'{authority.name} {key} {read} asks for reconciliation and grants nothing',
+                        (answer['effect_state'], answer['effect_reason_code']) == (state, reason) and answer['reason_codes'][0] == reason
+                        and answer['recommendation'] == 'reconcile' and answer['authorizes_execution'] is False)
+    return result
+
+
+def effect_states(derived):
+    return {key: {read: [e['effect_state'] for e in answer['effects']] for read, answer in found.items()} for key, found in derived.items()}
+
+
 def dead_harness(h, authority, arguments):
     """A real process consumes its authorization (or skips that) and is killed."""
     body = None if arguments is None else {
@@ -426,7 +469,7 @@ def dead_harness(h, authority, arguments):
 def effect_histories(h, authority, intents):
     """accepted+used+dead harness, and accepted+missing use receipt."""
     applier = {'token': h.APPLIER_TOKEN}
-    names, states, sent = {}, {}, []
+    names, states, sent, effects = {}, {}, [], {}
     for key, used in (('absorb-used', True), ('absorb-unrecorded', False)):
         intent = intents[key]
         accepted = authority.invoke('work.effect.accept-v1', {k: intent[k] for k in ('intent_id', 'revision', 'canonical_intent_digest')}, **applier)['intent']
@@ -449,11 +492,12 @@ def effect_histories(h, authority, intents):
             h.check(authority.name + ' use was permitted once and its retry permits nothing',
                     first['dispatch_permitted'] is True and again['dispatch_permitted'] is False and again['delivery'] == 'replay')
         states[key] = authority.invoke('work.effect.attempt-get-v1', {'attempt_id': consume['attempt_id']}, **applier)
+        effects[key] = {'intent_id': intent['intent_id'], 'attempt_id': consume['attempt_id']}
         names[consume['attempt_id']] = key + '-attempt'
         names[consume['authorization_digest']] = key + '-authorization'
     h.check(authority.name + ' used stays used, unrecorded use stays merely accepted',
             (states['absorb-used']['state'], states['absorb-unrecorded']['state']) == ('redeemed', 'accepted'))
-    return names, states, sent
+    return names, states, sent, effects
 
 
 def drive(h, authority, producer, paths, expires, live=False, crash=None):
@@ -556,20 +600,23 @@ def run(h):
     all_intents['crash'], cursors['crash'] = drive(h, crash, producers['crash'], paths, expires, crash=proxy)
     h.check('authority crashed after each of the four commits', not proxy.remaining and len(proxy.crashed) == 4)
 
-    raw, ended, expected_digests = {}, {}, {}
+    raw, ended, expected_digests, derived = {}, {}, {}, {}
     for name in HISTORIES:
         authority, history_intents = authorities[name], all_intents[name]
         names = {intent['intent_id']: key + '-intent' for key, intent in history_intents.items()}
         before_effects = evaluations(h, authority, expires, tail, producers[name][0])
-        attempt_names, attempts[name], sent = effect_histories(h, authority, history_intents)
+        attempt_names, attempts[name], sent, effects = effect_histories(h, authority, history_intents)
         names.update(attempt_names)
         results[name] = evaluations(h, authority, expires, tail, producers[name][0])
         h.check(name + ' evaluation is unmoved by an unresolved effect', differences(before_effects, results[name]) == [])
+        derived[name] = derived_effects(h, authority, expires, tail, producers[name][0], effects)
         # Settle the item last: a Decision is made by its authority, never queued.
         decision = authority.invoke('work.decision.record', {'item_id': h.ITEM, 'kind': 'accept', 'rationale': 'Synthetic absorb decision', 'evidence_digests': [],
                                                              'release_digest': h.pre['release_digest']}, key='absorb-decision', editor=True)
         h.check(name + ' item settled by its Decision', decision['status'] == 'done' and not decision['replayed'])
         results[name]['after-decision'] = evaluations(h, authority, expires, tail, producers[name][0])['last-valid-instant']
+        settled = derived_effects(h, authority, expires, tail, producers[name][0], effects)
+        h.check(name + ' a Decision changes no derived effect state', effect_states(settled) == effect_states(derived[name]))
         raw[name] = owner_rows(h, authority)
         ended[name], expected_digests[name] = dt.datetime.now(dt.timezone.utc), expected_requests(h, requests, sent)
         arrivals = [dt.datetime.fromisoformat(r['created_at']) for r in raw[name]['evidence_item']]
@@ -580,14 +627,14 @@ def run(h):
         lifetimes = [dt.datetime.fromisoformat(r['authorization_body']['expires_at']) - dt.datetime.fromisoformat(r['created_at']) for r in raw[name]['work_effect_attempt']]
         h.check(name + ' authorizations last exactly one day', [round(x.total_seconds()) for x in lifetimes] == [86400] * 2)
     report = {name: {'state': differences(states['online'], states[name]), 'evaluation': differences(results['online'], results[name]),
-                     'cursors': differences(cursors['online'], cursors[name])} for name in ('outage', 'crash')}
+                     'derived effects': differences(derived['online'], derived[name]), 'cursors': differences(cursors['online'], cursors[name])} for name in ('outage', 'crash')}
     own = {name: row_errors(raw[name], seeded[name], expected_digests[name], began, ended[name]) for name in HISTORIES}
     h.write(h.PACKET / 'absorb-state.json', states)
-    h.write(h.PACKET / 'absorb-evaluation.json', results)
+    h.write(h.PACKET / 'absorb-evaluation.json', {'evaluate-v1': results, 'derived effects': derived})
     h.write(h.PACKET / 'absorb-differences.json', report)
     h.RECEIPTS['absorb'] = {'marked_fields': MARKERS, 'valid_until': instant(expires),
                             'histories': {name: {'rows_by_table': {table: len(found) for table, found in states[name].items()},
-                                                 'evaluations': len(results[name]), 'false_digests_or_times': len(own[name]),
+                                                 'evaluations': len(results[name]), 'derived_effects': {k: v['state-v1']['effects'][0]['effect_state'] for k, v in derived[name].items()}, 'false_digests_or_times': len(own[name]),
                                                  'differences_from_online': None if name == 'online' else {k: len(v) for k, v in report[name].items()}}
                                           for name in HISTORIES}}
     for line in [f'{name} {part} {line}' for name, found in report.items() for part, lines in found.items() for line in lines]:
