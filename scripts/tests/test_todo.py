@@ -1192,7 +1192,7 @@ def test_a_failure_at_step_seven_is_reported_from_there(world, capsys):
     play.until("step 7 of 8").do("\r", ("It went wrong: exit status 5", "| pump: no power", "Enter tell its author"))
     play.do("\r", ("this will be sent", "is [masked]"), "x", "Your words", "\x1b[200~The lamp is off.\rSo is the pump.\x1b[201~", "> So is")
     play.do("\r", ("| Remark: The lamp is off.", "Enter send"), "\r", ("reported", "u takes it back")).press("q").end()
-    play = Play(world).until("stopped at step 7, reported", "read").do("\r", ("step 7 of 8", "exit status 5"))
+    play = Play(world).until("stopped at step 7, received", "read").do("\r", ("step 7 of 8", "exit status 5"))
     assert leave(play) == 0
     sent = world.load()[0].questions[0]["question"]
     assert sent.startswith("Step 7 of 8 failed: exit status 5\nRemark: The lamp is off.\nSo is the pump.\n$ echo token")
