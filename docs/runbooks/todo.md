@@ -69,7 +69,7 @@ What you finished in the last 7 days is on the page `o`: select it, then `u`. It
 "reopened by the user" in `results`, but may have acted on it already. A question that was sent stays.
 
 **Without the server** the copy from last time is shown with its age. Steps run, after Enter a second
-time, and what you do is kept on this machine (`~/.local/state/agentops/todo/outbox.json`, only for you
+time, asked once per page, and what you do is kept on this machine (`~/.local/state/agentops/todo/outbox.json`, only for you
 and masked) until the server answers. Then the open list or the hourly sweep sends it, once. The list
 says how much is kept, `o` shows it, and `u` takes the last one back. If the entry changed meanwhile,
 nothing is recorded, and `a` at the entry offers your words again. Reviewed actions need the server.
