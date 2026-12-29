@@ -460,7 +460,7 @@ def test_deferral_ends_by_itself(world):
 def test_ask_answer_and_ask_again(world, capsys):
     world.add()
     play = Screenplay(world).until("q quit").press("\r").until("[a] ask").press("a").until("What do you want to know?")
-    play.press("Which tap?\r").until("Asked.").press(" ").until("you asked, no answer yet").until("q quit").press("q").end()
+    play.press("Which tap?\r").until("Asked.").press(" ").until("you asked: received").until("q quit").press("q").end()
     assert world.main("questions") == 0
     assert "Which tap?" in capsys.readouterr().out
     assert world.add(title="Changed meanwhile") == 0  # an edit keeps the question
@@ -1287,7 +1287,7 @@ def test_a_failure_at_step_seven_is_reported_from_there(world, capsys):
     play.until("sentence of your own?").press("y").until("> ").press("\x1b[200~The lamp is off.\rSo is the pump.\x1b[201~")
     time.sleep(0.2)
     play.press("\r").until("This will be sent").until("is masked").until("Send it?").press("y").until("Reported.")
-    play.press(" ").until("stopped at step 7, reported").until("q quit").press("\r").until("[Enter] go on at step 7 of 8")
+    play.press(" ").until("stopped at step 7, received").until("q quit").press("\r").until("[Enter] go on at step 7 of 8")
     assert play.until("[q] back").press("qq").end() == 0
     sent = world.load()[0].questions[0]["question"]
     assert sent.startswith("Step 7 of 8 failed: exit status 5\nRemark: The lamp is off.\nSo is the pump.\n$ echo token")

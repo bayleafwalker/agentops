@@ -26,7 +26,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import actions, origin, settled, shell, text
+from . import actions, origin, question, settled, shell, text
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import NO_WAY_BACK, NOT_CHECKED, PARTLY, QUICK, Entry
 from .store import LIMIT, QUESTION as NOTE, Store, StoreError, Unreachable
@@ -306,14 +306,20 @@ def walk_label(entry: Entry) -> str:
         f"start, {total} steps" if total > 1 else "start")
 
 
+def asked_words(entry: Entry) -> str:
+    """Who has the open question, or why it waits."""
+    now = question.status(entry)
+    return f"you asked: {text.clip(now.words, 60)}" if now and entry.open_question else ""
+
+
 def badge(entry: Entry) -> str:
     if entry.started:
         return "you started it" if entry.kind == "session" else "started, no result yet"
     if entry.open_question:
         step = FAILED_STEP.match(entry.open_question["question"])
         if step:
-            return f"stopped at step {step[1]}, reported"
-        return "you asked, no answer yet"
+            return f"stopped at step {step[1]}, {asked_words(entry).removeprefix('you asked: ')}"
+        return asked_words(entry)
     if entry.failed:
         return "last try failed"
     if entry.left:
@@ -324,8 +330,8 @@ def badge(entry: Entry) -> str:
         return "probably not needed" if entry.doubt["reason"].startswith("Probably") else "may be out of date"
     if entry.at_step:
         at = min(entry.at_step + 1, len(entry.steps))
-        return ("answered, " if entry.questions else "") + f"step {at} of {len(entry.steps)}"
-    if entry.questions:
+        return ("answered, " if question.status(entry) else "") + f"step {at} of {len(entry.steps)}"
+    if question.status(entry):
         return "answered"
     if entry.stale:
         return "may be out of date"
@@ -1380,7 +1386,9 @@ def entry_lines(entry: Entry, width: int, *, ready: Ready | None = None, problem
         if reply:
             part("Answer", reply["answer"])
         else:
-            lines[-1:] = ["No answer yet.", ""]
+            now = question.status(entry) if asked is entry.open_question else None
+            lines[-1:] = [*(text.wrap(f"No answer yet: {now.words}." if now.state != question.NO_ANSWER else f"{now.words.capitalize()}.", width)
+                            if now else ["No answer yet."]), ""]
     if entry.failed:
         part(f"The last try failed ({text.ago(text.parse_time(entry.failed['at']))})", entry.failed["note"])
     if entry.kind == "decide":

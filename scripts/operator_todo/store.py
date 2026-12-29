@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import entry as entries
-from . import origin, settled, shell, text
+from . import origin, question as questions, settled, shell, text
 from .entry import Entry
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -426,15 +426,49 @@ class Store:
         question = entry.open_question
         if question is None:
             raise StoreError("no-question", "there is no open question on this entry")
-        entry.answers = [*entry.answers, {"to": question["revision"], "answer": reply,
-                                          "at": text.stamp(text.now())}][-5:]
+        at, seen = text.stamp(text.now()), max((a["to"] for a in entry.answers), default=0)
+        # Questions asked in a row are answered together, each with a word, so that none looks forgotten.
+        entry.answers = [*entry.answers, *({"to": q["revision"], "answer": "See the answer to your next question.", "at": at}
+                                           for q in entry.questions if seen < q["revision"] < question["revision"]),
+                         {"to": question["revision"], "answer": reply, "at": at}][-5:]
         packet = self.invoke("get", {"request_id": entry.request_id})["packet"]
         for step in packet["procedure"]["steps"]:
             if step["step_id"] == "ask":
-                step["partial_progress"] = json.dumps(entry.answers, sort_keys=True, ensure_ascii=False)
-                if len(step["partial_progress"]) > 4096:
-                    raise StoreError("too-long", "the answers are too long: keep this one short")
+                while len(kept := json.dumps(entry.answers, sort_keys=True, ensure_ascii=False)) > 4096:
+                    if len(entry.answers) == 1:
+                        raise StoreError("too-long", "the answer is too long: keep it short")
+                    entry.answers = entry.answers[1:]  # the oldest makes room
+                step["partial_progress"] = kept
         entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+
+    def note_question(self, entry: Entry, state: str, *, who: str = "", why: str = "", until: datetime | None = None,
+                      mark: str = "", tries: int = 0) -> None:
+        """Write who has the open question, or why it waits. Two at once: the server lets only the first write."""
+        last = entry.open_question
+        if last is None:
+            raise StoreError("no-question", "there is no open question on this entry")
+        now, old = text.now(), questions.record(entry)
+        since = old["since"] if old and old["state"] == state and old["mark"] == mark else text.stamp(now)
+        asked = {"to": last["revision"], "state": state, "who": who, "why": why[:300], "mark": mark, "tries": tries,
+                 "since": since, "until": text.stamp(until or now + questions.LAPSES)}
+        packet = self.invoke("get", {"request_id": entry.request_id})["packet"]
+        for step in packet["procedure"]["steps"]:
+            if step["step_id"] == "ask":
+                step["verification"] = json.dumps(asked, sort_keys=True, ensure_ascii=False)
+        entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+        entry.asked = asked
+
+    def pick(self, entry: Entry, who: str, mark: str) -> None:
+        """Take the open question. Doing it again is the sign of life; without one it is free after ten minutes."""
+        now, old = questions.status(entry), questions.record(entry)
+        if now and now.state == questions.WITH and old and old["mark"] != mark:
+            raise StoreError("taken", f"this question is {now.words}")
+        try:
+            self.note_question(entry, questions.WITH, who=who, mark=mark, tries=old["tries"] if old else 0)
+        except StoreError as exc:
+            if exc.code == "revision-conflict":
+                raise StoreError("taken", "somebody else was faster, or the entry changed; read it again") from None
+            raise
 
     def withdraw(self, entry: Entry, reason: str, how: str = "Withdrawn by its author: ") -> None:
         who = origin.me()
@@ -468,6 +502,7 @@ class Store:
             raise StoreError("left-to-you", "the user left this to you: end it with `agentops todo take`, or add it again "
                                             "with --again and why it needs the user")
         entry.answers, entry.again, entry.kept = old.answers, again or old.again, old.kept
+        entry.asked = old.asked
         for item in sorted(set(entry.items) - set(old.items)):
             old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
                 "work_item_id": item, "session_id": self.session})
@@ -487,7 +522,7 @@ class Store:
         if old.open_question:
             raise StoreError("question-open", "the user asked something about this entry; answer that first")
         # A changed task after a failed attempt or a question is a new request at the owner.
-        entry.answers = []
+        entry.answers, entry.asked = [], None
         self.withdraw(old, REPLACED)
         self._publish(entry, len(history) + 1)
         return "replaced"

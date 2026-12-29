@@ -19,6 +19,7 @@ class UserTimer:
     timeout: int  # seconds
     installed: str  # what to tell the user
     removed: str
+    verb: str = ""  # the words after `agentops` that install and remove it, if not `NAME timer`
 
     def files(self, folder: Path, program: Path) -> dict[Path, str]:
         path = ":".join(p for p in os.environ.get("PATH", "").split(":")
@@ -48,7 +49,7 @@ WantedBy=timers.target
         """install, remove or status. Returns what to tell the user."""
         folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
         files, timer = self.files(folder, program), f"{self.unit}.timer"
-        ours = f"agentops {self.command.split()[0]} timer"
+        ours = f"agentops {self.verb or self.command.split()[0] + ' timer'}"
 
         def systemctl(*words: str, check: bool = True) -> str:
             done = subprocess.run(["systemctl", "--user", *words], capture_output=True, text=True, check=False,
@@ -68,6 +69,7 @@ WantedBy=timers.target
             return [self.installed, f"Way back: {ours} remove"]
         if what == "remove":
             systemctl("disable", "--now", timer, check=False)
+            systemctl("stop", f"{self.unit}.service", check=False)
             for path in files:
                 path.unlink(missing_ok=True)
             systemctl("daemon-reload")

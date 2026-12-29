@@ -164,7 +164,7 @@ def test_a_mark_does_not_cut_the_title_of_the_chosen_entry(world):  # noqa: F811
     world.store.ask(world.load()[0], "Which drive?")
     for place in (0, None):
         rows = screen.list_lines(world.load(), 80, place=place, room=20)
-        assert title in rows[2] and "you asked, no answer yet *  by hand, 5 min" in rows[3]
+        assert title in rows[2] and "you asked: received *  by hand, 5 min" in rows[3]
         assert all(text.cells(row) <= 80 for row in rows)
 
 

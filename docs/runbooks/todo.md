@@ -224,7 +224,8 @@ agentops todo add entry.json            # add, or update by key; - reads stdin
 agentops todo add entry.json --dry-run  # check it, record nothing
 agentops todo withdraw KEY --reason "It rained"
 agentops todo take KEY "I use mint"      # take what the user left to you
-agentops todo questions                 # open questions from the user, any session
+agentops todo questions                 # open questions from the user, any session; free ones first
+agentops todo pick KEY                  # take one before you answer; again within 10 minutes: still at it
 agentops todo answer KEY "The left tap"
 agentops todo show KEY --json           # how it ended: the note, the decision, the reason
 ```
@@ -369,6 +370,45 @@ These faults are refused too, each with what to do instead: a placeholder such a
 and a step that asks the user to pass work to an agent. Other doubts are a note: no command at
 all, which is fine for steps by hand, or 45 minutes and more, which is fine if a command or the
 hands need that long. Entries that are on the list already are not judged.
+
+## Who answers a question
+
+A question belongs to its entry, not to a session. The list says who has it: `received`,
+`with claude since 13:06`, `waits until 23:00, allowance`, `answered`, `no answer found: ...`, or
+`nobody is listening` if no sign came for three minutes.
+
+`agentops todo listen` looks every half minute, with one request and no model.
+
+1. The session that raised the entry goes first if it wrote something in the last five minutes. It is
+   told which entry, without your text, and has two minutes to `pick` it. Codex gets a queued message.
+   Claude Code needs `hooks/todo-question.sh` as a `PostToolUse` hook for all tools; without it, it is
+   not waited for.
+2. Otherwise a small fresh session answers: Claude Code, else Codex, else OpenCode if it is set up. It
+   gets the entry, your question and a copy of the committed files of the entry's repository.
+3. If all are used up, the question waits until the first is back. A model on this machine may explain
+   meanwhile, but gives no steps.
+
+One question at a time, at most 20 starts a day, five minutes for an attempt. After two failed attempts
+it says that there is no answer; asking again starts afresh.
+
+```sh
+agentops todo listen install    # every day; way back, and the switch to turn it off: listen remove
+agentops todo listen status
+agentops todo listen            # one look, now
+```
+
+`todo-answering.json` beside the settings file may change `per_day`, `minutes`, `claude_model`,
+`codex_model`, `local_url` with `local_model`, and `opencode_model` with `opencode_repos`. OpenCode
+sends entries to an external provider: name only repositories whose entries may go there. What each
+answer took is in `~/.local/state/agentops/todo/answering.jsonl`.
+
+What holds an answerer is how it is started. Claude Code and OpenCode run in a service that sees only
+their program, that copy and their own login, with tools that only read; Codex runs in its own sandbox
+without a network. No API key is passed on. None of them reaches the list: they return fields, and the
+listener can only store an answer or corrected steps. A command passes the checks of a new entry, is
+shown whole and as not reviewed, and `Careful:` names what this program finds doubtful, for example that
+it deletes something or comes only from text you pasted. A model can still be wrong or be misled by
+pasted text: read the command before you run it.
 
 ## Reviewed actions
 
