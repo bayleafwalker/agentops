@@ -181,7 +181,7 @@ What a pass does not say:
 - The evaluation answers `unknown` and `reconcile` for both unresolved effects and
   grants nothing, as the gate requires. It does not tell them apart and does not
   derive `effect_uncertain`. The attempt records do: `redeemed` and `accepted`.
-  Deriving it is still open and comes before the live import.
+  Sprintctl derives it since 0.39.0. The test has to cover that before the live import.
 - The Decision is recorded directly at the service, after the outage. No carrier
   queues Decisions offline.
 - A false time inside the history's few minutes is found only where the same time is
@@ -196,7 +196,7 @@ In this order. The import does not start until step 1 has passed.
 1. Close two things about the absorb test above:
    - The served evaluation derives `effect_uncertain`, as the
      [preparation note](2026-10-03-s4-evidence-home-preparation.md) requires, and the
-     test expects it. This is not built yet.
+     test expects it. Sprintctl derives it since 0.39.0; the test does not expect it yet.
    - The test passes against the service release that is live that day. It passes for
      service 0.1.121 with Sprintctl 0.37.0, with limits: `effect_uncertain` not
      derived, the Decision not made offline, the `audit` and `knowledge` schemas not
@@ -204,8 +204,8 @@ In this order. The import does not start until step 1 has passed.
 2. The storage and importer login must be provisioned first. auditctl 0.4.0 must
    judge the lines.
 3. Freeze the private archive at one full commit id, with one manifest for each owning
-   name. The archive is the only source: its own collector fills it, and nothing is
-   committed to a project repository for the import.
+   name. The archive is the only source: known omissions are settled first and listed
+   privately, and nothing is committed to a project repository for the import.
 4. Someone other than the preparer reads and accepts each review.
 5. Rehearse exactly that input on a disposable database. Take a backup.
 6. Approve, import, compare. Any difference: undo. If all match, close the manifests.
