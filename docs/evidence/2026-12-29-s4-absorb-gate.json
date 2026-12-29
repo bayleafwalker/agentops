@@ -1,0 +1,135 @@
+{
+  "schema_version": "s4-absorb-result/v1",
+  "status": "absorb gate, offline equivalence, four committed-response-loss recoveries and three independent causal refusal histories passed",
+  "data": "invented; disposable local databases",
+  "run_at": "2026-12-29T19:28:42Z",
+  "image": "ghcr.io/bayleafwalker/vuoro-service@sha256:d20ed93baaca477fbc65f9c15c5f1a82f0c436e58470c2931f7076c16895ca87",
+  "versions": {
+    "auditctl": "0.4.0",
+    "sprintctl": "0.39.0",
+    "vuoro-adapter-kit": "0.2.2",
+    "vuoro-client": "0.1.9",
+    "vuoro-schema-runtime": "0.1.0",
+    "vuoro-service": "0.1.123",
+    "vuoro-workspace": "0.1.4"
+  },
+  "checks_passed": 958,
+  "histories": {
+    "online": {
+      "rows_by_table": {
+        "event": 4,
+        "evidence_item": 3,
+        "ingest_record": 1,
+        "ingest_repo_cursor": 1,
+        "ingest_stream": 1,
+        "release_commit": 1,
+        "reservation": 2,
+        "run": 1,
+        "schema_version": 1,
+        "sprint": 1,
+        "sprintctl_schema_capability": 1,
+        "track": 1,
+        "work_decision": 1,
+        "work_effect_attempt": 2,
+        "work_effect_attempt_event": 3,
+        "work_effect_intent": 2,
+        "work_idempotency_ledger": 11,
+        "work_item": 1,
+        "work_release": 1
+      },
+      "evaluations": 7,
+      "derived_effects": {
+        "absorb-used": "effect_uncertain",
+        "absorb-unrecorded": "unknown"
+      },
+      "false_digests_or_times": 0,
+      "differences_from_online": null
+    },
+    "outage": {
+      "rows_by_table": {
+        "event": 4,
+        "evidence_item": 3,
+        "ingest_record": 1,
+        "ingest_repo_cursor": 1,
+        "ingest_stream": 1,
+        "release_commit": 1,
+        "reservation": 2,
+        "run": 1,
+        "schema_version": 1,
+        "sprint": 1,
+        "sprintctl_schema_capability": 1,
+        "track": 1,
+        "work_decision": 1,
+        "work_effect_attempt": 2,
+        "work_effect_attempt_event": 3,
+        "work_effect_intent": 2,
+        "work_idempotency_ledger": 11,
+        "work_item": 1,
+        "work_release": 1
+      },
+      "evaluations": 7,
+      "derived_effects": {
+        "absorb-used": "effect_uncertain",
+        "absorb-unrecorded": "unknown"
+      },
+      "false_digests_or_times": 0,
+      "differences_from_online": {
+        "state": 0,
+        "evaluation": 0,
+        "derived effects": 0,
+        "cursors": 0
+      }
+    },
+    "crash": {
+      "rows_by_table": {
+        "event": 4,
+        "evidence_item": 3,
+        "ingest_record": 1,
+        "ingest_repo_cursor": 1,
+        "ingest_stream": 1,
+        "release_commit": 1,
+        "reservation": 2,
+        "run": 1,
+        "schema_version": 1,
+        "sprint": 1,
+        "sprintctl_schema_capability": 1,
+        "track": 1,
+        "work_decision": 1,
+        "work_effect_attempt": 2,
+        "work_effect_attempt_event": 3,
+        "work_effect_intent": 2,
+        "work_idempotency_ledger": 11,
+        "work_item": 1,
+        "work_release": 1
+      },
+      "evaluations": 7,
+      "derived_effects": {
+        "absorb-used": "effect_uncertain",
+        "absorb-unrecorded": "unknown"
+      },
+      "false_digests_or_times": 0,
+      "differences_from_online": {
+        "state": 0,
+        "evaluation": 0,
+        "derived effects": 0,
+        "cursors": 0
+      }
+    }
+  },
+  "fields_allowed_to_differ": 44,
+  "false_values_found": {
+    "fields": 44,
+    "missed": 0
+  },
+  "receipt_sha256": {
+    "absorb-state.json": "37352af557dfe4d6c8186333635f96640375660d77f376ab2c6c263f03d9704a",
+    "absorb-evaluation.json": "54c01159ce08cff3759b2478aec7ef5f1b623c1b5dc865509ad2a38f2e96e827",
+    "absorb-differences.json": "ed9a3ce6df066b4ac4560f855ade06d62a835c342a471e240a81d3b732f83bb9"
+  },
+  "harness_sha256": {
+    "s4-offline-causal-proof.py": "03cfe33cca1a2c0105955b27de42670dea0aea2c4f1d90244bf27795dea35579",
+    "s4-offline-causal-pg.sh": "a8ed49a8b2d09f42612c510d6d6a542d9ee1d3b0971047bb93f9735c45d7b8fa",
+    "s4_absorb_gate.py": "dd39211b7cc928b4ac55e8483011a38720af4d48e10eca2b11ea1d148b9b71b7",
+    "artifact-pins.json": "30c5a061b175b6fabdfc5b3aefbdff8a0871bd091144a38c4d66a659939b7431"
+  }
+}
