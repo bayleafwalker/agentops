@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import origin, screen, settled, text
+from . import origin, pages, screen, text
 from .entry import Entry, from_snapshot
 from .store import Store, follow
 
@@ -31,25 +31,26 @@ class Paper(screen.Terminal):
     def size(self) -> os.terminal_size:
         return os.terminal_size((self.wide, 100_000))
 
-    def key(self, *, fresh: bool = False) -> str:
-        raise RuntimeError("a view has no keys")
-
-    def line(self, prompt: str, *, paste: bool = False, start: str = "") -> str:
+    def key(self, timeout: float | None = None) -> str:
         raise RuntimeError("a view has no keys")
 
 
-def _app(store: Store, width: int) -> screen.App:
-    return screen.App(store, None, Paper(width))  # type: ignore[arg-type]  # without a library no action can be read
+class Shown(screen.App):
+    """The pages without anything that happens beside them."""
+
+    def __init__(self, store: Store, width: int) -> None:
+        super().__init__(store, None, Paper(width))  # type: ignore[arg-type]  # without a library no action can be read
+
+    def background(self, work: Any, then: Any) -> None:
+        pass
 
 
 def view_list(store: Store, width: int) -> None:
-    app = _app(store, width)
-    loaded = store.load()
-    app.entries, app.others, app.unreadable = loaded.waiting, len(loaded.others), loaded.unreadable
-    app.left = [e for e in loaded.entries if e.delegated]
-    app.give_numbers({})
+    app = Shown(store, width)
+    app.take(store.load(), keep=False, save=False)
+    app.fresh = True
     app.term.say(MARK)
-    app.draw_list(app.visible())
+    app.paint(app.list_page(), screen.Pager())
     if any(e.action for e in app.entries):
         app.term.say("", "Not done here: when the user opens the list, the checks of reviewed actions run, "
                          "and what is already done leaves the list.")
@@ -57,24 +58,23 @@ def view_list(store: Store, width: int) -> None:
 
 
 def view_entry(store: Store, entry: Entry, width: int) -> None:
-    app = _app(store, width)
+    app = Shown(store, width)
     follow(entry, store.walk(entry))
-    app.warnings = settled.dry_check(entry)  # looks for files only
-    keys = screen.entry_keys(entry, False)
+    view = pages.view_for(app, entry)
     say = app.term.say
     say(MARK)
     if entry.delegated:
         say("The user left this to its author, so it is not on the user's list now. See: agentops todo results")
-    app.draw_entry(entry, None, "", keys, 0)
+    page = view.page()
+    app.paint(page, view.pager)
     say("")
     if entry.action:
-        say("[d] do it now: offered as well if the reviewed action can be read from main and has something to run. "
-            "That is not looked up here. The user also sees there what the action does.")
-    for key, name in (("enter", "Enter"), ("d", "d"), ("c", "c"), *(() if entry.kind == "session" else (("h", "h"),))):
-        if not any(k.startswith(f"[{name}]") for k in keys) and not (key == "d" and entry.action):
-            say(f"[{name}] is not offered: {screen.why_not(entry, key)}")
-    if entry.kind == "decide":
-        say("", "After [d] the user sees:", *screen.question_rows(entry, app.term.width))
+        say("Not looked up here: what the reviewed action does. The user sees its command there, and Enter runs it.")
+    offered = {key for key, _ in [*view.keys(), *view.more()]}
+    for key in ("Enter", "c", "d"):
+        if key not in offered and not (key == "Enter" and entry.action):
+            say(f"{key} does nothing yet: {view.why(key)}")
+    say("", "All details, which the user sees with i:", "", *pages.Details(app, entry, []).body())
     say("", "Not done here: when the user opens an entry, the list looks again whether it is still needed.",
         "To press the keys yourself, on a throwaway copy: agentops todo practice ENTRY.json")
 

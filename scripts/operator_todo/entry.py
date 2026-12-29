@@ -572,6 +572,12 @@ def add_history(entry: Entry, events: list[dict[str, Any]], review: str, deferra
         text.parse_time(entry.later)
 
 
+def same_task(one: Entry, other: Entry) -> bool:
+    """Whether the user would read the same thing to do: not who asked, answered or confirmed it since."""
+    return all(getattr(one, name) == getattr(other, name) for name in (
+        "key", "title", "why", "kind", "where", "action", "steps", "options", "open", "check", "expected", "way_back"))
+
+
 def as_json(entry: Entry) -> dict[str, Any]:
     """For programs: the same facts as on the screen, cleaned the same way."""
     def tidy(value: Any) -> Any:

@@ -14,14 +14,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import todo_support as support  # noqa: E402
-from operator_todo import answerer, listen, question, reply, screen, text  # noqa: E402
+from operator_todo import answerer, entry as entries, listen, question, reply, screen, text  # noqa: E402
 from operator_todo.answerer import Answer, Failed, Unavailable  # noqa: E402
 from operator_todo.store import Store, StoreError, Unreachable  # noqa: E402
 from test_todo import ending, world  # noqa: E402, F401
+from vt import Play  # noqa: E402
 
 STEPS = {"action": None, "steps": [{"say": "Open the tap.", "run": "./tap open", "expect": "Water.", "if_wrong": "No water."}]}
 GOOD = {"do": "Turn the key at the wall first.", "command": "./tap unlock", "see": "The word open.", "different": "Ask again with what it says.",
-        "because": "The tap has a lock.", "steps": [], "cannot": ""}
+        "because": "The tap has a lock.", "cannot": "", "who_knows": ""}
 SESSION = "0a1b2c3d-1111-2222-3333-444455556666"
 HOOK = Path(__file__).resolve().parents[2] / "hooks" / "todo-question.sh"
 
@@ -353,21 +354,6 @@ def test_the_day_has_an_end(ear):
     assert ear.words() == "answered"
 
 
-def test_a_short_outage_does_not_lose_the_answer(ear):
-    calls = []
-
-    def down(operation, args, real=ear.owner.__class__.__call__):
-        if ear.asked_of and len(calls) < 3:
-            calls.append(operation)
-            raise Unreachable("x")
-        return real(ear.owner, operation, args)
-    ear.ask()
-    ears = ear.listener()
-    ears.store.invoke = down
-    settle(ears)
-    assert len(calls) == 3 and ear.words() == "answered" and len(ear.asked_of) == 1
-
-
 def test_an_entry_that_ended_meanwhile_is_left_alone(ear):
     def finished(tick):
         ear.store.withdraw(ear.load()[0], "It rained")
@@ -395,7 +381,7 @@ def test_a_quiet_list_costs_one_request(ear):
     ({"command": "echo aGk= | base64 -d"}, "cannot see"), ({"command": "./tap\n./other"}, "more than one line"),
     ({"command": "./tap \u202eopen"}, r"U\+202E"), ({"command": "./tap <which tap>"}, "fill in"), ({"command": 'echo "$HASH"'}, "gives"),
     ({"because": "Then run `git push --force`."}, "only `command`"), ({"see": "First:\n$ ./tap"}, "holds a command"),
-    ({"different": "Run git reset --hard."}, "only `command`"), ({"do": "x" * 301}, "longer than 300"), ({"cannot": "No file names the tap."}, "No file"),
+    ({"different": "Run git reset --hard."}, "only `command`"), ({"do": "x" * 301}, "longer than 300"), ({"cannot": "No file names the tap."}, "needs `who_knows`"),
     ({"do": "", "command": "./tap"}, "needs `do`"), ({"see": ""}, "needs `see`"), ({"do": "Ask the agent to open it."}, "pass work to an agent"),
     ({"command": "./tap ghp_abcdefghijklmnopqrst0123"}, "secret")])
 def test_an_answer_that_a_new_entry_could_not_hold_is_not_given(ear, over, says):
@@ -434,39 +420,6 @@ def test_an_address_in_the_words_is_pointed_out_too(ear):
     assert "Careful" not in reply.words(ear.load()[0], GOOD)
 
 
-def test_corrected_steps_go_the_way_of_an_author_and_say_so(ear):
-    better = [{"say": "Unlock and open the tap.", "run": "./tap open --unlock", "expect": "Water.", "if_wrong": "No water."}]
-    ear.does["claude"] = {**GOOD, "command": "", "do": "Go through the corrected steps.", "steps": better}
-    ear.ask()
-    settle(ear.listener())
-    (entry,) = ear.load()
-    assert entry.steps == better and entry.again == question.CORRECTED + "Go through the corrected steps. The tap has a lock."
-    assert ending(ear)["state"] == "open" and not entry.questions and ear.words() == screen.badge(entry) == "answered"
-    long = {**reply.LIMITS, "do": "One. " * 40, "because": "Two two two. " * 20}
-    assert len(reply.corrected(long)) <= 300 and reply.corrected(long).endswith("two.")
-
-
-def test_an_outage_in_the_middle_of_a_correction_does_not_lose_the_entry(ear, monkeypatch):
-    ear.store.session = SESSION
-    ear.add(**STEPS, key="cut-the-roses")
-    links = next(e for e in ear.load() if e.key == "cut-the-roses").links
-    better = [{"say": "Unlock and open the tap.", "run": "./tap open --unlock", "expect": "Water.", "if_wrong": "No water."}]
-    ear.does["claude"] = {**GOOD, "steps": better}
-    ear.ask(key="cut-the-roses")
-    ears, real, down = ear.listener(), Store._publish, []
-
-    def publish(self, *args, **over):
-        if len(down) < 2:
-            down.append(1)
-            raise Unreachable("x")
-        return real(self, *args, **over)
-    monkeypatch.setattr(Store, "_publish", publish)
-    settle(ears)
-    (entry,) = [e for e in ear.load() if e.key == "cut-the-roses"]
-    assert entry.steps == better and [d["session_id"] for d in entry.links] == [d["session_id"] for d in links] == [SESSION]
-    assert "the answering agent" in str(entry.author)
-
-
 def test_the_timer_names_its_own_way_back_and_stops_what_runs(monkeypatch, tmp_path):
     called = []
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
@@ -478,12 +431,130 @@ def test_the_timer_names_its_own_way_back_and_stops_what_runs(monkeypatch, tmp_p
     assert ["stop", "agentops-todo-listen.service"] in called and not list((tmp_path / "systemd" / "user").iterdir())
 
 
-@pytest.mark.parametrize("run", ["rm -rf beds", "curl https://tap.example/x -o x", "./tap | sh", "./tap <which>"])
-def test_doubtful_corrections_are_left_out(ear, run):
-    ear.does["claude"] = {**GOOD, "steps": [{"say": "Open the tap.", "run": run, "expect": "Water.", "if_wrong": ""}]}
+def test_not_to_be_told_from_here_is_a_result_and_is_shown_whole(ear):
+    looked = "I read the plan and the program of the tap. Neither says which key is the right one. " * 4
+    ear.does["claude"] = {**dict.fromkeys(GOOD, ""), "cannot": looked, "who_knows": "The agent that wrote the entry, or a look at the wall."}
     ear.ask()
     settle(ear.listener())
-    assert ear.load()[0].steps == STEPS["steps"] and ear.words() == "answered"
+    (entry,) = ear.load()
+    assert len(ear.asked_of) == 1 and ear.words() == "answered"
+    told = entry.answers[0]["answer"]
+    assert told == f"This cannot be told from here: {looked.strip()}\nWho could tell: The agent that wrote the entry, or a look at the wall."
+
+
+def test_an_answer_never_changes_the_entry(ear):
+    before = ear.load()[0]
+    ear.does["claude"] = {**GOOD, "steps": [{"say": "Open it.", "run": "./other", "expect": "", "if_wrong": ""}]}
+    ear.ask()
+    settle(ear.listener())
+    after = ear.load()[0]
+    assert entries.same_task(before, after) and after.request_id == before.request_id and len(ear.owner.requests) == 1
+
+
+# What may not be lost, and what must stay true
+
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_long_outage_or_a_kill_keeps_the_answer_and_nobody_is_asked_twice(ear, killed):
+    def away(tick):
+        ear.owner.down = True
+        return GOOD
+    ear.does["claude"] = away
+    ear.ask()
+    ears = ear.listener()
+    with pytest.raises(Unreachable):
+        ears.look()
+    (kept,) = (ear.tmp / "state" / "answers").iterdir()
+    assert kept.stat().st_mode & 0o777 == 0o600 and kept.parent.stat().st_mode & 0o777 == 0o700
+    ear.ahead(hours=7)
+    for _ in range(3):
+        with pytest.raises(Unreachable):
+            ears.look()
+    ear.owner.down = False
+    settle(ear.listener() if killed else ears)
+    assert ear.words() == "answered" and len(ear.asked_of) == 1 and not list(kept.parent.iterdir())
+
+
+def test_an_answer_that_was_recorded_without_a_receipt_is_not_sent_again(ear):
+    real, lost = ear.owner.__class__.__call__, []
+
+    def loses(operation, args):
+        found = real(ear.owner, operation, args)
+        if ear.asked_of and operation == "revise" and not lost:
+            lost.append(1)
+            raise Unreachable("x")
+        return found
+    ear.ask()
+    ears = ear.listener()
+    ears.store.invoke = loses
+    with pytest.raises(Unreachable):
+        ears.look()
+    settle(ears)
+    assert lost and len(ear.load()[0].answers) == 1 and len(ear.asked_of) == 1
+
+
+def test_after_a_kill_the_state_is_true_again_soon(ear):
+    def killed(tick):
+        for _ in range(4):
+            ear.ahead(seconds=50)
+            tick()
+            assert ear.words().startswith("with claude since")  # renewed for as long as it works
+        raise KeyboardInterrupt
+    ear.does["claude"] = killed
+    ear.ask()
+    with pytest.raises(KeyboardInterrupt):
+        ear.listener().look()
+    ear.ahead(seconds=95)
+    assert ear.words() == "nobody is listening"
+
+
+def test_removing_the_listener_clears_what_it_said_at_once(ear):
+    ear.add(**STEPS, key="cut-the-roses")
+
+    def killed(tick):
+        raise KeyboardInterrupt
+    ear.does["claude"] = killed
+    ear.ask()
+    ear.ask(key="cut-the-roses")
+    with pytest.raises(KeyboardInterrupt):
+        ear.listener().look()
+    assert ear.words().startswith("with claude") and listen.BUSY in ear.words("cut-the-roses")
+    assert listen.silence(ear.store, ear.config) == "Open questions now say that nobody is listening."
+    assert ear.words() == ear.words("cut-the-roses") == "nobody is listening"
+    ear.does.clear()
+    settle(ear.listener())
+    assert ear.words() == ear.words("cut-the-roses") == "answered"
+    ear.owner.down = True
+    assert "cannot be reached" in listen.silence(ear.store, ear.config)
+    ear.owner.down = False
+
+
+def test_the_user_records_from_a_page_that_was_open_while_the_state_changed(ear):
+    ear.ask()
+    page = ear.load()[0]
+    settle(ear.listener())
+    assert ear.load()[0].revision > page.revision
+    ear.store.record(page, lambda e: ear.store.done(e, "Done by hand.", by_user=True))
+    assert ending(ear)["state"] == "done"
+
+
+def test_changed_steps_still_ask_again(ear):
+    page = ear.load()[0]
+    ear.add(action=None, steps=[{"say": "Open the other tap.", "run": "./tap two", "expect": "Water.", "if_wrong": "No water."}])
+    with pytest.raises(StoreError, match="the entry changed"):
+        ear.store.record(page, lambda e: ear.store.done(e, "Done by hand.", by_user=True))
+    assert ending(ear)["state"] == "open"
+
+
+def test_after_a_failed_step_the_answer_is_on_the_first_window(ear):
+    noise = "\n".join(f"row {n} of a long output" for n in range(40))
+    ear.ask(f"Step 1 of 1 failed: exit status 3\n$ ./tap open\nOutput:\n{noise}")
+    settle(ear.listener())
+    play = Play(ear, size=(24, 80)).until("answered").do("\r", ("Answer", "Do this: Turn the key", "$ ./tap unlock", "NOT REVIEWED"))
+    try:
+        assert "of a long output" not in play.screen.text.split("$ ./tap unlock")[0]
+    finally:
+        os.kill(play.pid, 9)
+        os.waitpid(play.pid, 0)
 
 
 def test_an_answerer_cannot_end_the_entry(ear):

@@ -37,11 +37,21 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from operator_requests import RequestClientError, _check_content  # noqa: E402
 from operator_todo import actions, entry as entries, faults, lane, ledger, origin, practice, screen, settled, text  # noqa: E402
 from operator_todo.actions import ActionError, Config, Library  # noqa: E402
 from operator_todo.entry import EntryError  # noqa: E402
 from operator_todo.store import Owner, Store, StoreError, Unreachable  # noqa: E402
+
+
+def _check_content(value: Any) -> None:
+    """Refuse what looks like a secret. Loaded only when used: it takes longer than the first page may."""
+    from operator_requests import _check_content as check
+    check(value)
+
+
+def _refused(exc: BaseException) -> bool:
+    module = sys.modules.get("operator_requests")
+    return bool(module and isinstance(exc, module.RequestClientError))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -168,9 +178,6 @@ def interactive(store: Store, library: Library) -> int:
         return app.run()
     except Unreachable as exc:
         return _show_copy(store, exc, False, app.term.width)
-    except KeyboardInterrupt:
-        print()
-        return 130
 
 
 def show_one(store: Store, key: str, as_json: bool, number: int | None = None,
@@ -471,12 +478,11 @@ def main(argv: list[str] | None = None, *, store: Store | None = None, library: 
     except Unreachable as exc:
         print(f"todo: the server cannot be reached ({exc}); nothing is known to be recorded", file=sys.stderr)
         return 3
-    except StoreError as exc:
+    except Exception as exc:
+        if not isinstance(exc, (ActionError, StoreError, ledger.LedgerError, OSError, UnicodeDecodeError)) and not _refused(exc):
+            raise
         print(f"todo: {exc}", file=sys.stderr)
-        return 4 if exc.code == "taken" else 2
-    except (ActionError, RequestClientError, ledger.LedgerError, OSError, UnicodeDecodeError) as exc:
-        print(f"todo: {exc}", file=sys.stderr)
-        return 2
+        return 4 if getattr(exc, "code", "") == "taken" else 2
     finally:
         if owner is not None:
             owner.close()

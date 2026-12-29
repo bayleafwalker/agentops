@@ -6,145 +6,110 @@ decide, sign in to, or look at. The entries are
 second database and no service.
 
 ```
-2 things wait for you, about 7 min in all
+TODO   2 for you, about 7 min   1 to sit down for                  read 09:41:07
 
-| > 1  Sign the spring newsletter                                    sign, 2 min
-|      Waiting: 120 members get the planting calendar.
-|      Name: sign-newsletter, 12 days ago
+> 1  Sign the spring newsletter                                      sign  2 min
+     Frees: 120 members get the planting calendar.
+  2  Water the herb bed                                           by hand  5 min
 
-|   2  Water the herb bed                                         by hand, 5 min
-|      Waiting: Planting the basil.
+Sit down for
+  3  Decide together what the garden is for                     sit down  45 min
+
+Enter open   z not now   m not mine   / find   o with agents   ? keys   q quit
 ```
 
-The order is by use: a near deadline, how much work an entry frees and how short
-it is. Age only decides near-ties.
+The order is by use: a near deadline, how much work an entry frees and how short it is.
 
 ## Using it
 
-The chosen entry is told in full, with its name. The name never changes. A number stays
-with its entry until you read the list again with `r` or open it again, so gaps show what
-is done. In a message, use the name or the title.
+Enter does the main thing, and the last row says what that is. A command that works takes
+three keys: Enter opens the entry, Enter runs the command, Enter says that it worked. Then
+the list comes back with the next entry chosen.
 
-On the list, `/` finds an entry by its name or by words from its title. `f` shows only
-those that take 10 minutes or less.
-
-Open an entry with its number or Enter, then:
+A key means the same on every page. The last row names those that matter most there, and `?` all.
 
 | Key | What happens |
 | --- | --- |
-| Enter | Goes through the steps one by one, or goes on where you were. See below. |
-| `d` | Checks that it is still needed, shows exactly what will run and where, runs it when you press Enter, checks the result and records it. For a decision: choose an option or type your own answer. |
-| `1` to `6` | On a decision: choose that option. It asks before it records. |
-| `h` | You did it by hand. The check runs. Without a check it asks for your word, and records that it was not checked. |
-| `s` | Skip until a day (`3d`, `friday`, `2027-01-31`), or `never` with a reason; it asks before it drops the entry. |
-| `m` | Not mine: leave this entry to its author. See below. |
-| `a` | Ask a question; a paste may have several lines. The answer appears at the same entry. |
-| `c` | Copy one command, chosen by number if there are several. It uses `wl-copy`, `xclip`, tmux or the terminal itself (OSC 52) and says which of these it cannot be sure of. |
+| Enter | The main thing: open, run, copy, it worked, record, send. |
+| `1` to `9` | Selects, or opens that entry on the list. |
+| `c`, `r` | Copy the command. Run it again, or although it was copied or done. |
+| `x` | It went wrong. The step, its command and the output are filled in; you see all that is sent. |
+| `a` | Ask its author. A paste may have several lines. The answer appears at the entry. |
+| `d` | Done, or how far you got: all of it, a part is left, go on later, done with a note. |
+| `n`, `p` | The next step without doing this one, the step before. |
+| `z` | Not now: tomorrow, in 3 days, next week, another day, or never with a reason. |
+| `m` | Not mine: leave it to its author. See below. |
+| `u` | Undo what you just did. On the page `o`: bring an entry back. |
+| `i` | All details, with the name of the entry and all that a command printed. |
+| `o` | What is with agents, for later, or left the list without you. |
+| `/` | Find an entry by its name or by words from its title. |
+| `q`, Esc | Back. On the list it ends the program. |
 
-`m` has two answers. Both take the entry off the list and take a remark if you want.
+**Ten seconds to undo.** There is no "Are you sure?". What you do is kept here for ten seconds
+and only then sent; until then `u` takes it back. If you leave the list with `q` it is sent at once, and
+the terminal shows what was recorded. Ctrl-C, a closed window or a killed program sends nothing of
+it, and the entry is still on the list. A command that ran cannot be undone, only what you
+said about it. That it failed is recorded at once.
 
-- `1`, you decide: its author makes this choice. The page shows what the author recommends
-  and the way back, or that there is none.
-- `2`, you could already decide this: the same, and `results` tells the author, with a count,
-  that it did not have to ask.
+**The first page** is the copy from last time, with its age. The server's answer replaces it in
+place. An entry is read again before anything of it runs. Once you press a key, entries keep
+their place and number and new ones come last. While it is open the list reads itself again.
 
-This hands over the choice. It isn't approval to delete, publish, sign, spend or change access;
-whatever needed your approval before still does. If only you can do the step, `1` is missing and `2`
-says "find a way without me, or explain why it needs me". That holds for `sign` and `sign-in`,
-for an action that needs a key or cannot be read, and for steps that name a key, a password or a
-signature. It approves nothing.
+**Steps.** Each step is a page: what to do, the whole command, what you should see and when to stop.
 
-Until its author takes it, `u` on the list shows it and takes it back.
+- A command runs in the entry's directory and in your terminal, on the normal screen, where its
+  output stays. The page then shows how it ended and the last rows. If it failed, Enter
+  writes the report for you, and `n` goes on all the same; the record names such steps.
+- A command runs only after all of it was on the screen. If it is longer than the window, Enter
+  turns the page first. After a change of the window's size it must be seen again.
+- A command for another machine, or a missing directory, can only be copied. Copy it with Enter, and Enter
+  then means that it worked.
+- If a step prints a value that a later one needs, it is put into that command before you see
+  it. Only letters, digits and `. _ : / @ % + = , -` go in, and no `-` at the start, so a value
+  cannot run as code. Any other value is shown, and you fill it in yourself with `c`.
+- Every command starts anew: a `cd` or `export` does not reach the next step.
+- Your place, the values and your notes are kept on this machine. A value that looks like a
+  secret is not. If the terminal closes while a command runs, the step says that it may still be
+  running, and Enter runs it a second time only when you press it twice.
+- After the last step comes the check that its author gave, if it can run here.
 
-Rows that start with `|` hold text from agents, repositories or programs. The
-other rows are the tool's own. A long entry turns pages with space and `b`.
+**Reviewed actions** say so above the command. They come from `main` of an allowed repository. Enter
+looks first whether it is still needed, runs it, checks the result and records it. All other commands are
+marked NOT REVIEWED: they run with all your rights, just as if you had pasted them, so read them first.
 
-A command is one unbroken line without a mark, in its own colour, so that you can
-select it with the mouse. Your terminal may wrap it. The row above names it, and if it
-is long the row below says that it ends there. A path, link or command inside another
-text is repeated in this way if the rows cut it. A command with characters other than
-plain ASCII, several lines or a long gap can mislead the eye: it is framed with those
-characters written as numbers, and is neither copied nor run.
+**Decisions.** A number selects, Enter records. Nothing is selected for you. The last number is for
+your own words.
 
-`agentops todo show KEY --commands` prints only the commands, one per line;
-`--command 1` prints one.
+**Something to sit down for** has no steps. The page says why it needs you, what to have ready and
+what a good end looks like. Enter opens the right place, if its author named one. When you
+come back, it asks how far you got.
 
-`d` is there only for a reviewed action. Other commands are marked NOT REVIEWED:
-they run with all your rights, just as if you had pasted them, so read them first.
+**Not mine.** `1`, you decide: its author makes this choice. `2`, you could have decided this without
+asking: the same, and `results` tells the author, with a count. `3` adds a remark. The page shows the way
+back, or that there is none. This hands over the choice. It isn't approval to delete, publish, sign, spend
+or change access; whatever needed your approval before still does. If only you can do the step, `1` is
+missing and `2` says "find a way without me, or explain why it needs me". That holds for `sign` and
+`sign-in`, for an action that needs a key or cannot be read, and for steps that name a key, a password
+or a signature. Until its author takes it, `o` shows it and `u` there brings it back.
 
-A failed attempt with `d` stays on the list with what went wrong. It is
-never recorded as done.
+**What you see.** Text from agents, repositories and programs stands behind a `|` or after a word of
+the tool. A command is one unbroken line in its own colour, so that you can select it with
+the mouse. One with characters other than plain ASCII, several lines or a long gap can mislead the
+eye: those characters are written as numbers, and it is neither copied nor run. `c` uses `wl-copy`,
+`xclip`, tmux or the terminal itself (OSC 52), and says if it cannot be sure. In a report, what looks like a
+secret is replaced by `[masked]`. That catches the usual forms, not every one, so read it before you send it.
 
-When the list opens, and with `r`, it fetches the reviewed actions again and runs
-the checks that say `auto_check = true`. An entry whose check already passes leaves
-the list, unless it is one that no program may take off ([the rule](#what-it-notices-by-itself)).
-What the action does and the evidence are shown and recorded. After a failed or
-unfinished attempt a passing check is not enough; you confirm it with `d` or `h`. An attempt without a result is shown as started, and `d` asks before it runs
-a second time.
-
-An entry or action that cannot be read is named as such. The others still work.
-
-Without a terminal, with `--plain` or with `--json`, the list is only printed: no
-check runs and nothing changes. If the server cannot be reached, the last copy is
-shown with its age and can only be read (exit code 3). Without a copy it says that
-what waits is unknown, which is not the same as an empty list.
-
-### Something to sit down for
-
-Some entries have no steps, such as "Decide together what the garden is for". The page says
-why it needs you, what to have ready and what a good end looks like.
-
-| Key | What happens |
-| --- | --- |
-| Enter | Starts it. If its author named a command that opens the right place, you see it and Enter runs it. |
-| `d` | Done. With `r` you can add a short note for its author. |
-| `w` | Partly done: you type what is left. It stays on the list and shows that. |
-| `s` | Not now: until a day, or never. |
-
-`m`, `a`, `c` and `q` work as everywhere. No program takes such an entry off the list.
-
-### Step by step
-
-Each step is one screen: what to do, the whole command, what you should see, and when
-to stop. A line of marks shows how far you are.
-
-| Key | What happens |
-| --- | --- |
-| Enter | Runs the command that is shown, in the entry's directory and in your terminal. When it looks right, Enter goes on. For a step without a command it means done. |
-| `e`, `w`, `s` | Only at a step without a command: done, with a note for its author; partly done, with what is left; not now. Your notes go into whatever is recorded next, however you leave the entry, and are shown before that. |
-| `c` | Copies the command and stays. Enter then means that it worked. |
-| `x` | At a command: something is wrong. The step, its command and the output are filled in, and you can add a sentence. You see exactly what is sent before it is sent. |
-| `n`, `p`, `a`, `q` | Skip, the step before, ask about this step, leave. |
-
-- A step stops at an exit status other than 0, or if the text that its author expects
-  is missing. Then you report it, try again, or go on anyway with `g`. A step that you passed
-  over is marked `!`, not done, and the record names it.
-- If a step prints a value that a later one needs, it is kept and put into that command
-  as text before you see it. A value that is missing is asked for. Only letters, digits and
-  `. _ : / @ % + = , -` go in, and no `-` at the start, so a value cannot run as code
-  wherever it lands. Any other value is shown, and you fill it in yourself with `c`.
-- If the terminal closes while a command runs, the step says that it may still be running
-  and asks before it runs a second time.
-- Every command starts anew in the entry's directory. A `cd` or `export` does not reach
-  the next step.
-- Where you are, and the values, are kept on this machine only. The list shows
-  `step 4 of 8`. A value that looks like a secret is not kept.
-- After the last step it names the steps that were skipped or failed; their number goes back
-  to them. Then it offers the entry's check, shows what you should see, and asks
-  before it records the entry as done. The record names those steps.
-- A command that names another machine or a missing directory can only be copied.
-- A command runs only if all of it is on the screen, and not if the window changed its size
-  after it was shown.
-- In a report, what looks like a secret is replaced by `[masked]`. After a word
-  such as password, secret, token or authorization that is the rest of the line. It catches the
-  usual forms, not every one, so read the text before you send it.
+**Without a terminal**, with `--plain` or with `--json`, the list is only printed: no check runs and nothing
+changes. If the server cannot be reached, the last copy is shown with its age (exit code 3). Without a copy
+it says that what waits is unknown, which is not the same as an empty list.
+`agentops todo show KEY --commands` prints only the commands of an entry, `--command 1` one of them.
 
 ## What it notices by itself
 
 `agentops todo sweep` looks once at every entry and starts nothing that changes
 something else. `--dry-run` only tells.
 
-- Settled, by `done_when`: the entry leaves the list with the evidence. `u` on the list, or
+- Settled, by `done_when`: the entry leaves the list with the evidence. `o` on the list, or
   `agentops todo --settled`, shows what left without you in the last 7 days. There you can
   bring it back, and then no program takes it off again.
 - Never taken off by a program: things to decide, sign or look at; an entry you have
@@ -152,15 +117,16 @@ something else. `--dry-run` only tells.
   left a field blank; and one that says `cannot_check`, even if the check of its reviewed
   action passes. If its conditions hold, it is marked. With `cannot_check` there is nothing
   to look at, so only its age or closed work items mark it.
-- The same rule holds when you open the list or press `r`. Then only the checks of reviewed
-  actions run; the other conditions are left to the sweep and to opening an entry.
+- The same rule holds when you open the list. Then only the checks of reviewed actions that say
+  `auto_check = true` run; the other conditions are left to the sweep and to opening an entry. After a failed
+  or unfinished attempt a passing check is not enough.
 - Marked "probably not needed" or "may be out of date": its pull request was closed without
   a merge, its work items are closed, or its author has not confirmed it for `fresh_days`
   (14 if not given). Adding the entry again confirms it.
 - A source that fails or does not answer counts as unknown. It settles nothing.
 
-When you open an entry it looks again. If the entry is settled, it says so before you
-start. It also names folders, programs and variables that the steps need and that are not
+When you open an entry it looks again. If the entry is settled, the page says so, and Enter takes
+it off instead of running anything. It also names folders, programs and variables that the steps need and that are not
 here. That is a hint: it reads simple commands only.
 
 To do this every hour, once, from the main checkout:
@@ -185,7 +151,7 @@ agentops todo log water-the-herbs    # one entry
 - What a command printed, what you typed and values that were filled in are never in it. A
   decision in your own words is recorded as such, without the words.
   `agentops todo show NAME` has them, from the server.
-- It is written in the background after your key. If auditctl or the server is away, nothing
+- It is written in the background, after the server has it. If auditctl or the server is away, nothing
   is lost and you see nothing of it: the next action, `agentops todo log` or the hourly sweep
   adds what is missing, each thing once.
 - The ledger is the one in `workspace` (see the settings). It must lie outside every Git
@@ -234,7 +200,7 @@ To see what the user sees, and what became of your entries:
 
 ```sh
 agentops todo view                      # the user's list; --width 60 for a narrow window
-agentops todo view KEY                  # the page of one entry, its keys, and why a key is missing
+agentops todo view KEY                  # the page of one entry, why a key is missing, and all details
 agentops todo results --since 3d --mine # what came back and what to do next; also --json
 agentops todo log KEY                   # the lasting record of what was run or decided
 agentops todo practice entry.json       # press the keys yourself on a throwaway list
@@ -389,10 +355,17 @@ A question belongs to its entry, not to a session. The list says who has it: `re
    meanwhile, but gives no steps.
 
 One question at a time, at most 20 starts a day, five minutes for an attempt. After two failed attempts
-it says that there is no answer; asking again starts afresh.
+it says that there is no answer; asking again starts afresh. "This cannot be told from here" is an
+answer: it says who could tell, and nobody tries a second time. An answer never changes the entry; if
+its steps are wrong, the answer says so and its author corrects them.
+
+A finished answer is kept in `~/.local/state/agentops/todo/answers` until the server has it, so an outage
+or a restart costs no second one. If the listener is killed, the list says `nobody is listening` within
+two minutes, and the timer starts it again.
 
 ```sh
-agentops todo listen install    # every day; way back, and the switch to turn it off: listen remove
+agentops todo listen install    # every day; way back, and the switch to turn it off: listen remove,
+                                # which also tells the open questions that nobody listens
 agentops todo listen status
 agentops todo listen            # one look, now
 ```
@@ -405,7 +378,7 @@ answer took is in `~/.local/state/agentops/todo/answering.jsonl`.
 What holds an answerer is how it is started. Claude Code and OpenCode run in a service that sees only
 their program, that copy and their own login, with tools that only read; Codex runs in its own sandbox
 without a network. No API key is passed on. None of them reaches the list: they return fields, and the
-listener can only store an answer or corrected steps. A command passes the checks of a new entry, is
+listener can only store an answer. A command passes the checks of a new entry, is
 shown whole and as not reviewed, and `Careful:` names what this program finds doubtful, for example that
 it deletes something or comes only from text you pasted. A model can still be wrong or be misled by
 pasted text: read the command before you run it.
@@ -471,7 +444,7 @@ max = 10
   for getting there. Interpreters, and programs that a script calls, come from your
   `PATH`.
 - Text from requests is shown without escape sequences, control characters or
-  invisible characters, and every row of it starts with `|`, except the unbroken lines
+  invisible characters, and never at the start of a row without a mark, except the unbroken lines
   to copy. It can still say
   something untrue, or use letters that look like others in a title or a reason.
 - Acting needs a real terminal. It is refused if a variable marks the session as an

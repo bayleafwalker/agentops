@@ -58,6 +58,8 @@ class Owner:
         self._child: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str] = queue.Queue()
         self._number = 0
+        self._lock = threading.RLock()  # the list reads and records in the background
+        self._over = False
 
     def _start(self) -> subprocess.Popen[str]:
         if self._child is None:
@@ -75,6 +77,12 @@ class Owner:
         return self._child
 
     def __call__(self, operation: str, arguments: dict[str, Any]) -> Any:
+        with self._lock:
+            if self._over:
+                raise Unreachable("no-answer", "the list is closed")
+            return self._ask(operation, arguments)
+
+    def _ask(self, operation: str, arguments: dict[str, Any]) -> Any:
         self._number += 1
         message = {"jsonrpc": "2.0", "id": self._number, "method": "tools/call", "params": {
             "name": "operator_request_" + operation.replace("-", "_"),
@@ -101,6 +109,11 @@ class Owner:
             kind = Unreachable if code in ("owner-initialization-refused", "owner-transport-failed") or "unavailable" in code else StoreError
             raise kind(code, text.clean(value.get("message", "")))
         return value
+
+    def end(self) -> None:
+        """Close it for good, also under a request that still waits for its answer in the background."""
+        self._over = True
+        self.close()
 
     def close(self) -> None:
         child, self._child = self._child, None
@@ -167,6 +180,8 @@ class Store:
         self.state_dir = state_dir or Path(base) / "agentops" / "todo"
         self.told: Callable[[], None] = lambda: None  # called after something came of an entry
         self._over: dict[str, list[str]] = {}  # what was recorded at requests that a later one follows
+        self.quiet = False  # while the copy is read: nothing may ask the server
+        self._raw: dict[str, dict[str, Any]] = {}  # the open requests as last read, with their history
 
     # Reading
 
@@ -180,8 +195,22 @@ class Store:
             if len(page["requests"]) < 100:
                 break
             arguments = {**arguments, "after_request_id": page["next_after_request_id"]}
-        found, others, unreadable = [], [], []
+        rows, known = [], self._raw or (self.read_copy() or {}).get("raw") or {}
         for snapshot in snapshots:
+            row = known.get(snapshot["request_id"]) if entries.is_entry(snapshot) else None
+            # A history never changes under the same revision.
+            same = isinstance(row, dict) and (row.get("snapshot") or {}).get("revision") == snapshot["revision"]
+            rows.append({**(row if same else {}), "snapshot": snapshot})
+        loaded = self._build(rows)
+        self._raw = {row["snapshot"]["request_id"]: row for row in rows if "events" in row}
+        return loaded
+
+    def _build(self, rows: list[dict[str, Any]], *, ask: bool = True) -> Loaded:
+        """Entries from what the server said. Without `ask` nothing more is read, as from the copy."""
+        found: list[Entry] = []
+        others, unreadable = [], []
+        for row in rows:
+            snapshot = row["snapshot"]
             if not entries.is_entry(snapshot):
                 others.append(snapshot)
                 continue
@@ -189,7 +218,7 @@ class Store:
             try:
                 if entry is None:
                     raise ValueError
-                found.append(self._with_history(entry))
+                found.append(self._with_history(entry, row, ask=ask))
             except Unreachable:
                 raise
             except Exception:
@@ -210,11 +239,19 @@ class Store:
                 return events
             after = page["next_after_revision"]
 
-    def _with_history(self, entry: Entry) -> Entry:
-        if entry.revision > 1:  # revision 1 has nothing but its publication
-            attention = self.invoke("attention", {"request_id": entry.request_id})
-            events = self._events(entry.request_id)
-            entries.add_history(entry, events, attention["review"], attention["deferral"])
+    def _with_history(self, entry: Entry, row: dict[str, Any] | None = None, *, ask: bool = True) -> Entry:
+        """`row` keeps what was read, and spares reading it again."""
+        row = {} if row is None else row
+        if "events" not in row:  # revision 1 has nothing but its publication
+            row["events"] = self._events(entry.request_id) if entry.revision > 1 else []
+        events = row["events"]
+        if events:
+            review, deferral = "review", None
+            if events[-1]["action"] == "deferred":  # anything later ends the wait, so only then is it asked
+                if ask:
+                    row["attention"] = self.invoke("attention", {"request_id": entry.request_id})
+                review, deferral = row["attention"]["review"], row["attention"]["deferral"]
+            entries.add_history(entry, events, review, deferral)
             for event in events:
                 details = event.get("details") or {}
                 if details.get("step_id") == "skip":
@@ -226,6 +263,21 @@ class Store:
         if fresh is None:
             raise StoreError("changed", "this entry was rewritten for another tool")
         return self._with_history(fresh)
+
+    def record(self, entry: Entry, act: Callable[[Entry], None]) -> None:
+        """Do `act` with an entry that was read a while ago. If the server has a newer one, only if the task is the same.
+
+        An answer, or an agent that takes a question, changes the revision but not what the user agreed to.
+        """
+        try:
+            act(entry)
+        except StoreError as exc:
+            if exc.code not in ("revision-conflict", "request-not-open"):
+                raise
+            now = self.reload(entry)
+            if now.state != "open" or not entries.same_task(entry, now):
+                raise StoreError("changed", "the entry changed") from None
+            act(now)
 
     def generations(self, key: str) -> list[dict[str, Any]]:
         """Every request that this key has had, oldest first."""
@@ -573,6 +625,8 @@ class Store:
         """The user's notes in what was recorded at a request that is over, less its replacement by its author."""
         if request_id not in self._over:
             try:
+                if self.quiet:
+                    return []
                 events = self._events(request_id)
             except StoreError:
                 return []  # a note shown twice does less harm than one that is lost
@@ -586,7 +640,8 @@ class Store:
 
         `failed` has the steps that failed and were passed over, with how; `running` a step whose end was not seen.
         `ran` and `notes`, if any: the steps whose command ran from here, and what the user noted at a step.
-        `earlier`: the notes at steps that its author has changed since.
+        `earlier`: the notes at steps that its author has changed since. `last`: the step that was copied or run last
+        and of which the user did not say how it went, as `step`, `how`, `at` and for one that ran `code` and `good`.
         """
         earlier = ""
         try:
@@ -609,6 +664,7 @@ class Store:
                 return {"at": doc["at"], "done": doc["done"], "values": doc["values"], "failed": failed,
                         "running": running or None,
                         **({"earlier": earlier} if earlier else {}),
+                        **({"last": doc["last"]} if isinstance(doc.get("last"), dict) else {}),
                         **({"ran": sorted({int(n) for n in doc["ran"]})} if doc.get("ran") else {}),
                         **({"notes": {str(int(n)): str(note) for n, note in doc["notes"].items()}} if doc.get("notes") else {})}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -631,7 +687,7 @@ class Store:
 
     def save_walk(self, entry: Entry, state: dict[str, Any]) -> None:
         # A value that looks like a secret is asked for again instead of being kept.
-        state = {k: v for k, v in state.items() if v or k not in ("ran", "notes", "earlier")}
+        state = {k: v for k, v in state.items() if v or k not in ("ran", "notes", "earlier", "last")}
         kept = {k: v for k, v in state["values"].items() if shell.mask(f"{k[1:]}={v}") == f"{k[1:]}={v}"}
         self._save(self._walk_file(entry), {**state, "values": kept, "steps": entries.steps_digest(entry)})
 
@@ -702,7 +758,17 @@ class Store:
 
     def save_copy(self, found: list[Entry]) -> None:
         self._save(self.state_dir / "last-list.json",
-                   {"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found]})
+                   {"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found], "raw": self._raw})
+
+    def copied(self) -> tuple[Loaded, datetime] | None:
+        """The list as it was read last, and when. Nothing is asked, so it may be wrong by now."""
+        copy, self.quiet = self.read_copy(), True
+        try:
+            return (self._build(list(copy["raw"].values()), ask=False), text.parse_time(copy["at"])) if copy else None
+        except Exception:  # noqa: BLE001 - from an older version, or damaged: then the server tells
+            return None
+        finally:
+            self.quiet = False
 
     def _save(self, path: Path, doc: dict[str, Any]) -> None:
         try:

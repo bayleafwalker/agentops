@@ -8,12 +8,13 @@ from __future__ import annotations
 import copy
 import os
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import lane, screen, settled, text
-from .actions import ActionError, Library, Outcome, Ready
+from . import lane, pages, screen, settled, text
+from .actions import Library, Outcome, Ready
 from .entry import Entry, from_input
 from .screen import bold, command_rows
 from .store import Store, StoreError, Unreachable
@@ -27,70 +28,73 @@ class Stage(screen.Terminal):
     @property
     def size(self) -> os.terminal_size:
         real = super().size
-        return os.terminal_size((real.columns, max(real.lines - self.label_rows(real.columns), 1)))
+        return os.terminal_size((real.columns, max(real.lines - len(self._label(real.columns)), 1)))
+
+    def above(self) -> list[str]:
+        return self._label(super().size.columns)
 
     @staticmethod
-    def label_rows(columns: int) -> int:
-        return len(text.wrap(LABEL, max(min(columns, 100), 30)))
-
-    def clear(self) -> None:
-        super().clear()
-        self.say(bold(LABEL))
+    def _label(columns: int) -> list[str]:
+        return [bold(row) for row in text.wrap(LABEL, max(min(columns, 100), 30))]
 
     def copy(self, value: str) -> str:
         return "PRACTICE: not copied. The user would now have it on the clipboard."
 
 
+class Pretend(pages.Menu):
+    """Instead of running a command: how should it end?"""
+
+    def __init__(self, app: screen.App, command: str, folder: object, name: str) -> None:
+        super().__init__(app)
+        self.command, self.folder, self.name = command, folder, name
+        self.ending = (1, "PRACTICE: made-up output of a failure")
+
+    def question(self) -> str:
+        return f"PRACTICE: {self.name} is not run. How should it end?"
+
+    def options(self) -> list[tuple[int, str, str]]:
+        return [(1, "it worked", ""), (2, "it failed", ""), (3, "it worked and printed something", "")]
+
+    def after(self) -> list[str]:
+        return [*command_rows(self.command, self.width, "This would now run"), "in", *screen.foreign_rows(self.folder, self.width)]
+
+    def choose(self, number: int) -> str | None:
+        if number == 1:
+            self.ending = (0, "")
+        elif number == 3:
+            output = self.app.words(self.page, "What does it print?", "use it", self.pager)
+            if not output:
+                return None
+            self.ending = (0, output)
+        return "done"
+
+
 class Practice(screen.App):
-    def close_finished(self) -> None:
-        pass
+    worked = False  # how the last action was said to end
 
-    def on_opening(self, entry: Entry) -> bool:
-        self.warnings = settled.dry_check(entry)  # looks for files only
-        return False
+    def close_finished(self) -> list[tuple[Entry, str]]:
+        return []
 
-    def _settled(self, ready: Ready) -> Outcome:
-        return Outcome("unknown", "PRACTICE: the check was not run")
+    def judge(self, entry: Entry) -> settled.Verdict:
+        return settled.Verdict()
 
     def execute(self, command: str, folder: Path, name: str) -> tuple[int, str]:
-        self.term.say(*command_rows(command, self.term.width, f"PRACTICE: not run. {name} would now run"),
-                      "in", *screen.foreign_rows(folder, self.term.width))
-        code, output = self.pretend()
-        self.term.say(bold(f"{name} ended: exit status {code}."))
-        return code, output
+        page = Pretend(self, command, folder, name)
+        self.show(page)
+        return page.ending
 
-    def pretend(self) -> tuple[int, str]:
-        term = self.term
-        while True:
-            term.say("", bold("PRACTICE: [Enter] it worked   [f] it failed   [o] it worked and printed something"))
-            key = term.key(fresh=True)
-            if key == "enter":
-                return 0, ""
-            if key == "o":
-                return 0, term.line("What does it print? > ", paste=True)
-            if key in ("f", "q", "quit", "back"):
-                return 1, "PRACTICE: made-up output of a failure"
+    def check(self, ready: Ready, part: str = "check") -> Outcome:
+        if part == "ready" or self.worked:
+            return Outcome("done", "PRACTICE")
+        return Outcome("not-done", "PRACTICE: the check was not run")
 
-    def do(self, entry: Entry) -> bool:
-        if entry.kind == "decide":
-            return self.decide(entry)
-        term = self.term
-        try:
-            ready = self.library.prepare(entry.action or {}, fresh=True)
-        except (ActionError, OSError) as exc:
-            term.say("This cannot run:")
-            term.quote(exc)
-            term.pause()
-            return False
-        term.say(*screen.plan_lines(ready, term.width, "PRACTICE: the check was not run"))
-        code, _ = self.pretend()
-        if code:
-            self.store.failed(entry, f"The command ended with an error (code {code}), and the check says it is not done.")
-        else:
-            self.store.done(entry, "Done from the list, and checked: PRACTICE", by_user=True)
-        term.say(bold("It did not work. It stays on the list." if code else "Done."))
-        term.pause()
-        return True
+    def settle(self, ready: Ready) -> Outcome:
+        return Outcome("done", "PRACTICE") if self.worked else Outcome("unknown", "PRACTICE: the check was not run")
+
+    def start_action(self, ready: Ready) -> tuple[int, str]:
+        code, _ = self.execute(ready.shown("run"), ready.repo, "The reviewed action")
+        self.worked = not code
+        return code, ""
 
 
 def examples() -> list[Entry]:
@@ -150,6 +154,7 @@ class MemoryOwner:
         self.may_approve, self.down = may_approve, False
         self.calls: list[str] = []
         self.offset = timedelta()
+        self.lock = threading.RLock()
 
     def now(self) -> datetime:
         return datetime.now(timezone.utc) + self.offset
@@ -160,9 +165,10 @@ class MemoryOwner:
     def __call__(self, operation: str, args: dict):
         if self.down:
             raise Unreachable("owner-transport-failed", "no route")
-        args = copy.deepcopy(args)
-        self.calls.append(operation)
-        return copy.deepcopy(getattr(self, "_" + operation.replace("-", "_"))(args))
+        with self.lock:
+            args = copy.deepcopy(args)
+            self.calls.append(operation)
+            return copy.deepcopy(getattr(self, "_" + operation.replace("-", "_"))(args))
 
     def _snapshot(self, row: dict) -> dict:
         deps = [{**d, "current_work_revision": str(self.item_revision.get(d["work_item_id"], 1)),
