@@ -5,7 +5,7 @@ import socket
 import time
 from typing import Any
 
-from . import settled, shell, text
+from . import settled, shell, text, turn
 from .actions import ActionError, Outcome, Ready
 from .entry import NO_WAY_BACK, PARTLY, Entry
 from .screen import (CHANGED, App, Page, Pager, adopt, badge, bold, command_rows, dim, entry_head, entry_lines, unanswered,
@@ -29,7 +29,7 @@ KEYS = {
     "u": "undo what you just did, also after it was sent, or bring an entry back",
     "i": "all details",
     "v": "show the new version, after its author changed it",
-    "o": "what is with agents, for later, or left the list",
+    "o": "what is with agents, for later, or left the list: not your move now",
     "/": "find an entry",
     "?": "all keys",
     "q": "back, like Esc; on the list it ends the program",
@@ -285,7 +285,7 @@ class EntryView(View):
     def judged(self, verdict: settled.Verdict | None, error: BaseException | None) -> None:
         self.verdict = verdict or settled.Verdict()
         if self.verdict.doubt:
-            self.entry.doubt = {"reason": self.verdict.doubt, "at": text.stamp(text.now())}
+            self.entry.doubt = {"reason": self.verdict.doubt, "at": text.stamp(text.now()), "seen": "here"}
         if self.verdict.settled:
             self.touch()
 
@@ -372,6 +372,9 @@ class EntryView(View):
             rows += labelled("Last try failed", e.failed["note"], width)
         if e.left:
             rows += labelled("Last time", e.left["note"].removeprefix(PARTLY), width)
+        if e.adopts:
+            rows += labelled("Stands for", e.adopts_title or e.adopts, width)
+            rows += text.wrap("That is a request of another tool. It hears how this ends.", width)
         return [*rows, ""] if rows else []
 
     def reason(self) -> list[str]:
@@ -917,7 +920,8 @@ class Others(View):
 
     def rows_of(self) -> list[tuple[str, Entry, str]]:
         later = [e for e in self.app.entries if e.later and e.request_id not in self.app.gone]
-        return [*(("left", e, (e.delegated or {}).get("note", "")) for e in self.app.left),
+        return [*(("with", e, turn.of(e).words) for e in self.app.with_agents()),
+                *(("left", e, (e.delegated or {}).get("note", "")) for e in self.app.left),
                 *(("later", e, f"back on {text.day(text.parse_time(e.later))}") for e in later),
                 *(("settled", e, note) for e, note in self.away or []),
                 *(("mine", e, note) for e, note in self.mine)][:9]
@@ -927,7 +931,7 @@ class Others(View):
 
     def body(self) -> list[str]:
         width, rows, before, self._row = self.width, [], "", -1
-        names = {"left": "Left to their authors, who have not taken them yet", "later": "For later",
+        names = {"with": "With agents. It comes back with the answer, or after a day without one", "left": "Left to their authors, who have not taken them yet", "later": "For later",
                  "settled": "Left the list without you in the last 7 days", "mine": "Finished by you in the last 7 days"}
         for number, (part, entry, told) in enumerate(self.rows_of(), 1):
             if part != before:
@@ -966,8 +970,8 @@ class Others(View):
 
     def keys(self) -> list[tuple[str, str]]:
         on, count = self.on(), len(self.rows_of())
-        return [*([("Enter", "open")] if on and on[0] == "later" else []), *([(f"1-{count}", "select")] if count else []),
-                *([("u", "bring it back")] if on and on[0] != "later" else [])]
+        return [*([("Enter", "open")] if on and on[0] in ("later", "with") else []), *([("1" if count == 1 else f"1-{count}", "select")] if count else []),
+                *([("u", "bring it back")] if on and on[0] not in ("later", "with") else [])]
 
     def why(self, key: str) -> str:
         return "Select one with its number first." if key == "Enter" and not self.on() else super().why(key)

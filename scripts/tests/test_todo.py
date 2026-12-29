@@ -425,7 +425,7 @@ def test_ask_answer_and_ask_again(world, capsys):
     assert world.main("questions") == 0
     assert "Which tap?" in capsys.readouterr().out
     assert world.add(title="Changed meanwhile") == 0  # an edit keeps the question
-    play = Play(world).until("you asked: received", "read").do("\r", ("You asked just now: Which tap?", "No answer yet: received"))
+    play = Play(world).until("With agents: 1 question", "read").do("o", "you asked: received", "1", "Enter open", "\r", ("You asked just now: Which tap?", "No answer yet: received"))
     leave(play)
     assert world.main("answer", "water-the-herbs", "The left one") == 0
     assert world.main("answer", "water-the-herbs", "Twice") == 2
@@ -1201,7 +1201,7 @@ def test_a_failure_at_step_seven_is_reported_from_there(world, capsys):
     play.until("step 7 of 8").do("\r", ("It went wrong: exit status 5", "| pump: no power", "Enter tell its author"))
     play.do("\r", ("this will be sent", "is [masked]"), "x", "Your words", "\x1b[200~The lamp is off.\rSo is the pump.\x1b[201~", "> So is")
     play.do("\r", ("| Remark: The lamp is off.", "Enter send"), "\r", ("reported", "u takes it back")).press("q").end()
-    play = Play(world).until("stopped at step 7, received", "read").do("\r", ("step 7 of 8", "exit status 5"))
+    play = Play(world).until("With agents: 1 question", "read").do("o", "you asked: received", "1", "Enter open", "\r", ("step 7 of 8", "exit status 5"))
     assert leave(play) == 0
     sent = world.load()[0].questions[0]["question"]
     assert sent.startswith("Step 7 of 8 failed: exit status 5\nRemark: The lamp is off.\nSo is the pump.\n$ echo token")

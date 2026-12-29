@@ -266,8 +266,10 @@ class Store:
         for entry in found:
             follow(entry, self.walk(entry))
         at = text.now()
-        found.sort(key=lambda e: (-e.score(at), e.created or at, e.key))
-        return Loaded(found, others, unreadable)
+        # An answer that the user waited for comes first.
+        found.sort(key=lambda e: (not e.questions or bool(e.open_question), -e.score(at), e.created or at, e.key))
+        adopted = {e.adopts for e in found if e.adopts}
+        return Loaded(found, [o for o in others if o["request_id"] not in adopted], unreadable)
 
     def _events(self, request_id: str) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -630,6 +632,8 @@ class Store:
                                             "with --again and why it needs the user")
         entry.answers, entry.again, entry.kept = old.answers, again or old.again, old.kept
         entry.asked = old.asked
+        if not entry.adopts:
+            entry.adopts, entry.adopts_title = old.adopts, old.adopts_title
         for item in sorted(set(entry.items) - set(old.items)):
             old.revision = self._write("dependent-add", old.request_id, old.revision, dependant={
                 "work_item_id": item, "session_id": self.session})
@@ -831,11 +835,100 @@ class Store:
         packet = snapshot["packet"]
         do = next(s for s in packet["procedure"]["steps"] if s["step_id"] == "do")
         meta = json.loads(do["partial_progress"])
-        entry.doubt = meta["doubt"] = {"reason": reason[:600], "at": text.stamp(text.now())} if reason else None
+        # Another reason for the same doubt gives its author no more time.
+        entry.doubt = meta["doubt"] = {"reason": reason[:600], "at": (entry.doubt or {}).get("at") or text.stamp(text.now())} if reason else None
         do["partial_progress"] = json.dumps(meta, sort_keys=True, ensure_ascii=False)
         if len(do["partial_progress"]) > 4096:
             raise StoreError("too-long", "there is no room to keep the reason")
         entry.revision = self._write("revise", entry.request_id, entry.revision, packet=packet)
+
+    # Requests of other tools
+
+    def adopt(self, request_id: str, entry: Entry, again: str = "") -> str:
+        """Put an entry on the list that stands for the request of another tool. Closing it reports to that request."""
+        other = self.foreign(request_id)
+        taken = next((e.key for e in self.load().entries if e.adopts == request_id and e.key != entry.key), "")
+        if taken:
+            raise StoreError("adopted", f"the entry {taken} stands for it already")
+        entry.adopts = request_id
+        title = other["packet"].get("required_outcome") if isinstance(other.get("packet"), dict) else ""
+        entry.adopts_title = " ".join(text.clean(title if isinstance(title, str) else "").split())[:300]
+        entry.items = sorted({*entry.items, *(d["work_item_id"] for d in other["dependants"] if d["state"] == "active")})
+        return self.put(entry, again)
+
+    def foreign(self, request_id: str) -> dict[str, Any]:
+        """An open request that was not written for this list."""
+        try:
+            other = self.invoke("get", {"request_id": request_id})
+        except StoreError as exc:
+            if exc.code == "not-found":
+                raise StoreError("not-found", f"there is no request {text.clean(request_id)}") from None
+            raise
+        if entries.is_entry(other):
+            raise StoreError("own-entry", "that request is an entry of this list: use its name")
+        if other["state"] != "open":
+            raise StoreError("request-not-open", f"that request is {text.clean(other['state'])} already")
+        return dict(other)
+
+    def withdraw_foreign(self, request_id: str, reason: str) -> str:
+        """Take back the request of another tool, by the word of the agent that looked at it. Says what came of it."""
+        who = origin.me()
+        return self._end_foreign(self.foreign(request_id), origin.signed(
+            WITHDRAWN + reason, origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
+
+    def _end_foreign(self, other: dict[str, Any], note: str) -> str:
+        """End it without a result. Its history gets the note where one of its steps can take it."""
+        request_id, revision = other["request_id"], other["revision"]
+        links = [d for d in other["dependants"] if d["state"] == "active"]
+        if not links:
+            raise StoreError("no-dependant", "nothing was withdrawn: no session waits for that request any more, and only such a "
+                                             "link can be withdrawn. It stays open until a person declines it")
+        noted = False
+        step = next((s["step_id"] for s in (other["packet"].get("procedure") or {}).get("steps") or []), "")
+        if step and links:
+            try:
+                revision = self._write("progress", request_id, revision, work_item_id=links[0]["work_item_id"],
+                                       session_id=links[0]["session_id"], step_id=step, status="blocked", note=note[:2048])
+                noted = True
+            except Unreachable:
+                raise
+            except StoreError:
+                pass  # the reason is lost there, but the request goes
+        for link in links:
+            revision = self._write("dependent-withdraw", request_id, revision, work_item_id=link["work_item_id"],
+                                   session_id=link["session_id"])
+        state = self.invoke("get", {"request_id": request_id})["state"]
+        return ("withdrawn" if state == "withdrawn" else f"its links are withdrawn, but the request is still {text.clean(state)}") + (
+            "" if noted else "; the reason could not be kept with it")
+
+    def report_adopted(self) -> list[tuple[str, Entry, str]]:
+        """Tell the requests of other tools what came of the entries that stand for them. Rows are like those of the sweep."""
+        waiting = {o["request_id"]: o for o in self.load().others}
+        rows: list[tuple[str, Entry, str]] = []
+        if not waiting:
+            return rows
+        closed = self.closed(text.now() - timedelta(days=30), "reported-performed", "verifying", "resolved", "declined", "withdrawn")
+        for snapshot in sorted(closed, key=lambda s: s["updated_at"], reverse=True):
+            entry = entries.from_snapshot(snapshot)
+            other = waiting.pop(entry.adopts, None) if entry else None  # only what came of it last counts
+            if entry is None or other is None:
+                continue
+            end = self.ending(snapshot)
+            if end["kind"] not in ("done", "decided", "settled", "dropped"):
+                continue  # withdrawn or left to an agent: the request itself still waits
+            note = origin.signed(f"The entry {entry.key} stands for this in agentops todo. It was closed there: {end['kind']}. "
+                                 f"{end['note']}", origin.PROGRAM)
+            try:
+                if end["kind"] == "dropped":
+                    self._end_foreign(other, note)  # only a person may decline
+                else:
+                    self._write("report-performed", entry.adopts, other["revision"], outcome="performed", note=note)
+                rows.append(("reported", entry, f"to the request {entry.adopts}"))
+            except Unreachable:
+                raise
+            except StoreError as exc:
+                rows.append(("not reported", entry, f"to the request {entry.adopts}: {text.clean(exc)}"))
+        return rows
 
     def closed(self, since: datetime, *states: str) -> list[dict[str, Any]]:
         """Requests of this list in these states that changed since then."""
@@ -857,7 +950,7 @@ class Store:
     def recently_closed(self, days: int = 7) -> tuple[list[tuple[Entry, str]], list[tuple[Entry, str]]]:
         """What left the list, newest first: without the user, with the evidence; and by the user, with what they said."""
         waiting = {e.key for e in self.load().entries}
-        rows = self.closed(text.now() - timedelta(days=days), "reported-performed", "declined")
+        rows = self.closed(text.now() - timedelta(days=days), "reported-performed", "declined", "withdrawn")
         settled, mine = [], []
         for snapshot in sorted(rows, key=lambda s: s["updated_at"], reverse=True):
             entry, end = entries.from_snapshot(snapshot), self.ending(snapshot)
@@ -908,7 +1001,8 @@ class Store:
 
     # The copy for when the server is away
 
-    def save_copy(self, found: list[Entry]) -> None:
+    def save_copy(self, found: list[Entry], without: set[str] | None = None) -> None:
+        self._raw = {request_id: row for request_id, row in self._raw.items() if request_id not in (without or ())}
         self._save(self.state_dir / "last-list.json",
                    {"at": text.stamp(text.now()), "entries": [entries.as_json(e) for e in found], "raw": self._raw})
 

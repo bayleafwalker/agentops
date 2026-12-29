@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import origin, pages, screen, text
+from . import origin, pages, screen, text, turn
 from .entry import Entry, from_snapshot
 from .store import REOPENED, Store, follow
 
@@ -45,10 +45,47 @@ class Shown(screen.App):
         pass
 
 
-def view_list(store: Store, width: int) -> None:
+def _list(store: Store, width: int) -> Shown:
     app = Shown(store, width)
     app.take(store.load(), keep=False, save=False)
     app.fresh = True
+    return app
+
+
+def as_page(page: screen.Page) -> dict[str, Any]:
+    """The rows and keys of a page, as the screen draws them."""
+    return {"head": [str(row) for row in page.head if row], "rows": [str(row) for row in page.body],
+            "keys": [{"key": key, "does": does} for key, does in page.keys], "message": page.message or None}
+
+
+def list_model(store: Store, width: int) -> dict[str, Any]:
+    app = _list(store, width)
+    moves = [(e, turn.of(e)) for e in app.entries + app.left]
+    return {"schema": "agentops-todo-view/v1", "page": "list", **as_page(app.list_page()),
+            "entries": [{"key": e.key, "number": e.number or None, "turn": move.who, "turn_why": move.words or None,
+                         "turn_until": move.until or None} for e, move in moves]}
+
+
+def entry_model(store: Store, entry: Entry, width: int) -> dict[str, Any]:
+    view, move = _entry(store, entry, width), turn.of(entry)
+    return {"schema": "agentops-todo-view/v1", "page": "entry", "key": entry.key, **as_page(view.page()),
+            "missing_keys": _missing(view), "turn": move.who, "turn_why": move.words or None, "turn_until": move.until or None}
+
+
+def _entry(store: Store, entry: Entry, width: int) -> pages.View:
+    follow(entry, store.walk(entry))
+    return pages.view_for(Shown(store, width), entry)
+
+
+def _missing(view: pages.View) -> dict[str, str]:
+    """Keys that a reader may look for and that do nothing yet, and why."""
+    offered = {key for key, _ in [*view.keys(), *view.more()]}
+    return {key: view.why(key) for key in ("Enter", "c", "d")
+            if key not in offered and not (key == "Enter" and view.entry and view.entry.action)}
+
+
+def view_list(store: Store, width: int) -> None:
+    app = _list(store, width)
     app.term.say(MARK)
     app.paint(app.list_page(), screen.Pager())
     if any(e.action for e in app.entries):
@@ -58,22 +95,21 @@ def view_list(store: Store, width: int) -> None:
 
 
 def view_entry(store: Store, entry: Entry, width: int) -> None:
-    app = Shown(store, width)
-    follow(entry, store.walk(entry))
-    view = pages.view_for(app, entry)
+    view = _entry(store, entry, width)
+    app = view.app
     say = app.term.say
     say(MARK)
     if entry.delegated:
         say("The user left this to its author, so it is not on the user's list now. See: agentops todo results")
+    elif not (move := turn.of(entry)).yours:
+        say(*text.wrap(f"It is not the user's move, so it stands under o: {move.words}", width))
     page = view.page()
     app.paint(page, view.pager)
     say("")
     if entry.action:
         say("Not looked up here: what the reviewed action does. The user sees its command there, and Enter runs it.")
-    offered = {key for key, _ in [*view.keys(), *view.more()]}
-    for key in ("Enter", "c", "d"):
-        if key not in offered and not (key == "Enter" and entry.action):
-            say(f"{key} does nothing yet: {view.why(key)}")
+    for key, why in _missing(view).items():
+        say(f"{key} does nothing yet: {why}")
     say("", "All details, which the user sees with i:", "", *pages.Details(app, entry, []).body())
     say("", "Not done here: when the user opens an entry, the list looks again whether it is still needed.",
         "To press the keys yourself, on a throwaway copy: agentops todo practice ENTRY.json")

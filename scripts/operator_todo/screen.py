@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import actions, origin, question, settled, shell, text
+from . import actions, origin, question, settled, shell, text, turn
 from .actions import ActionError, Library, Outcome, Ready
 from .entry import NO_WAY_BACK, NOT_CHECKED, PARTLY, Entry, same_task
 from .frame import Command, Field, Piece, Stopped, Terminal, bold, dim, key_rows  # noqa: F401
@@ -118,6 +118,7 @@ class App:
         self.acts: list[Act] = []
         self.sent: list[Act] = []  # what the server has, to be opened again
         self.held_back: dict[str, Act] = {}  # what this session did and the server has not, by its place in the outbox
+        self.moved: set[str] = set()  # put off or left to its author since the list was read
         self._ends: dict[str, str] = {}  # by act: its row in `farewell`, which a later one replaces
         self._heard: set[str] = set()  # acts whose arrival is told
         self.kept = store.outbox.read()  # what waits until the server answers
@@ -151,6 +152,7 @@ class App:
     def take(self, loaded: Loaded, *, keep: bool, save: bool = True) -> None:
         numbers = {e.key: e.number for e in self.entries} if keep else {}
         self.entries = [e for e in loaded.waiting if e.request_id not in self.gone]
+        self.moved.clear()
         self.others, self.unreadable = loaded.others, loaded.unreadable
         self.left = [e for e in loaded.entries if e.delegated and e.request_id not in self.gone]
         self.read_at = text.now()
@@ -159,7 +161,7 @@ class App:
             self.store.save_copy(self.entries)
 
     def give_numbers(self, numbers: dict[str, int]) -> None:
-        self.entries.sort(key=lambda e: (bool(e.later), e.kind == "session"))
+        self.entries.sort(key=lambda e: (not turn.of(e).yours, bool(e.later), e.kind == "session"))
         for entry in self.entries:
             entry.number = numbers.get(entry.key, 0) or max(numbers.values(), default=0) + 1
             numbers[entry.key] = entry.number
@@ -281,6 +283,7 @@ class App:
         else:
             self.entries = [e for e in self.entries if e.request_id != request_id]
         if what in ("later", "delegate"):
+            self.moved.add(request_id)
             self._asked = 0.0  # read again, for the rest of what is known about it
         else:
             self.gone.add(request_id)
@@ -333,7 +336,7 @@ class App:
             for entry, answer in zip(candidates, pool.map(lambda e: settled.ask(e, sources), candidates)):
                 verdict = settled.conclude(entry, answer)
                 if verdict.doubt:
-                    entry.doubt = {"reason": verdict.doubt, "at": text.stamp(text.now())}
+                    entry.doubt = {"reason": verdict.doubt, "at": text.stamp(text.now()), "seen": "here"}
                 if not verdict.settled or any(a.entry.request_id == entry.request_id for a in self.acts) or any(
                         row["request_id"] == entry.request_id for row in self.kept):
                     continue
@@ -573,6 +576,8 @@ class App:
                     if self.acts:
                         self.paint(Page([bold("TODO")], ["Recording what you did..."], []), Pager())
                         self.send_now(self.acts)
+                    if self.fresh and (self.gone or self.moved):  # the copy opens the list the next time and answers `status`
+                        self.store.save_copy(self.entries, without=self.gone | self.moved)
                 except KeyboardInterrupt:
                     self.drop_acts()
                     code = 130
@@ -624,8 +629,13 @@ class App:
     def visible(self) -> list[Entry]:
         """What can be chosen: first the steps, then what the user sits down for."""
         hidden = self.hidden()
-        found = [e for e in self.entries if not e.later and e.request_id not in hidden]
+        found = [e for e in self.entries if turn.of(e).yours and e.request_id not in hidden]
         return [e for e in found if e.kind != "session"] + [e for e in found if e.kind == "session"]
+
+    def with_agents(self) -> list[Entry]:
+        """Entries that an agent has to move on now."""
+        hidden = self.hidden()
+        return [e for e in self.entries if turn.of(e).who == turn.AGENTS and e.request_id not in hidden]
 
     def hidden(self) -> set[str]:
         """Requests that the user is done with, also where the server has not heard of it yet."""
@@ -708,7 +718,7 @@ class App:
         elif len(hits) == 1:
             self.open(hits[0])
         elif not shown:
-            self.message = f"{len(hits)} entries fit, all for later: o shows them."
+            self.message = f"{len(hits)} entries fit, but none is your move now: o shows them."
         else:
             places = self.visible()
             at = next((i for i, e in enumerate(places) if e.request_id == self.chosen), -1)
@@ -1060,15 +1070,19 @@ def list_rows(app: App, shown: list[Entry], on: Entry | None, width: int) -> tup
     tail = []
     kept = sum(not row["undo"] for row in app.waiting())
     if kept:
-        tail.append(f"{kept} kept here, sent when the server answers. o shows {'it' if kept == 1 else 'them'}.")
-    agents = [f"{len(app.left)} left to {'its author' if len(app.left) == 1 else 'their authors'}"] if app.left else []
+        tail += text.wrap(f"{kept} kept here, sent when the server answers. o shows {'it' if kept == 1 else 'them'}.", width)
+    away = app.with_agents()
+    asked = sum(bool(e.open_question) for e in away)
+    agents = [f"{asked} question{'' if asked == 1 else 's'}"] if asked else []
+    agents += [f"{len(away) - asked} to be confirmed"] if len(away) > asked else []
+    agents += [f"{len(app.left)} left to {'its author' if len(app.left) == 1 else 'their authors'}"] if app.left else []
     agents += [f"{len(app.others)} from other tools"] if app.others else []
     if agents:
-        tail.append(dim(f"With agents: {', '.join(agents)}. o shows them."))
+        tail += map(dim, text.wrap(f"With agents: {', '.join(agents)}. o shows them.", width))
     hidden = app.hidden()
     later = sorted(e.later for e in app.entries if e.later and e.request_id not in hidden)
     if later:
-        tail.append(dim(f"Later: {len(later)}, {'the first ' if len(later) > 1 else ''}back on {text.day(text.parse_time(later[0]))}. o shows them."))
+        tail += map(dim, text.wrap(f"Later: {len(later)}, {'the first ' if len(later) > 1 else ''}back on {text.day(text.parse_time(later[0]))}. o shows them.", width))
     tail += unreadable_rows(app.unreadable[:2], len(app.unreadable), width)
     for news in app.news[-3:]:
         tail += led("" if news.startswith(("NOT", "Sent now", "Opened again")) else "Taken off: ", news, width, 2)
@@ -1125,6 +1139,8 @@ def badge(entry: Entry) -> str:
     if entry.blanks:
         return "incomplete"
     if entry.doubt:
+        if turn.of(entry).words == "not confirmed":
+            return "not confirmed"
         return "probably not needed" if entry.doubt["reason"].startswith("Probably") else "may be out of date"
     if entry.at_step:
         at = min(entry.at_step + 1, len(entry.steps))
@@ -1174,13 +1190,15 @@ def left_rows(entry: Entry, person: bool, width: int) -> list[str]:
 
 def list_lines(found: list[Entry], width: int) -> list[str]:
     """The list as plain text: everything about every entry, by name and not by number."""
-    ready = [e for e in found if not e.later]
+    ready = [e for e in found if turn.of(e).yours]
     head = "Nothing waits for you." if not ready else (
         "1 thing waits for you" if len(ready) == 1 else f"{len(ready)} things wait for you")
     if ready:
         head += f", about {text.effort(sum(e.minutes for e in ready))} in all"
     if len(found) > len(ready):
-        head += f" ({len(found) - len(ready)} for later)"
+        later = sum(bool(e.later) for e in found)
+        away = len(found) - len(ready) - later
+        head += f" ({', '.join(filter(None, [f'{away} with agents' if away else '', f'{later} for later' if later else '']))})"
     lines: list[str] = [*map(bold, text.wrap(head, width)), ""]
     for entry in ready:
         title, mark = " ".join(text.clean(entry.title).split()), badge(entry)

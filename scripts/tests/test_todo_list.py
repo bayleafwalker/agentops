@@ -140,6 +140,7 @@ def test_a_mark_does_not_cut_the_title_of_the_chosen_entry(world):  # noqa: F811
     title = "Copy the garden photographs to the drive in the shed"
     world.add(title=title)
     world.store.ask(world.load()[0], "Which drive?")
+    # drawn as chosen, whoever has to move on it
     for width in (80, 60, 34):
         app = lane.Shown(world.store, width)
         app.take(world.store.load(), keep=False)
