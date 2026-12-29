@@ -165,6 +165,8 @@ def words(entry: Entry, clean: dict[str, Any]) -> str:
     rows += [f"{head}: {clean[name]}" for head, name in (
         ("You should see", "see"), ("If it looks different", "different"), ("Why", "because"), ("Who could tell", "who_knows"))
              if clean[name] and (name != "who_knows" or clean["cannot"])]
+    if shell.MASK in "".join(rows):
+        rows.append("Part of this was hidden because it looked like a password.")
     told = "\n".join(rows)
     if len(told) > 1500:
         raise Refused("the answer is longer than 1500 characters: shorten it")

@@ -444,6 +444,14 @@ def test_not_to_be_told_from_here_is_a_result_and_is_shown_whole(ear):
     assert told == f"This cannot be told from here: {looked.strip()}\nWho could tell: The agent that wrote the entry, or a look at the wall."
 
 
+def test_an_answer_says_that_a_part_was_hidden(ear):
+    ear.does["claude"] = {**GOOD, "because": "The secret is not needed. The pump is off."}
+    ear.ask()
+    settle(ear.listener())
+    told = ear.load()[0].answers[0]["answer"]
+    assert "[masked]" in told and told.endswith("Part of this was hidden because it looked like a password.")
+
+
 def test_an_answer_never_changes_the_entry(ear):
     before = ear.load()[0]
     ear.does["claude"] = {**GOOD, "steps": [{"say": "Open it.", "run": "./other", "expect": "", "if_wrong": ""}]}
