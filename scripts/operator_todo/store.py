@@ -265,7 +265,8 @@ class Store:
         return self._with_history(fresh)
 
     def record(self, entry: Entry, act: Callable[[Entry], None]) -> None:
-        """Do `act` with an entry that was read a while ago. If the server has a newer one, only if the task is the same.
+        """Do an `act` of the user with an entry that was read a while ago. If the server has a newer one, only if
+        the task is the same and it is still, or still not, left to its author. Agents and programs never repeat.
 
         An answer, or an agent that takes a question, changes the revision but not what the user agreed to.
         """
@@ -278,7 +279,7 @@ class Store:
                 if not left or exc.code not in ("revision-conflict", "request-not-open"):
                     raise
             now = self.reload(entry)
-            if now.state != "open" or not entries.same_task(entry, now):
+            if now.state != "open" or now.delegated != entry.delegated or not entries.same_task(entry, now):
                 raise StoreError("changed", "the entry changed") from None
 
     def generations(self, key: str) -> list[dict[str, Any]]:
@@ -341,7 +342,7 @@ class Store:
         digest = hashlib.sha256(json.dumps([operation, body], sort_keys=True).encode()).hexdigest()
         return int(self.invoke(operation, {**body, "idempotency_key": f"todo-{digest[:40]}"})["revision"])
 
-    def _step(self, entry: Entry, step_id: str, status: str, note: str) -> None:
+    def _step(self, entry: Entry, step_id: str, status: str, note: str, *, by_user: bool = True) -> None:
         if not entry.links:
             raise StoreError("no-link", "this entry is not linked to any work")
         link = entry.links[0]
@@ -350,7 +351,7 @@ class Store:
             entry.revision = self._write("progress", entry.request_id, now.revision, work_item_id=link["work_item_id"],
                                          session_id=link["session_id"], step_id=step_id, status=status, note=note[:2048])
 
-        self.record(entry, write)
+        self.record(entry, write) if by_user else write(entry)
 
     def _freshen(self, entry: Entry) -> None:
         """The owner accepts a start or a deferral only on a fresh request.
@@ -497,7 +498,7 @@ class Store:
     def withdraw(self, entry: Entry, reason: str, how: str = "Withdrawn by its author: ") -> None:
         who = origin.me()
         self._step(entry, "skip", "completed", origin.signed(
-            self.with_notes(entry, how + reason), origin.AUTHOR, f"{who['agent']}, session {who['session']}"))
+            self.with_notes(entry, how + reason), origin.AUTHOR, f"{who['agent']}, session {who['session']}"), by_user=False)
         self._unlink(entry)
         self.told()
 

@@ -300,8 +300,19 @@ class App:
             if not act.sending:
                 self._send(act)
         for act in list(acts):
-            act.over.wait(60)
-            self._sent(act)
+            self._sent(act) if act.over.wait(60) else self._unknown(act)
+
+    def _unknown(self, act: Act) -> None:
+        """The server has not answered in time: it may still record the act, or have done so."""
+        if act not in self.acts:
+            return
+        self.acts.remove(act)
+        self._writes += 1
+        self._asked = 0.0  # so that the list is read again
+        title = " ".join(text.clean(act.entry.title).split())
+        self.news.append(f"NOT KNOWN whether it was recorded: {title}: {act.words}. "
+                         + (act.lost or "Look at the entry again before you repeat it."))
+        self.farewell.append(self.news[-1])
 
     def undo(self) -> None:
         act = next((a for a in reversed(self.acts) if not a.sending), None)
@@ -316,9 +327,7 @@ class App:
     def drop_acts(self) -> None:
         for act in list(self.acts):
             if act.sending:
-                act.over.wait(3)
-                self._sent(act) if act.over.is_set() else self.farewell.append(
-                    f"NOT KNOWN whether it was recorded: {text.clean(act.entry.title)}: {act.words}. Look at the entry again.")
+                self._sent(act) if act.over.wait(3) else self._unknown(act)
             else:
                 self.farewell.append(f"Not recorded, because the list was stopped: {' '.join(text.clean(act.entry.title).split())}")
         self.acts = [a for a in self.acts if a.sending]
@@ -628,7 +637,8 @@ class App:
         return folder, ""
 
     def execute(self, command: str, folder: Path, name: str) -> tuple[int, str]:
-        """Run what was shown, on the normal screen, where its output stays."""
+        """Run what was shown, on the normal screen, where its output stays. Nothing is sent while it runs, so before."""
+        self.send_now(self.acts)
         term, line = self.term, dim("-" * min(self.term.width, 60))
         with term.outside():
             term.say("", *command_rows(command, term.width, f"{name} runs now"), line)
@@ -649,7 +659,8 @@ class App:
         return outcome
 
     def start_action(self, ready: Ready) -> tuple[int, str]:
-        """Run it on the normal screen: the exit status, and why it did not start."""
+        """Run it on the normal screen: the exit status, and why it did not start. What is held is sent before."""
+        self.send_now(self.acts)
         with self.term.outside():
             try:
                 return actions.run(ready), ""
