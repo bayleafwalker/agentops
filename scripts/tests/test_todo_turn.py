@@ -149,6 +149,28 @@ def test_status_after_the_user_finished_something(world, capsys):  # noqa: F811
     assert world.main("status") == 0 and capsys.readouterr().out.startswith("0 for you, read ")
 
 
+def test_status_leaves_out_what_was_taken_back(world, capsys):  # noqa: F811
+    with_commands(world, "true")
+    app = screen.App(world.store, world.library)
+    app.refresh()
+    world.owner.down = True
+    for _ in range(2):
+        app.hold(app.entries[0], "asked", "ask", leaves=False, question="Which tap?")
+        app.send_now(app.acts)
+        capsys.readouterr()
+        assert world.main("status") == 0 and "1 for you, 1 not sent yet" in capsys.readouterr().out
+        app.undo()
+        capsys.readouterr()
+        assert world.main("status") == 0 and "not sent" not in capsys.readouterr().out
+
+
+def test_status_after_not_now(world, capsys):  # noqa: F811
+    with_commands(world, "true")
+    Play(world).until("read").do("z", "tomorrow", "1", "u takes it back").press("q").end()
+    capsys.readouterr()
+    assert world.main("status") == 0 and capsys.readouterr().out.startswith("0 for you, read ")
+
+
 # Requests of other tools
 
 def write(world, **over):  # noqa: F811

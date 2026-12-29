@@ -118,6 +118,7 @@ class App:
         self.acts: list[Act] = []
         self.sent: list[Act] = []  # what the server has, to be opened again
         self.held_back: dict[str, Act] = {}  # what this session did and the server has not, by its place in the outbox
+        self.moved: set[str] = set()  # put off or left to its author since the list was read
         self._ends: dict[str, str] = {}  # by act: its row in `farewell`, which a later one replaces
         self._heard: set[str] = set()  # acts whose arrival is told
         self.kept = store.outbox.read()  # what waits until the server answers
@@ -151,6 +152,7 @@ class App:
     def take(self, loaded: Loaded, *, keep: bool, save: bool = True) -> None:
         numbers = {e.key: e.number for e in self.entries} if keep else {}
         self.entries = [e for e in loaded.waiting if e.request_id not in self.gone]
+        self.moved.clear()
         self.others, self.unreadable = loaded.others, loaded.unreadable
         self.left = [e for e in loaded.entries if e.delegated and e.request_id not in self.gone]
         self.read_at = text.now()
@@ -281,6 +283,7 @@ class App:
         else:
             self.entries = [e for e in self.entries if e.request_id != request_id]
         if what in ("later", "delegate"):
+            self.moved.add(request_id)
             self._asked = 0.0  # read again, for the rest of what is known about it
         else:
             self.gone.add(request_id)
@@ -573,8 +576,8 @@ class App:
                     if self.acts:
                         self.paint(Page([bold("TODO")], ["Recording what you did..."], []), Pager())
                         self.send_now(self.acts)
-                    if self.fresh and self.gone:  # the copy opens the list the next time and answers `status`
-                        self.store.save_copy(self.entries, without=self.gone)
+                    if self.fresh and (self.gone or self.moved):  # the copy opens the list the next time and answers `status`
+                        self.store.save_copy(self.entries, without=self.gone | self.moved)
                 except KeyboardInterrupt:
                     self.drop_acts()
                     code = 130

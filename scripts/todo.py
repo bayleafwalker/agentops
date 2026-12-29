@@ -361,7 +361,8 @@ def show_foreign(store: Store, request_id: str, as_json: bool) -> int:
 def status(store: Store, as_json: bool) -> int:
     """From the copy alone, so that a prompt can show it."""
     from operator_todo import turn
-    copy, kept = store.copied(), len([row for row in store.outbox.read() if not row["trouble"]])
+    waiting = [row for row in store.outbox.read() if not row["trouble"] and not row["undo"]]
+    copy, kept = store.copied(), len(waiting)
     if copy is None:
         if as_json:
             _print_json({"schema": "agentops-todo-status/v1", "at": None, "for_you": None})
@@ -369,7 +370,7 @@ def status(store: Store, as_json: bool) -> int:
             print("todo: not read yet")
         return 3
     loaded, at = copy
-    done = {row["request_id"] for row in store.outbox.read() if row["leaves"] and not row["undo"] and not row["trouble"]}
+    done = {row["request_id"] for row in waiting if row["leaves"]}
     rows = [e for e in loaded.entries if e.request_id not in done]
     whose = [turn.of(e).who for e in rows]
     sits = sum(e.kind == "session" and turn.of(e).yours for e in rows)
