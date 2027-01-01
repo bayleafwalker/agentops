@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+import pytest
+
 spec = importlib.util.spec_from_file_location("audit_model_routing", Path(__file__).parents[1] / "audit_model_routing.py")
 audit_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit_module)
@@ -108,3 +110,17 @@ def test_other_codex_launchers_refuse_before_start(tmp_path):
         result = subprocess.run([sys.executable, scripts / args[0], *args[1:], "--model", "gpt-6-terra"],
                                 text=True, capture_output=True)
         assert result.returncode == 2 and "gpt-6-terra" in result.stderr and "ChatGPT" in result.stderr
+
+
+@pytest.mark.parametrize("spelling", [
+    "gpt-5.6-terra:xhigh", "GPT-5.6-Terra", " gpt-5.6-terra", "gpt-5.6-terra\n",
+    "openai/gpt-5.6-terra:high", "openai/ GPT-5.6-TERRA :xhigh", "gpt-5.6-terra/",
+])
+def test_account_refusal_cannot_be_bypassed_by_spelling(spelling):
+    reason = audit_module.codex_refusal(spelling)
+    assert reason and "ChatGPT" in reason
+
+
+@pytest.mark.parametrize("model", ["gpt-6-sol", "GPT-6-Sol:xhigh", "gpt-5.6-terrace"])
+def test_account_refusal_leaves_other_models(model):
+    assert audit_module.codex_refusal(model) is None

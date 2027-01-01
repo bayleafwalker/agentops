@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import math
 from pathlib import Path
@@ -16,6 +17,40 @@ def valid_job(value: object) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", value))
 
 
+TERMINAL = {"done": 0, "failed": 1, "escalated": 3}
+# Stderr of `sovite ops submit` that proves this request created no job: a client
+# error from the owner, or a local check that stops the CLI before it sends.
+REFUSAL = re.compile(r"^(Owner returned HTTP (400|401|403|404|409|413|422|429)\b|SOVITE_[A-Z_]+ |Submit )")
+
+
+def report(record: dict) -> int:
+    print(record.get("result_file") or record["outcome"])
+    return TERMINAL[record["outcome"]]
+
+
+def commit(path: Path, record: dict) -> dict:
+    """Write record unless another waiter already recorded a terminal outcome.
+
+    Return the record that the file now holds. The lock is a sidecar file
+    because write_record replaces the status file itself.
+    """
+    with path.with_name(f".{path.name}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = json.loads(path.read_text())
+        if current.get("outcome") in TERMINAL:
+            return current
+        write_record(path, record)
+        return record
+
+
+def refuse(path: Path, record: dict, reason: str) -> int:
+    record.update(sovite_state="not-submitted")
+    finish_record(record, "failed", 1, reason)
+    write_record(path, record)
+    print(f"Submission refused: {reason}", file=sys.stderr)
+    return 1
+
+
 def submit(args: argparse.Namespace) -> int:
     path = args.status_file
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -25,14 +60,24 @@ def submit(args: argparse.Namespace) -> int:
     record = running_record("sovite", grant=args.grant, idempotency_key=args.idempotency_key,
                             sovite_state="submission-unconfirmed")
     write_record(path, record)
-    result = subprocess.run(["sovite", "ops", "submit", "--grant", args.grant,
-                             "--input-file", args.input_file, "--input-class", args.input_class,
-                             "--idempotency-key", args.idempotency_key],
-                            stdout=subprocess.PIPE, text=True)
+    try:
+        result = subprocess.run(["sovite", "ops", "submit", "--grant", args.grant,
+                                 "--input-file", args.input_file, "--input-class", args.input_class,
+                                 "--idempotency-key", args.idempotency_key],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, errors="replace")
+    except OSError as exc:
+        return refuse(path, record, f"could not start sovite: {exc.strerror}")
+    sys.stderr.write(result.stderr)
+    lines = result.stderr.strip().splitlines()
+    reason = lines[-1] if lines else ""
+    # Exit 2 is a usage error, raised before anything is sent.
+    if result.returncode == 2 or (result.returncode == 1 and REFUSAL.match(reason)):
+        return refuse(path, record, reason or "sovite rejected the command line")
     job = result.stdout.strip()
     if result.returncode or not valid_job(job):
         print("Submission unconfirmed. Reconcile using the original idempotency key.", file=sys.stderr)
-        return 2 if result.returncode == 2 else 5
+        return 5
     record.update(job_id=job, sovite_state="submitted")
     write_record(path, record)
     print(job)
@@ -43,12 +88,14 @@ def wait(args: argparse.Namespace) -> int:
     path = args.status_file
     record = json.loads(path.read_text())
     if (not isinstance(record, dict) or record.get("schema") != RUN_SCHEMA
-            or record.get("worker") != "sovite" or not valid_job(record.get("job_id"))):
-        raise ValueError("expected a submitted Sovite dispatch status file")
+            or record.get("worker") != "sovite"):
+        raise ValueError("expected a Sovite dispatch status file")
     outcome = record.get("outcome")
-    if outcome in ("done", "failed", "escalated"):
-        print(record.get("result_file") or outcome)
-        return {"done": 0, "failed": 1, "escalated": 3}[outcome]
+    # A refused submit is terminal and has no job ID.
+    if outcome in TERMINAL:
+        return report(record)
+    if not valid_job(record.get("job_id")):
+        raise ValueError("expected a submitted Sovite dispatch status file")
     if outcome != "running":
         raise ValueError("invalid dispatch outcome")
 
@@ -76,8 +123,10 @@ def wait(args: argparse.Namespace) -> int:
     else:
         record.update(sovite_state="indeterminate")
         code = 5
-    write_record(path, record)
-    print(record.get("result_file") or record["sovite_state"])
+    saved = commit(path, record)
+    if saved["outcome"] in TERMINAL:
+        return report(saved)
+    print(saved["sovite_state"])
     return code
 
 
@@ -85,7 +134,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         prog="agentops dispatch sovite", description=__doc__,
         epilog="Wait exits 0 on success, 1 on failure, 2 for usage, 3 for escalation, "
-               "4 if unfinished or 5 if unconfirmed. Retry wait with the same status file for 4 or 5.",
+               "4 if unfinished or 5 if unconfirmed. Retry wait with the same status file for 4 or 5. "
+               "Submit exits 0 when accepted, 1 when refused or not started and 5 when unconfirmed.",
     )
     actions = parser.add_subparsers(required=True)
     start = actions.add_parser("submit", help="submit and return the job ID")

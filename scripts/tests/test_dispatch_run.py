@@ -887,7 +887,8 @@ def test_signal_kills_term_ignoring_grandchild_after_grace(tmp_path):
         os.kill(pid, 0)
 
 
-@pytest.mark.parametrize("model", ["gpt-5.6-terra", "gpt-6-terra", "gpt-6.3-terra", "gpt-5.6-sol"])
+@pytest.mark.parametrize("model", ["gpt-5.6-terra", "gpt-6-terra", "gpt-6.3-terra", "gpt-5.6-sol",
+                                   "gpt-5.6-terra:xhigh", " GPT-5.6-Terra"])
 def test_refused_chatgpt_model_never_launched(tmp_path, model):
     tree, fakebin = setup(tmp_path)
     result, record = invoke(tmp_path, tree, fakebin, extra=("--model", model))

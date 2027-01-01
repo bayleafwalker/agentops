@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -14,7 +15,9 @@ def codex_refusal(model: str, policy: dict | None = None) -> str | None:
     if policy is None:
         policy = json.loads((ROOT / "model-routing.json").read_text())
     observation = policy.get("codex_chatgpt_observation", {})
-    if model.rsplit("/", 1)[-1].rsplit(":", 1)[-1] in observation.get("refused", []):
+    # Check every provider prefix, effort suffix and spelling of the name.
+    segments = {segment.strip().lower() for segment in re.split("[/:]", model)}
+    if segments & {name.lower() for name in observation.get("refused", [])}:
         return f"{model} refused on {observation['date']}: {observation['reason']}"
     return None
 

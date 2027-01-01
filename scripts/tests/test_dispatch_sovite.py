@@ -1,7 +1,9 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -14,10 +16,18 @@ def dispatch(tmp_path, monkeypatch):
     fake.write_text("""#!/bin/sh
 echo "$*" >> calls
 case "$1 $2" in
-  'ops submit') echo job:123; exit "${SUBMIT_CODE:-0}" ;;
-  'ops wait') exit "${WAIT_CODE:-0}" ;;
+  'ops submit') echo job:123
+    test -z "$SUBMIT_ERR" || echo "$SUBMIT_ERR" >&2
+    exit "${SUBMIT_CODE:-0}" ;;
+  'ops wait')
+    if test -n "$OTHER_WAITER"; then
+      env -u OTHER_WAITER WAIT_CODE=0 "$OTHER_WAITER" dispatch sovite wait \\
+        --status-file status --timeout 0 --output bundle > other || exit 99
+    fi
+    exit "${WAIT_CODE:-0}" ;;
   'ops result') test "$RESULT_FAIL" = yes && exit 1
     test "$4" = --output || exit 2
+    test -e "$5" && exit 1
     echo candidate > "$5" ;;
   *) exit 99 ;;
 esac
@@ -75,3 +85,55 @@ def test_unconfirmed_submit_does_not_allow_wait(tmp_path, dispatch):
     assert code == 5 and "job_id" not in record and record["idempotency_key"] == "once"
     assert dispatch("wait") == (2, record)
     assert "wait" not in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.parametrize("slow_code", ["4", "5", "0", "1", "3"])
+def test_slower_waiter_cannot_replace_a_terminal_outcome(tmp_path, dispatch, slow_code):
+    dispatch("submit")
+    # The other waiter records success while this one is still polling. With
+    # slow_code 0 its download then fails because the output file exists.
+    code, record = dispatch("wait", OTHER_WAITER=str(CLI), WAIT_CODE=slow_code)
+    assert (tmp_path / "other").read_text().strip() == str(tmp_path / "bundle")
+    assert code == record["exit_code"] == 0 and record["outcome"] == "done"
+    assert record["result_file"] == str(tmp_path / "bundle") and record["ended_at"]
+
+
+@pytest.mark.parametrize("exit_code,message", [
+    (1, "Owner returned HTTP 403 (class_denied)"),
+    (1, "Owner returned HTTP 409 (idempotency_conflict)"),
+    (1, "SOVITE_CONTROL_URL is required for control requests"),
+    (1, "Submit input file could not be read"),
+    (2, "sovite: error: unrecognized arguments"),
+])
+def test_refused_submit_is_recorded_as_failed(tmp_path, dispatch, exit_code, message):
+    code, record = dispatch("submit", SUBMIT_CODE=str(exit_code), SUBMIT_ERR=message)
+    assert code == record["exit_code"] == 1 and record["outcome"] == "failed"
+    assert record["final_message_tail"] == message and record["ended_at"]
+    assert "job_id" not in record and record["sovite_state"] == "not-submitted"
+    assert dispatch("wait") == (1, record)
+    assert "ops wait" not in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.parametrize("exit_code,message", [
+    (1, "Owner returned HTTP 503 (unavailable)"),
+    (1, "Operation outcome is unconfirmed. Inspect owner state before repeating the same request."),
+    (1, "Operation response could not be verified. Inspect owner state before repeating the same request."),
+    (1, "Operation failed (RuntimeError); inspect private operational state."),
+    (137, ""),
+])
+def test_unknown_submit_stays_unconfirmed(tmp_path, dispatch, exit_code, message):
+    code, record = dispatch("submit", SUBMIT_CODE=str(exit_code), SUBMIT_ERR=message)
+    assert code == 5 and record["outcome"] == "running" and record["ended_at"] is None
+    assert record["sovite_state"] == "submission-unconfirmed"
+
+
+def test_missing_sovite_is_recorded_as_failed(tmp_path, dispatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "python3").symlink_to(sys.executable)
+    for name in ("bash", "dirname", "readlink"):
+        (empty / name).symlink_to(shutil.which(name))
+    code, record = dispatch("submit", PATH=str(empty))
+    assert code == record["exit_code"] == 1 and record["outcome"] == "failed"
+    assert record["final_message_tail"].startswith("could not start sovite")
+    assert dispatch("wait") == (1, record)
