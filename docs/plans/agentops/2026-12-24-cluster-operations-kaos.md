@@ -93,6 +93,12 @@ Use Sovite's already versioned bundle/admission, execution lifecycle and current
 
 ### Qualified routing
 
+**Superseded in part on [1 January 2027](../../decisions/2027-01-01-dispatched-sessions.md).**
+For dispatched sessions, Claude or Codex coordinates. The ranking in step 3,
+retry in step 5 and automatic fallback in phase 3 cannot select a local model.
+Use one for implementation only on explicit request. Qualification and
+data restrictions still apply.
+
 1. Resolve exact target, predicate and required capabilities for the recipe (harness tool/attachment/resume capabilities, model family/class and context, available runtime placement, credentials/account/entitlement, data/effect scope and destination). Select only qualified bindings consistent with current grants. For direct API or local model execution use an existing compatible tool loop and declared capabilities. Do not infer access from CLI installation or inventory alone. Native subscriptions require supported entitlement/routing and observed billing; API authentication is separately provisioned.
 2. Discover offers using supported native catalog/auth observations and official metadata where applicable; record source, account scope, observation time, model/harness versions, class and effective availability. Admission requires current known capability evidence. Resolve `latest qualified in family/class` using provider release ordering or an explicit versioned ordering, not a string guess. Validate a new model on representative independent checks with pinned corpus before promoting its default route; preserve the prior qualifying version while supported. Record refusal when no eligible model remains.
 3. Rank eligible bindings by workload-qualified policy. For permitted recipe classes prefer Claude Code, Codex, OpenCode, direct API, then local inference; data or capability rules may restrict or reorder them. Existing semantics in [AgentOps model routing](../../dispatch/model-routing.md) remain harness-native. Trial policies have explicit provider/model/account scope, deterministic bounded traffic/commitment allocation and expiration. A price promotion affects forecast or an allocation cap in the declared windows and units; it cannot bypass authority, qualification or budget. A model trial is opt-in policy and cohort-labeled. A policy edit is revision-safe, effect on new admissions previewable and auditable; revoke/inhibit can stop existing grants independently.

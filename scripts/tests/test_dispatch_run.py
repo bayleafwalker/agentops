@@ -885,3 +885,11 @@ def test_signal_kills_term_ignoring_grandchild_after_grace(tmp_path):
     pid = int(pidfile.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+@pytest.mark.parametrize("model", ["gpt-5.6-terra", "gpt-6-terra", "gpt-6.3-terra", "gpt-5.6-sol"])
+def test_refused_chatgpt_model_never_launched(tmp_path, model):
+    tree, fakebin = setup(tmp_path)
+    result, record = invoke(tmp_path, tree, fakebin, extra=("--model", model))
+    assert result.returncode == 2 and model in result.stderr and "ChatGPT" in result.stderr
+    assert record is None and not (tmp_path / "argv.txt").exists()

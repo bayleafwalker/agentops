@@ -20,6 +20,9 @@ about which model should get the next task.
 - **Effects.** The resource owner checks current authority and the exact
   approved artifact at publication. Keep direct landing rights away from
   workers. Losing a task claim alone cannot invalidate an independent Git grant.
+  **Superseded in part on [1 January 2027](2027-01-01-dispatched-sessions.md).**
+  A dispatched coordinator may merge without a separate operator decision.
+  The restriction still covers implementation workers.
 
 Lanectl routes work and reserves capacity against provider allowance windows.
 Record expiry and reset times even when incremental spend is zero. Each lane

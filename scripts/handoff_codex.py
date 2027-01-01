@@ -53,6 +53,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import handoff as handoff_mod  # noqa: E402  (path shim above)
+from audit_model_routing import codex_refusal
 import launch_skills  # noqa: E402
 
 CLIENT_NAME = "agentops-handoff"
@@ -525,6 +526,9 @@ def _connect(timeout: float, quiet: bool = False) -> tuple[StdioTransport, AppSe
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
+    if args.model and (reason := codex_refusal(args.model)):
+        print(reason, file=sys.stderr)
+        return 2
     path = Path(args.handoff).resolve()
     data = handoff_mod.read_handoff(path)
 

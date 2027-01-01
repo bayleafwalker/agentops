@@ -54,6 +54,18 @@ plan or separate benchmark project is required to start using this practice.
   for recurring workflow problems. The [strategy record](../../docs/dispatch/assessments/2026-11-15-workflow-feedback.md)
   distinguishes implemented guidance from pending runtime and project rollout.
 
+## Dispatched sessions (operator direction, 2027-01-01)
+
+- Keep main interactive sessions on the workstation. Dispatch requested,
+  scheduled and triggered work through Sovite to the local inference cluster
+  with the tools and full test environment there.
+- One Claude or Codex coordinator per repository owns integration, manages
+  the queue and may merge reviewed pull requests on green checks without
+  a decision per merge. Use a local model only on explicit request.
+- Start synthetic jobs with `agentops dispatch sovite submit`. See the
+  [decision](../../docs/decisions/2027-01-01-dispatched-sessions.md) for
+  the provisional review rule, qualification and limits on real work.
+
 ## Before anything goes to the user (operator direction, 2026-12-27)
 
 - Before you ask the user for something, say that work waits on them, or end with a

@@ -20,6 +20,7 @@ SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from audit_model_routing import codex_refusal  # noqa: E402
 import launch_skills  # noqa: E402  (path line above)
 import skill_boundary  # noqa: E402
 from opencode_binary import host_opencode  # noqa: E402
@@ -113,6 +114,24 @@ def validate_cli(worker: str, executable: str) -> tuple[list[str], str | None]:
     return command, None
 
 
+RUN_SCHEMA = "agentops-dispatch-run/v1"
+
+
+def running_record(worker: str, **fields) -> dict:
+    record = dict(schema=RUN_SCHEMA, outcome="running", exit_code=None, branch=None,
+                  base_sha=None, head_sha=None, dirty=None, final_message_tail="",
+                  escalation_reason=None, started_at=now(), ended_at=None,
+                  model=None, worker=worker, skills=None)
+    record.update(fields)
+    return record
+
+
+def finish_record(record: dict, outcome: str, code: int, final: str = "", reason: str | None = None) -> None:
+    record.update(outcome=outcome, exit_code=code, final_message_tail=safe_tail(final),
+                  escalation_reason=safe_tail(reason, 1000) if outcome == "escalated" and reason else None,
+                  ended_at=now())
+
+
 def write_record(path: Path, record: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -179,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["run"]:
         argv = argv[1:]
     args = parser().parse_args(argv)
+    if args.worker == "codex" and (reason := codex_refusal(args.model)):
+        parser().error(reason)
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser().error("--timeout must be finite and positive")
     if not math.isfinite(args.kill_grace) or not 0 <= args.kill_grace <= 300:
@@ -209,13 +230,10 @@ def main(argv: list[str] | None = None) -> int:
               f"  status:   {status_path}\n  command:  {' '.join(shown)}\n  timeout:  {args.timeout:g}s")
         print("next: rerun without --dry-run to launch", file=sys.stderr)
         return 0
-    started = now()
-    record = {"schema": "agentops-dispatch-run/v1", "outcome": "running", "exit_code": None,
-              "branch": git(worktree, "branch", "--show-current"), "base_sha": git(worktree, "rev-parse", "HEAD"),
-              "head_sha": git(worktree, "rev-parse", "HEAD"),
-              "dirty": bool(git(worktree, "status", "--porcelain")), "final_message_tail": "",
-              "escalation_reason": None, "started_at": started, "ended_at": None, "model": args.model, "worker": args.worker,
-              "skills": skills}
+    head = git(worktree, "rev-parse", "HEAD")
+    record = running_record(args.worker, model=args.model, skills=skills, base_sha=head, head_sha=head,
+                            branch=git(worktree, "branch", "--show-current"),
+                            dirty=bool(git(worktree, "status", "--porcelain")))
     # Block termination signals while installing the handler. Restore the mask
     # before writing the running record; the handler records delivery only.
     blocked = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
@@ -259,9 +277,7 @@ def main(argv: list[str] | None = None) -> int:
                           dirty=bool(git(worktree, "status", "--porcelain")))
         except Exception:
             pass
-        record.update(outcome=outcome, exit_code=code, final_message_tail=safe_tail(final),
-                      escalation_reason=safe_tail(reason, 1000) if outcome == "escalated" and reason else None,
-                      ended_at=now())
+        finish_record(record, outcome, code, final, reason)
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
         try:
             try:
@@ -407,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
             # during interpreter shutdown, after this try block has returned.
             if sys.stdout is not None:  # fd 1 closed at start: nothing to flush
                 sys.stdout.flush()
-        except BrokenPipeError:
+        except OSError:
             # The worker result is already committed; a consumer closing the
             # presentation pipe must not turn a successful run into exit 120.
             try:
@@ -416,7 +432,9 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     os.dup2(null_fd, stdout_fd)
                 finally:
-                    os.close(null_fd)
+                    # A closed stdout can make open() return fd 1 itself.
+                    if null_fd != stdout_fd:
+                        os.close(null_fd)
                 sys.stdout = open(os.devnull, "w")
             except (OSError, ValueError, AttributeError):
                 # Also detach Python's stream if fileno/dup2 is unavailable,
