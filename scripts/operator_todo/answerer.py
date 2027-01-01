@@ -218,6 +218,10 @@ def codex_rules() -> list[str]:
 
 
 def codex(prompt: str, files: Path, limit: int, tick: Tick, model: str) -> Answer:
+    if model:
+        from audit_model_routing import codex_refusal
+        if reason := codex_refusal(model):
+            raise Unavailable(reason)
     with tempfile.TemporaryDirectory(prefix="todo-") as place:
         wanted, last = Path(place) / "schema.json", Path(place) / "last.json"
         wanted.write_text(json.dumps(reply.SCHEMA), encoding="utf-8")

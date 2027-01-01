@@ -9,6 +9,10 @@ queue, runner and console expansion. Freeze ActionQ features, limit cockpit
 scope to read-only views, cancel the phase-one comparison and shelve open
 hosted release work. Continue necessary maintenance and recovery work.
 
+**Narrowed on [1 January 2027](../../decisions/2027-01-01-dispatched-sessions.md)
+(coordinator's reading).** Sovite work that dispatched sessions need is in
+scope. The rest of this amendment stands.
+
 Status: accepted planning scope from the operator's 2026-10-17 instruction:
 “Don't formalise the planning horizons. Land all work including ‘Later,
 conditional on demand’ into project plans.”

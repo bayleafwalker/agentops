@@ -36,6 +36,13 @@ Three pieces implement this:
 | 2. Scoped, time-limited execution | `authority.scoped_execution` | The operation is listed, the repository is listed, the run still resolves to the request's grant, and the request is within the TTL. Attempt-bound operations also need an attempt in the right state that is bound to the same grant. | the four attempt writes (open, redeem, seal-unused, report-applied), `agentops.dispatch.publish-v1`, `agentops.host-adapter.launch-successor-v1` |
 | 3. Explicit approval | `authority.explicit_approval[]` | A served operator decision exists that names this transition, repository and run (see [Approvals](#approvals)). The run checks also apply. | `rollout.resume-*` (`rollout-resume`), `agentops.publication.protected-*` and `pr.merge` (`protected-publication`) |
 
+**Policy superseded in part on [1 January 2027](../decisions/2027-01-01-dispatched-sessions.md).**
+A dispatched coordinator may merge a pull request, with required checks green
+and accepted by a second fresh-context session, without a per-merge operator
+decision (the checks and review are the coordinator's reading). The table
+describes the implemented gate.
+Other tier 3 operations retain their approval requirements.
+
 The validator and the schema enforce these rules:
 
 * **Exact grants.** Tiers 1 and 2 list exact operation IDs, with no wildcards.
@@ -276,6 +283,10 @@ before every step, so scope, TTL and supersession are rechecked each time:
     For `push_branch` it stops after the push (`branch-pushed`).
   * Publishing to `main`, or merging, is protected publication and stays in
     tier 3.
+    **Superseded for dispatched coordinator merges only** by the
+    [1 January decision](../decisions/2027-01-01-dispatched-sessions.md),
+    under its conditions (pull request, green required checks, second
+    fresh-context review). The tier 2 destination restriction still applies.
 
 **Recovery path: `work.effect.attempt-get-v1`.** After a crash at any point,
 the runner reads the attempt (a standing read) and resumes from its state:

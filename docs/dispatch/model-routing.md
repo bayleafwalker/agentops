@@ -1,5 +1,49 @@
 # Model Routing
 
+## Dispatched sessions on Sovite
+
+Follow the [1 January decision](../decisions/2027-01-01-dispatched-sessions.md).
+Use an installed development grant bound to a synthetic repository and
+`coordinator-claude` or `coordinator-codex`. The grant selects the harness
+and model. Use the same Sovite site and caller for both commands. The
+example assumes a disposable fixture cleared for C0 and a private directory.
+
+```sh
+agentops dispatch sovite submit --grant fixture-codex --input-class C0 \
+  --input-file brief.txt --idempotency-key fixture-001 --status-file run.json
+# Later, even after the launching session ends
+agentops dispatch sovite wait --status-file run.json --timeout 300 --output result.json
+```
+
+Submit returns the job ID and saves it in a new `agentops-dispatch-run/v1`
+file. Keep the key stable for that occurrence. If submission is unconfirmed,
+check owner state before repeating the identical request with the same key
+and a fresh status path. Never retry with a new key to resolve uncertainty.
+
+A `sovite` that cannot be started, a usage error, a refusal by the local checks
+and an owner HTTP 400, 401, 403, 404, 409, 413, 422 or 429 are recorded as
+`failed` with the reason, and submit exits 1. Any other failure leaves the
+record `running` with `sovite_state=submission-unconfirmed`, exit 5. A refusal
+of a repeated request says nothing about an earlier unconfirmed one.
+
+Several `wait` calls may share a status file. The first terminal outcome stays.
+
+Wait uses the saved ID. Sovite verifies and writes the private result,
+including the candidate bundle, to a new file. The status contains its
+path and leaves unknown worktree and model fields null. No merge occurs.
+
+| Exit | Outcome | Meaning |
+| --- | --- | --- |
+| 0 | `done` | Completed and downloaded |
+| 1 | `failed` | Failed or cancelled, or the submit was refused |
+| 2 | Unchanged | Usage error |
+| 3 | `escalated` | Blocked or uncertain effect, needs a decision |
+| 4 | `running` | `sovite_state=unfinished` at timeout |
+| 5 | Pending | `indeterminate` when polling fails, or `result-unavailable` when collection fails |
+
+For 4 or 5, repeat `wait` with the same status file after checking the
+reported problem. A pending record has no terminal exit code or end time.
+
 ## Native foreground worker wrapper
 
 Use `agentops dispatch run` when a coordinator needs a bounded worker to run
@@ -68,8 +112,8 @@ final message writes `escalated` even if the worker exits nonzero. Include
 
 The wrapper exits 0 for `done` or `escalated`, preserves a failed worker's exit
 code (signal exits map to 128 plus the signal number), and exits 2 for launch
-validation errors. `--model` is passed through as supplied; the caller is
-responsible for resolving it against aliases in `model-routing.json`.
+validation errors. Resolve `--model` against `model-routing.json` before launch.
+The wrapper rejects known Codex account refusals before calling the CLI.
 
 The atomic JSON status record (`agentops-dispatch-run/v1`) contains outcome,
 exit code, branch, head SHA, dirty flag, a bounded/redacted final-message tail
@@ -119,19 +163,27 @@ does not integrate with Vuoro.
 
 ## Alias Policy
 
+**2027-01-01 account observation.** A coordinator session ran `codex exec` with
+ChatGPT-account authentication. It accepted `gpt-5.6-luna`, `gpt-6-sol` and `gpt-6.3-astra`.
+It refused `gpt-5.6-terra`, `gpt-6-terra`, `gpt-6.3-terra` and `gpt-5.6-sol`
+with “not supported when using Codex with a ChatGPT account”. This supersedes
+earlier catalog evidence for ChatGPT-account authentication. The affected aliases retain
+their old IDs with `verified: false` until the operator selects replacements.
+Stop on a refused ID even when explicitly supplied or listed in a catalog.
+
 | Alias | Anthropic model | Codex model | Fallback / status |
 |---|---|---|---|
 | `clerical` | `claude-haiku-4-5-20251001` | `gpt-5.6-luna` | Read-only triage, polling, formatting, and deterministic closeout; not the default implementation tier. |
-| `frontier-default` | `claude-fable-5` | `gpt-5.6-sol` | Claude falls back to `claude-opus-5-5` when Fable is unavailable. |
-| `frontier-plan` | `claude-opus-5-5` | `gpt-5.6-sol` | Verified: GPT-5.6 GA 2026-07-09; ID confirmed via OpenAI docs. |
-| `frontier-review` | `claude-opus-5-5` | `gpt-5.6-sol` | Explicit high-consequence semantic validation; not the default review tier. |
-| `review-synthesis` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Verified: GPT-5.6 GA 2026-07-09; ID confirmed via OpenAI docs. |
-| `release-ops` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Strong general model within the calling provider family. |
+| `frontier-default` | `claude-fable-5` | `gpt-5.6-sol` (refused) | Claude falls back to `claude-opus-5-5` when Fable is unavailable. |
+| `frontier-plan` | `claude-opus-5-5` | `gpt-5.6-sol` (refused) | Blocked pending operator selection. |
+| `frontier-review` | `claude-opus-5-5` | `gpt-5.6-sol` (refused) | Explicit high-consequence semantic validation; not the default review tier. |
+| `review-synthesis` | `claude-sonnet-5-5` | `gpt-5.6-terra` (refused) | Blocked pending operator selection. |
+| `release-ops` | `claude-sonnet-5-5` | `gpt-5.6-terra` (refused) | Strong general model within the calling provider family. |
 | `fast-build` | `claude-sonnet-5-5` | `gpt-6-luna` | Also `opencode-go/deepseek-v4.1-flash` under provider `opencode-go`, public repositories only (2026-11-08). Operator-selected implementation model; native route verified 2026-10-24. Long-running programmes carry explicit planning and realignment instructions. |
-| `standard-build` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Implementation requiring repository discovery, contract inference, or interpretation of non-obvious failures. |
-| `hard-build` | `claude-sonnet-5-5` (fallback `claude-opus-5-5`) | `gpt-5.6-terra` | Semantically hard implementation after decisions are settled; unresolved architecture routes to `frontier-plan`. |
+| `standard-build` | `claude-sonnet-5-5` | `gpt-5.6-terra` (refused) | Implementation requiring repository discovery, contract inference, or interpretation of non-obvious failures. |
+| `hard-build` | `claude-sonnet-5-5` (fallback `claude-opus-5-5`) | `gpt-5.6-terra` (refused) | Semantically hard implementation after decisions are settled; unresolved architecture routes to `frontier-plan`. |
 
-The `verified` field belongs to the concrete provider ID, not the alias. The gpt-5.6 tier IDs (`-sol`/`-terra`/`-luna`) were confirmed against OpenAI's GA announcement and Codex model docs on 2026-07-18; recent Codex CLI releases ship them in the built-in catalog, but tier access depends on the authenticated plan (free/Go accounts get Terra only) and older CLI builds (e.g. 0.144.x) may predate the catalog entries. An unverified ID must not become a required default until its provider CLI or official documentation confirms availability.
+**Historical catalog note (superseded for ChatGPT-account authentication on 2027-01-01).** The `verified` field belongs to the concrete provider ID, not the alias. The gpt-5.6 tier IDs (`-sol`/`-terra`/`-luna`) were confirmed against OpenAI's GA announcement and Codex model docs on 2026-07-18; recent Codex CLI releases ship them in the built-in catalog, but tier access depends on the authenticated plan (free/Go accounts get Terra only) and older CLI builds (e.g. 0.144.x) may predate the catalog entries. An unverified ID must not become a required default until its provider CLI or official documentation confirms availability.
 
 On 2026-10-24 the operator selected GPT-6 Luna for `fast-build`, superseding
 the October 20 GPT-5.6 Luna baseline. A native Codex no-tools request explicitly

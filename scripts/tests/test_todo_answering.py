@@ -776,3 +776,8 @@ def test_a_refused_write_is_no_reason_to_stop(ear):
         raise StoreError("revision-conflict")
     ears.store.note_question = refuses
     assert ears.look() is False and ear.asked_of == []
+
+
+def test_codex_refuses_unsupported_account_model(tmp_path):
+    with pytest.raises(Unavailable, match="gpt-6-terra.*ChatGPT"):
+        answerer.codex("question", tmp_path, 1, lambda: None, "gpt-6-terra")

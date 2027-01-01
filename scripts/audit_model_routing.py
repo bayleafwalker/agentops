@@ -6,8 +6,20 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def codex_refusal(model: str, policy: dict | None = None) -> str | None:
+    if policy is None:
+        policy = json.loads((ROOT / "model-routing.json").read_text())
+    observation = policy.get("codex_chatgpt_observation", {})
+    # Check every provider prefix, effort suffix and spelling of the name.
+    segments = {segment.strip().lower() for segment in re.split("[/:]", model)}
+    if segments & {name.lower() for name in observation.get("refused", [])}:
+        return f"{model} refused on {observation['date']}: {observation['reason']}"
+    return None
 
 
 def observed_models(value: object) -> set[str]:
@@ -48,6 +60,10 @@ def audit(policy: dict, catalogues: dict[str, set[str]]) -> list[dict]:
             primary = route.get("model")
             fallback = route.get("fallback")
             issues = []
+            if provider == "codex":
+                for model in (primary, fallback):
+                    if isinstance(model, str) and (reason := codex_refusal(model, policy)):
+                        issues.append(reason)
             if route.get("verified") is not True:
                 issues.append("primary-unverified")
             if not isinstance(primary, str) or not primary.strip():

@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+import pytest
+
 spec = importlib.util.spec_from_file_location("audit_model_routing", Path(__file__).parents[1] / "audit_model_routing.py")
 audit_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit_module)
@@ -88,3 +90,37 @@ class NativeRoutingAuditTests(unittest.TestCase):
     def test_unknown_provider_cannot_silently_pass_empty_audit(self):
         with self.assertRaises(ValueError):
             audit_module.audit({"aliases": {}}, {"unknown": {"model"}})
+
+
+def test_account_refusal_overrides_catalogue():
+    policy = json.loads((audit_module.ROOT / "model-routing.json").read_text())
+    observation = policy["codex_chatgpt_observation"]
+    for model in observation["accepted"]:
+        assert audit_module.codex_refusal(model, policy) is None
+    for model in observation["refused"]:
+        policy["aliases"] = {"test": {"codex": {"model": model, "verified": True}}}
+        row, = audit_module.audit(policy, {"codex": {model}})
+        assert any(model in issue and "ChatGPT" in issue for issue in row["issues"])
+
+
+def test_other_codex_launchers_refuse_before_start(tmp_path):
+    scripts = Path(audit_module.__file__).parent
+    for args in (["handoff_codex.py", "launch", str(tmp_path / "handoff")],
+                 ["resume_rehearsal.py", "originate", "--rig", str(tmp_path), "--harness", "codex"]):
+        result = subprocess.run([sys.executable, scripts / args[0], *args[1:], "--model", "gpt-6-terra"],
+                                text=True, capture_output=True)
+        assert result.returncode == 2 and "gpt-6-terra" in result.stderr and "ChatGPT" in result.stderr
+
+
+@pytest.mark.parametrize("spelling", [
+    "gpt-5.6-terra:xhigh", "GPT-5.6-Terra", " gpt-5.6-terra", "gpt-5.6-terra\n",
+    "openai/gpt-5.6-terra:high", "openai/ GPT-5.6-TERRA :xhigh", "gpt-5.6-terra/",
+])
+def test_account_refusal_cannot_be_bypassed_by_spelling(spelling):
+    reason = audit_module.codex_refusal(spelling)
+    assert reason and "ChatGPT" in reason
+
+
+@pytest.mark.parametrize("model", ["gpt-6-sol", "GPT-6-Sol:xhigh", "gpt-5.6-terrace"])
+def test_account_refusal_leaves_other_models(model):
+    assert audit_module.codex_refusal(model) is None

@@ -1621,6 +1621,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "emit":
             _write(args.out, emit(collect(rig, args.leg)))
         else:
+            if args.harness == "codex":
+                from audit_model_routing import codex_refusal
+                if reason := codex_refusal(args.model):
+                    raise RigError(reason)
             options = {"harness": args.harness, "model": args.model, "timeout": args.timeout,
                        "max_budget_usd": args.max_budget_usd,
                        "accept_time_limit_only": args.accept_time_limit_only}
