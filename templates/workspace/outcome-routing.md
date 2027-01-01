@@ -56,15 +56,24 @@ plan or separate benchmark project is required to start using this practice.
 
 ## Dispatched sessions (operator direction, 2027-01-01)
 
-- Keep main interactive sessions on the workstation. Dispatch requested,
-  scheduled and triggered work through Sovite to the local inference cluster
-  with the tools and full test environment there.
-- One Claude or Codex coordinator per repository owns integration, manages
-  the queue and may merge reviewed pull requests on green checks without
-  a decision per merge. Use a local model only on explicit request.
-- Start synthetic jobs with `agentops dispatch sovite submit`. See the
-  [decision](../../docs/decisions/2027-01-01-dispatched-sessions.md) for
-  the provisional review rule, qualification and limits on real work.
+- Main interactive sessions stay with the operator on the workstation. Requested,
+  scheduled and otherwise dispatched work goes through Sovite to the local
+  inference cluster, where tooling and a full test environment are to be made
+  available.
+- Dispatched sessions have Claude or Codex in the coordinating role, responsible
+  for the queue and for merging to main. Use a local model for implementation
+  only when the operator asks for it.
+- Coordinator's reading, binding until the operator changes it: under this
+  direction only a dispatched Claude or Codex coordinator session may merge
+  without a per-merge operator decision, in an admitted repository, and only
+  through a pull request with required checks green, after a second fresh-context
+  session with authority to reject accepts that revision. One integration owner
+  per repository. This gives interactive sessions and implementation workers
+  nothing, and no session merges work only it reviewed.
+- As of 2027-01-01 no real repository is admitted and Sovite coordinator jobs
+  cannot merge; existing gates still apply. See the
+  [decision](../../docs/decisions/2027-01-01-dispatched-sessions.md); synthetic
+  jobs: `agentops dispatch sovite submit`.
 
 ## Before anything goes to the user (operator direction, 2026-12-27)
 

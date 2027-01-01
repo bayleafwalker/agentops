@@ -21,7 +21,9 @@ about which model should get the next task.
   approved artifact at publication. Keep direct landing rights away from
   workers. Losing a task claim alone cannot invalidate an independent Git grant.
   **Superseded in part on [1 January 2027](2027-01-01-dispatched-sessions.md).**
-  A dispatched coordinator may merge without a separate operator decision.
+  A dispatched coordinator may merge a pull request, with required checks green
+  and accepted by a second fresh-context session, without a separate operator
+  decision for that merge (the checks and review are the coordinator's reading).
   The restriction still covers implementation workers.
 
 Lanectl routes work and reserves capacity against provider allowance windows.
@@ -36,6 +38,10 @@ or fails visibly. Routing and billing choices must respect that boundary.
 Target Kubernetes pods behind a thin adapter. Drop general queue, runner
 management and console development from the roadmap. Maintain existing
 dependencies until their callers have a safe path off them.
+**Narrowed on [1 January 2027](2027-01-01-dispatched-sessions.md) (coordinator's
+reading).** Sovite work that dispatched sessions need, including coordinator
+jobs, their queue handling and test environment, is not dropped. General-purpose
+queue, runner management and console development stays off the roadmap.
 
 ## What the alternatives change
 

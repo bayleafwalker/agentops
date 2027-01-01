@@ -20,6 +20,14 @@ file. Keep the key stable for that occurrence. If submission is unconfirmed,
 check owner state before repeating the identical request with the same key
 and a fresh status path. Never retry with a new key to resolve uncertainty.
 
+A `sovite` that cannot be started, a usage error, a refusal by the local checks
+and an owner HTTP 400, 401, 403, 404, 409, 413, 422 or 429 are recorded as
+`failed` with the reason, and submit exits 1. Any other failure leaves the
+record `running` with `sovite_state=submission-unconfirmed`, exit 5. A refusal
+of a repeated request says nothing about an earlier unconfirmed one.
+
+Several `wait` calls may share a status file. The first terminal outcome stays.
+
 Wait uses the saved ID. Sovite verifies and writes the private result,
 including the candidate bundle, to a new file. The status contains its
 path and leaves unknown worktree and model fields null. No merge occurs.
@@ -27,7 +35,7 @@ path and leaves unknown worktree and model fields null. No merge occurs.
 | Exit | Outcome | Meaning |
 | --- | --- | --- |
 | 0 | `done` | Completed and downloaded |
-| 1 | `failed` | Failed or cancelled |
+| 1 | `failed` | Failed or cancelled, or the submit was refused |
 | 2 | Unchanged | Usage error |
 | 3 | `escalated` | Blocked or uncertain effect, needs a decision |
 | 4 | `running` | `sovite_state=unfinished` at timeout |
@@ -155,11 +163,11 @@ does not integrate with Vuoro.
 
 ## Alias Policy
 
-**2027-01-01 account observation.** The operator ran `codex exec` on this
-ChatGPT account. It accepted `gpt-5.6-luna`, `gpt-6-sol` and `gpt-6.3-astra`.
+**2027-01-01 account observation.** A coordinator session ran `codex exec` with
+ChatGPT-account authentication. It accepted `gpt-5.6-luna`, `gpt-6-sol` and `gpt-6.3-astra`.
 It refused `gpt-5.6-terra`, `gpt-6-terra`, `gpt-6.3-terra` and `gpt-5.6-sol`
 with “not supported when using Codex with a ChatGPT account”. This supersedes
-earlier catalog evidence for this account. The affected aliases retain
+earlier catalog evidence for ChatGPT-account authentication. The affected aliases retain
 their old IDs with `verified: false` until the operator selects replacements.
 Stop on a refused ID even when explicitly supplied or listed in a catalog.
 
@@ -175,7 +183,7 @@ Stop on a refused ID even when explicitly supplied or listed in a catalog.
 | `standard-build` | `claude-sonnet-5-5` | `gpt-5.6-terra` (refused) | Implementation requiring repository discovery, contract inference, or interpretation of non-obvious failures. |
 | `hard-build` | `claude-sonnet-5-5` (fallback `claude-opus-5-5`) | `gpt-5.6-terra` (refused) | Semantically hard implementation after decisions are settled; unresolved architecture routes to `frontier-plan`. |
 
-**Historical catalog note (superseded for this account on 2027-01-01).** The `verified` field belongs to the concrete provider ID, not the alias. The gpt-5.6 tier IDs (`-sol`/`-terra`/`-luna`) were confirmed against OpenAI's GA announcement and Codex model docs on 2026-07-18; recent Codex CLI releases ship them in the built-in catalog, but tier access depends on the authenticated plan (free/Go accounts get Terra only) and older CLI builds (e.g. 0.144.x) may predate the catalog entries. An unverified ID must not become a required default until its provider CLI or official documentation confirms availability.
+**Historical catalog note (superseded for ChatGPT-account authentication on 2027-01-01).** The `verified` field belongs to the concrete provider ID, not the alias. The gpt-5.6 tier IDs (`-sol`/`-terra`/`-luna`) were confirmed against OpenAI's GA announcement and Codex model docs on 2026-07-18; recent Codex CLI releases ship them in the built-in catalog, but tier access depends on the authenticated plan (free/Go accounts get Terra only) and older CLI builds (e.g. 0.144.x) may predate the catalog entries. An unverified ID must not become a required default until its provider CLI or official documentation confirms availability.
 
 On 2026-10-24 the operator selected GPT-6 Luna for `fast-build`, superseding
 the October 20 GPT-5.6 Luna baseline. A native Codex no-tools request explicitly

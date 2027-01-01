@@ -7,6 +7,7 @@ last_verified: 2026-11-07
 # Decision index
 
 [December execution alternatives](2026-12-26-execution-alternatives.md) governs execution sourcing, lane capacity, settlement and investment limits.
+[Dispatched sessions, January 2027](2027-01-01-dispatched-sessions.md) amends it in part.
 
 This page records which decisions are in force and which are superseded. It
 covers the agentops target state and its amendments, EC-00, shared dispatch
@@ -69,6 +70,7 @@ claims without editing them.
 |---|---|---|---|---|
 | [EC-00 estate contract stack ADR](../architecture/2026-10-21-ec00-contract-stack-adr.md): TypeSpec to OpenAPI, tracker vuoro#2734 | 2026-10-21 | in force (architecture selected); EC-00 stays open on its outstanding acceptance conditions. Execution reservation #405 is held by another session (handoffs 2026-11-05 and 2026-11-06) | Supersedes the provisional protobuf lead in the [architecture discovery](../plans/agentops/2026-10-18-estate-contract-architecture-discovery.md) | none |
 | [Shared dispatch mechanics and governed execution](2026-10-25-shared-dispatch-mechanics.md) | 2026-10-25 | in force | Narrow amendment to TS-2 and to the shared-dispatcher restriction in the [portable workflows plan](../plans/agentops/2026-10-24-portable-agent-workflows.md); domain authority is unchanged | none |
+| [Dispatched sessions on Sovite](2027-01-01-dispatched-sessions.md) (operator direction; the merge conditions are the coordinator's reading) | 2027-01-01 | in force; not yet enforced, no real repository admitted | Scopes the [December execution alternatives](2026-12-26-execution-alternatives.md): a dispatched coordinator may merge under conditions, workers still may not, and Sovite work for dispatched sessions is not dropped. Also scopes the bounded execution environment's tier 3 merge approval and the cluster plan's local-model routing | none |
 | [Self-candidate ruling for `mechanical_bulk`](2026-08-26-mechanical-bulk-self-candidate-ruling.md) (agentops#2100, Option C) | 2026-08-26, recorded 2026-11-07 | in force, dormant: no live route reaches the class since hybrid dispatch retired | Moved out of `agentops.dispatch.json` prose | none |
 | [Open owner decisions](../plans/agentops/2026-08-26-open-owner-decisions.md) (L-3 / D-8) | 2026-08-26 | in force (record of rulings) | Rules on the [mechanical-bulk boundary analysis](../plans/agentops/2026-08-25-mechanical-bulk-boundary-decision.md) | none |
 | [Claims demoted to advisory reservations](../plans/v3-claim-semantics-decision.md) | 2026-07-24 | in force | Supersedes the capability-lease framing of sprintctl claims | sprintctl `docs/plans/v3-reservation-model-plan.md` (engineering source) |

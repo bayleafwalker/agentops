@@ -116,7 +116,7 @@
   },
   "codex_chatgpt_observation": {
     "date": "2027-01-01",
-    "source": "Coordinator session (Claude Code on the workstation) running codex exec on this ChatGPT account",
+    "source": "Coordinator session (Claude Code on the workstation) running codex exec with ChatGPT-account authentication",
     "accepted": [
       "gpt-5.6-luna",
       "gpt-6-sol",
