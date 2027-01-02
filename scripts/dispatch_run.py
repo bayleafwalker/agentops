@@ -21,6 +21,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import launch_skills  # noqa: E402  (path line above)
+import provider  # noqa: E402
 import skill_boundary  # noqa: E402
 from opencode_binary import host_opencode  # noqa: E402
 
@@ -67,8 +68,8 @@ outcome (running|done|failed|escalated), exit_code, branch, base_sha (HEAD at la
 final_message_tail, escalation_reason, started_at, ended_at, model, worker, skills.
 Skills: a repository skill that was changed, dropped or added since the branch left the remote
 default branch stops the launch. The message names it and the --accept-skill flag that allows it.
-Exit status: the worker's own code (0 done or escalated), 2 usage, changed skills or unusable
-worker CLI.
+Exit status: the worker's own code (0 done or escalated), 2 usage, changed skills, unusable
+worker CLI or a worker marked as out of usage (`agentops provider`).
 --dry-run checks that the worktree is a git worktree, the worker CLI is on PATH and supports the
 flags needed, and the model id is well-formed (not that it exists or is routed); it prints the
 command and starts nothing."""
@@ -188,6 +189,14 @@ def main(argv: list[str] | None = None) -> int:
         parser().error("OpenCode requires --data-boundary-attested after checking the external-provider data boundary")
     if not worktree.is_dir() or not git(worktree, "rev-parse", "--show-toplevel"):
         parser().error(f"--worktree is not a readable git worktree: {worktree}")
+    try:
+        out = provider.out_now()
+    except ValueError as exc:
+        print(f"agentops dispatch run: {exc}", file=sys.stderr)
+        return 2
+    if args.worker in out:
+        print(f"agentops dispatch run: {provider.describe(args.worker, out)}", file=sys.stderr)
+        return 2
     executable = shutil.which(host_opencode() if args.worker == "opencode" else args.worker)
     command, problem = validate_cli(args.worker, executable) if executable else ([], f"{args.worker} CLI not found on PATH")
     if problem:

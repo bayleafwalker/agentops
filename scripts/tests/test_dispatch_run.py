@@ -885,3 +885,17 @@ def test_signal_kills_term_ignoring_grandchild_after_grace(tmp_path):
     pid = int(pidfile.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def test_a_worker_that_is_out_of_usage_is_refused(tmp_path):
+    tree, fakebin = setup(tmp_path)
+    note = tmp_path / "provider-state" / "agentops" / "providers.json"
+    note.parent.mkdir(parents=True)
+    note.write_text('{"codex": {"use": "claude", "until": null}}')
+    result, record = invoke(tmp_path, tree, fakebin)
+    assert result.returncode == 2
+    assert "codex is out of usage" in result.stderr and "Use claude." in result.stderr
+    assert record is None and not (tmp_path / "argv.txt").exists()
+    note.write_text("[")
+    result, record = invoke(tmp_path, tree, fakebin)
+    assert result.returncode == 2 and "cannot read" in result.stderr and record is None

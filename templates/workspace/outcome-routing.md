@@ -4,9 +4,11 @@ Operator instruction, 2026-11-04. Apply during real work; assess functionality a
 fix or retire ineffective patterns. No preliminary policy PR, detailed coordinator
 plan or separate benchmark project is required to start using this practice.
 
-- **Codex is out of usage (operator direction, 2027-01-02): use Claude.** Do not start Codex
-  workers. Where this file says Luna or Terra, use a Claude Sonnet subagent, or Opus for the
-  hardest work. Model IDs: `model-routing.json`. Remove this line when Codex is back.
+- **Before you delegate, run `agentops provider`.** It names any provider that is out of
+  usage and what to use instead. When that is Claude, use a Sonnet subagent where this file
+  says Luna or Terra, or Opus for the hardest work. Model IDs: `model-routing.json`. When the
+  operator says that a provider is out or back, record it with `agentops provider out NAME
+  [--use NAME] [--until WHEN]` or `agentops provider back NAME`.
 - Complete obvious minor tasks directly when delegation would cost more.
 - Delegate useful outcomes with acceptance criteria. Select Luna or Terra by
   semantic complexity and uncertainty, not task granularity, file count or size.

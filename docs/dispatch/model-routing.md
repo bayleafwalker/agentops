@@ -117,20 +117,25 @@ does not integrate with Vuoro.
 
 `model-routing.json` is the machine-readable source of truth for dispatch model aliases. Repositories may use provider-qualified model strings in runtime configuration, but those values must resolve to an alias in this policy.
 
-## Current availability
+## When a provider is out of usage
 
-**Codex is out of usage (operator direction, 2027-01-02). Route its work to Claude.**
-`provider_availability` in `model-routing.json` records this. While the entry is there:
+This happens about once a week, so it is a note on the machine and not a change here:
 
-- Use the Anthropic model of the alias you would have chosen, whichever harness is calling.
-  Work described as Luna is `fast-build` and work described as Terra is `hard-build`;
-  both are `claude-sonnet-5-5`, with `claude-opus-5-5` as the `hard-build` fallback.
-- Start Claude workers with the harness's own subagents (the Agent tool), in a registered
-  worktree. `agentops dispatch run` has no Claude worker; do not use it with `--worker codex`.
-- OpenCode Go routes and their data boundary are unchanged.
+```sh
+agentops provider                                # who is out, and what to use
+agentops provider out codex --until 2027-01-09   # leave out --until if you do not know
+agentops provider back codex
+```
 
-When the operator says Codex is back, remove the entry and this section, and verify the
-Codex model IDs again.
+Sessions run the first command before they delegate. While a provider is out:
+
+- Use the named replacement, whichever harness is calling, and its branch of the alias you
+  would have chosen. Work described as Luna is `fast-build` and as Terra is `hard-build`.
+- Start Claude workers with the harness's own subagents, in a registered worktree.
+  `agentops dispatch run` has no Claude worker, and it refuses a worker that is out.
+- The OpenCode data boundary is unchanged, also when OpenCode is the replacement.
+- A provider that turns out to be out without a note is the operator's to mark. Tell them;
+  do not switch on your own.
 
 ## Alias Policy
 
@@ -211,13 +216,13 @@ Dispatch routing resolves harness, model, and optional reasoning in this order:
 4. Trusted caller inheritance when the selected default is `caller`.
 5. A single configured harness fallback.
 
-After resolving the harness, map it to a provider family. If `provider_availability`
-marks that family `unavailable`, use its `route_to` family instead. Then select that
+After resolving the harness, map it to a provider family. If `agentops provider`
+says that it is out of usage, use the family it names instead. Then select that
 branch of the logical model alias. Same-provider fallback is allowed when
 recorded in the branch. Crossing to another provider consumes a different
 subscription and requires an explicit action or runtime policy; usage
-exhaustion alone is not permission to switch providers. A `provider_availability`
-entry made on the operator's direction is that permission.
+exhaustion alone is not permission to switch providers. The operator's
+`agentops provider out` is that permission.
 
 `frontier-default` is deliberately not a blanket hard-coded value: each
 calling provider resolves its own branch and transport-specific availability
