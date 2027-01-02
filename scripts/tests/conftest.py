@@ -52,3 +52,14 @@ def pytest_runtest_makereport(item, call):
     if item.module.__name__.endswith("test_saved_workflows") and _NODE_SKIP_MARKER in reason.lower():
         report.outcome = "failed"
         report.longrepr = f"node is required to run the saved-workflow harness tests and was not found on PATH ({reason}); run them inside the manifest's nix shell"
+
+
+@pytest.fixture(autouse=True)
+def no_provider_is_out(request, tmp_path, monkeypatch):
+    """The operator's own `agentops provider` note must not decide how a dispatch test ends."""
+    if request.path.name in DISPATCH_TESTS:
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "provider-state"))
+
+
+DISPATCH_TESTS = {"test_dispatch_run.py", "test_dispatch_run_branches.py", "test_launch_skills.py",
+                  "test_opencode_binary.py", "test_agentops_front_door.py"}
