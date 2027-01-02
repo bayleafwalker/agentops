@@ -5,6 +5,14 @@
     "codex": "codex",
     "kimi": "kimi"
   },
+  "provider_availability": {
+    "codex": {
+      "status": "unavailable",
+      "since": "2027-01-02",
+      "route_to": "anthropic",
+      "reason": "Operator direction 2027-01-02: Codex is out of usage, so use Claude. Remove this entry when the operator says Codex is back."
+    }
+  },
   "aliases": {
     "clerical": {
       "anthropic": {
@@ -25,7 +33,8 @@
       },
       "codex": {
         "model": "gpt-5.6-sol",
-        "verified": true
+        "verified": false,
+        "note": "2027-01-02: no longer in the native Codex catalogue (gpt-6.2-sol is). Choose and verify the successor when Codex is back."
       }
     },
     "frontier-plan": {
@@ -36,7 +45,8 @@
       },
       "codex": {
         "model": "gpt-5.6-sol",
-        "verified": true
+        "verified": false,
+        "note": "2027-01-02: no longer in the native Codex catalogue (gpt-6.2-sol is). Choose and verify the successor when Codex is back."
       }
     },
     "frontier-review": {
@@ -47,7 +57,8 @@
       },
       "codex": {
         "model": "gpt-5.6-sol",
-        "verified": true
+        "verified": false,
+        "note": "2027-01-02: no longer in the native Codex catalogue (gpt-6.2-sol is). Choose and verify the successor when Codex is back."
       }
     },
     "review-synthesis": {
@@ -57,8 +68,9 @@
         "note": "2026-09-28: operator directed Sonnet 5.5 / Opus 5.5 for workflows; claude-sonnet-5-5 and claude-opus-5-5 verified by `claude -p --model <id>` probe (the dotted form claude-sonnet-5.5 does not resolve)."
       },
       "codex": {
-        "model": "gpt-5.6-terra",
-        "verified": true
+        "model": "gpt-6.1-terra",
+        "verified": true,
+        "note": "2027-01-02: gpt-5.6-terra is refused for this ChatGPT account; gpt-6.1-terra is in the native catalogue and completed a dispatch run. Comparative quality is not established."
       }
     },
     "release-ops": {
@@ -68,8 +80,9 @@
         "note": "2026-09-28: operator directed Sonnet 5.5 / Opus 5.5 for workflows; claude-sonnet-5-5 and claude-opus-5-5 verified by `claude -p --model <id>` probe (the dotted form claude-sonnet-5.5 does not resolve)."
       },
       "codex": {
-        "model": "gpt-5.6-terra",
-        "verified": true
+        "model": "gpt-6.1-terra",
+        "verified": true,
+        "note": "2027-01-02: gpt-5.6-terra is refused for this ChatGPT account; gpt-6.1-terra is in the native catalogue and completed a dispatch run. Comparative quality is not established."
       }
     },
     "fast-build": {
@@ -96,8 +109,9 @@
         "note": "2026-09-28: operator directed Sonnet 5.5 / Opus 5.5 for workflows; claude-sonnet-5-5 and claude-opus-5-5 verified by `claude -p --model <id>` probe (the dotted form claude-sonnet-5.5 does not resolve)."
       },
       "codex": {
-        "model": "gpt-5.6-terra",
-        "verified": true
+        "model": "gpt-6.1-terra",
+        "verified": true,
+        "note": "2027-01-02: gpt-5.6-terra is refused for this ChatGPT account; gpt-6.1-terra is in the native catalogue and completed a dispatch run. Comparative quality is not established."
       }
     },
     "hard-build": {
@@ -108,9 +122,9 @@
         "note": "2026-09-28: claude-sonnet-5-5 is the default for semantically hard build/verify work, with claude-opus-5-5 as fallback. Earlier: 2026-07-20 claude-sonnet-5 replaced claude-opus-4-8 as default."
       },
       "codex": {
-        "model": "gpt-5.6-terra",
+        "model": "gpt-6.1-terra",
         "verified": true,
-        "note": "Semantically hard implementation remains a Terra workload when its architecture and acceptance contract are already decided; route unresolved architecture and cross-repository decisions through frontier-plan instead."
+        "note": "Semantically hard implementation remains a Terra workload when its architecture and acceptance contract are already decided; route unresolved architecture and cross-repository decisions through frontier-plan instead. 2027-01-02: gpt-5.6-terra is refused for this ChatGPT account; gpt-6.1-terra is in the native catalogue and completed a dispatch run. Comparative quality is not established."
       }
     }
   }
