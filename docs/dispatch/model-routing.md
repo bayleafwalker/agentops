@@ -117,21 +117,41 @@ does not integrate with Vuoro.
 
 `model-routing.json` is the machine-readable source of truth for dispatch model aliases. Repositories may use provider-qualified model strings in runtime configuration, but those values must resolve to an alias in this policy.
 
+## Current availability
+
+**Codex is out of usage (operator direction, 2027-01-02). Route its work to Claude.**
+`provider_availability` in `model-routing.json` records this. While the entry is there:
+
+- Use the Anthropic model of the alias you would have chosen, whichever harness is calling.
+  Work described as Luna is `fast-build` and work described as Terra is `hard-build`;
+  both are `claude-sonnet-5-5`, with `claude-opus-5-5` as the `hard-build` fallback.
+- Start Claude workers with the harness's own subagents (the Agent tool), in a registered
+  worktree. `agentops dispatch run` has no Claude worker; do not use it with `--worker codex`.
+- OpenCode Go routes and their data boundary are unchanged.
+
+When the operator says Codex is back, remove the entry and this section, and verify the
+Codex model IDs again.
+
 ## Alias Policy
 
 | Alias | Anthropic model | Codex model | Fallback / status |
 |---|---|---|---|
 | `clerical` | `claude-haiku-4-5-20251001` | `gpt-5.6-luna` | Read-only triage, polling, formatting, and deterministic closeout; not the default implementation tier. |
-| `frontier-default` | `claude-fable-5` | `gpt-5.6-sol` | Claude falls back to `claude-opus-5-5` when Fable is unavailable. |
-| `frontier-plan` | `claude-opus-5-5` | `gpt-5.6-sol` | Verified: GPT-5.6 GA 2026-07-09; ID confirmed via OpenAI docs. |
-| `frontier-review` | `claude-opus-5-5` | `gpt-5.6-sol` | Explicit high-consequence semantic validation; not the default review tier. |
-| `review-synthesis` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Verified: GPT-5.6 GA 2026-07-09; ID confirmed via OpenAI docs. |
-| `release-ops` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Strong general model within the calling provider family. |
+| `frontier-default` | `claude-fable-5` | `gpt-5.6-sol` (unverified) | Claude falls back to `claude-opus-5-5` when Fable is unavailable. |
+| `frontier-plan` | `claude-opus-5-5` | `gpt-5.6-sol` (unverified) | Unresolved architecture and sequencing. |
+| `frontier-review` | `claude-opus-5-5` | `gpt-5.6-sol` (unverified) | Explicit high-consequence semantic validation; not the default review tier. |
+| `review-synthesis` | `claude-sonnet-5-5` | `gpt-6.1-terra` | Ordinary independent validation. |
+| `release-ops` | `claude-sonnet-5-5` | `gpt-6.1-terra` | Strong general model within the calling provider family. |
 | `fast-build` | `claude-sonnet-5-5` | `gpt-6-luna` | Also `opencode-go/deepseek-v4.1-flash` under provider `opencode-go`, public repositories only (2026-11-08). Operator-selected implementation model; native route verified 2026-10-24. Long-running programmes carry explicit planning and realignment instructions. |
-| `standard-build` | `claude-sonnet-5-5` | `gpt-5.6-terra` | Implementation requiring repository discovery, contract inference, or interpretation of non-obvious failures. |
-| `hard-build` | `claude-sonnet-5-5` (fallback `claude-opus-5-5`) | `gpt-5.6-terra` | Semantically hard implementation after decisions are settled; unresolved architecture routes to `frontier-plan`. |
+| `standard-build` | `claude-sonnet-5-5` | `gpt-6.1-terra` | Implementation requiring repository discovery, contract inference, or interpretation of non-obvious failures. |
+| `hard-build` | `claude-sonnet-5-5` (fallback `claude-opus-5-5`) | `gpt-6.1-terra` | Semantically hard implementation after decisions are settled; unresolved architecture routes to `frontier-plan`. |
 
 The `verified` field belongs to the concrete provider ID, not the alias. The gpt-5.6 tier IDs (`-sol`/`-terra`/`-luna`) were confirmed against OpenAI's GA announcement and Codex model docs on 2026-07-18; recent Codex CLI releases ship them in the built-in catalog, but tier access depends on the authenticated plan (free/Go accounts get Terra only) and older CLI builds (e.g. 0.144.x) may predate the catalog entries. An unverified ID must not become a required default until its provider CLI or official documentation confirms availability.
+
+On 2027-01-02 Codex refused `gpt-5.6-terra` for this ChatGPT account, and neither it nor
+`gpt-5.6-sol` was in the native catalogue. `gpt-6.1-terra` was, and it completed a dispatch
+run, so the Terra aliases moved to it. That shows the route works, not that its quality matches.
+Sol is marked unverified until a successor is chosen.
 
 On 2026-10-24 the operator selected GPT-6 Luna for `fast-build`, superseding
 the October 20 GPT-5.6 Luna baseline. A native Codex no-tools request explicitly
@@ -191,11 +211,13 @@ Dispatch routing resolves harness, model, and optional reasoning in this order:
 4. Trusted caller inheritance when the selected default is `caller`.
 5. A single configured harness fallback.
 
-After resolving the harness, map it to a provider family and select that
+After resolving the harness, map it to a provider family. If `provider_availability`
+marks that family `unavailable`, use its `route_to` family instead. Then select that
 branch of the logical model alias. Same-provider fallback is allowed when
 recorded in the branch. Crossing to another provider consumes a different
 subscription and requires an explicit action or runtime policy; usage
-exhaustion alone is not permission to switch providers.
+exhaustion alone is not permission to switch providers. A `provider_availability`
+entry made on the operator's direction is that permission.
 
 `frontier-default` is deliberately not a blanket hard-coded value: each
 calling provider resolves its own branch and transport-specific availability
